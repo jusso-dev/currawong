@@ -50,7 +50,7 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.8"
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 argon2 = "0.5"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 governor = "0.8"
 dashmap = "6"
 arc-swap = "1"
@@ -87,7 +87,7 @@ cms = { version = "0.2", features = ["builder"] }
 x509-cert = "0.2"
 zeroize = "1"
 pdf-extract = "0.12"
-calamine = { version = "0.36", default-features = false }
+calamine = { version = "0.38", default-features = false }
 unicode-security = "0.1"
 strsim = "0.11"
 psl = "2"

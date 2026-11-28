@@ -1054,7 +1054,7 @@ fn old_rows_migrate_with_safe_defaults() {
     // Either form will do; it is never sent in clear.
     assert_eq!(get("portal").encrypt, Some(EncryptMode::Auto));
     let conn = rusqlite::Connection::open(&path).unwrap();
-    let version: usize = conn
+    let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, 2);

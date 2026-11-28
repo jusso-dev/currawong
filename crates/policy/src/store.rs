@@ -65,12 +65,12 @@ impl PolicyStore {
     }
 
     fn migrate(conn: Connection) -> Result<Self, PolicyError> {
-        let done: usize = conn
+        let done: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(db)?;
-        for (index, sql) in MIGRATIONS.iter().enumerate().skip(done) {
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(done as usize) {
             conn.execute_batch(sql).map_err(db)?;
-            conn.pragma_update(None, "user_version", index + 1)
+            conn.pragma_update(None, "user_version", index as u32 + 1)
                 .map_err(db)?;
         }
         let mut stmt = conn
