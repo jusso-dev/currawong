@@ -2,6 +2,7 @@
 pub mod bimi;
 mod cache;
 pub mod dmarc_report;
+mod dmarc_schema;
 mod keys;
 mod sign;
 mod strip;

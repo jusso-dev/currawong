@@ -534,7 +534,7 @@ pub fn load_or_create_signing_key(path: &Path) -> std::io::Result<SigningKey> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     create_private_dir(parent)?;
-    let key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let key = generate_signing_key();
     let tmp = parent.join(format!(
         ".{}.{}.tmp",
         path.file_name()
@@ -567,6 +567,12 @@ pub fn load_or_create_signing_key(path: &Path) -> std::io::Result<SigningKey> {
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => read_signing_key(path),
         Err(err) => Err(err),
     }
+}
+
+fn generate_signing_key() -> SigningKey {
+    let mut seed = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
+    SigningKey::from_bytes(&seed)
 }
 
 fn read_signing_key(path: &Path) -> std::io::Result<SigningKey> {
@@ -891,7 +897,7 @@ mod tests {
         cfg.residency.content_endpoints =
             vec!["https://mail.s3.ap-southeast-2.amazonaws.com/box".into()];
         let report = guard.report("2026-10-14T00:00:00Z", &cfg);
-        let key = SigningKey::generate(&mut rand::rngs::OsRng);
+        let key = generate_signing_key();
         let trusted = verifying_key_from_hex(&hex::encode(key.verifying_key().to_bytes())).unwrap();
         let signed = sign_report(report, &key);
         verify_report(&signed, &trusted).unwrap();
@@ -899,7 +905,7 @@ mod tests {
         tampered.report.mode = "off".into();
         assert!(verify_report(&tampered, &trusted).is_err());
         // A forger re-signs with their own key and embeds it. The pinned key rejects it.
-        let forger = SigningKey::generate(&mut rand::rngs::OsRng);
+        let forger = generate_signing_key();
         let forged = sign_report(tampered.report, &forger);
         assert!(verify_report(&forged, &trusted).is_err());
     }

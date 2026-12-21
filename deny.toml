@@ -8,25 +8,9 @@ ignore = [
     # Key generation on the appliance, and S/MIME key transport with the
     # recipient's public key. The rsa crate never decrypts or signs with a
     # private key on network input. Signing uses mail-auth's aws-lc backend.
+    # rsa 0.9.10 stays until cms ships a stable 0.3 release (only 0.3.0-rc.2
+    # exists on crates.io).
     "RUSTSEC-2023-0071",
-    # zip 8.6, now pulled in only by mail-auth 0.13 (its `report` feature);
-    # calamine and the parser worker are on zip 9. mail-auth uses zip solely
-    # to unpack incoming DMARC/TLS-RPT report attachments
-    # (`Report::parse_rfc5322`, `TlsReport::parse_rfc5322`), via
-    # `ZipArchive::new` + `by_index`, with only the `deflate-flate2` feature.
-    # Currawong only generates reports and never calls those parsers, and
-    # nothing here uses `extract`, `ZipStreamReader`, `aes-crypto` or
-    # `legacy-zip`, which is where these advisories live. mail-auth >= 0.14
-    # drops zip but also deletes the `report` module currawong builds its
-    # reports with. Drop these ignores once that migration lands.
-    "RUSTSEC-2026-0367",
-    "RUSTSEC-2026-0368",
-    "RUSTSEC-2026-0369",
-    "RUSTSEC-2026-0429",
-    "RUSTSEC-2026-0545",
-    "RUSTSEC-2026-0546",
-    "RUSTSEC-2026-0547",
-    "RUSTSEC-2026-0548",
 ]
 
 [licenses]

@@ -14,6 +14,7 @@ pub use exchange::check_exchange_tls;
 pub use outbound_tls::OutboundTls;
 pub use route::{resolve_route, RouteError};
 
+use crate::tlsrpt::{PolicyDetails, PolicyType, ResultType};
 use client::{HostFailure, Starttls, Transaction};
 use currawong_core::{
     config::{Config, MailboxPlatform},
@@ -21,7 +22,6 @@ use currawong_core::{
 };
 use currawong_spool::{next_retry, Envelope, RcptStatus, Spool, SpoolError, SpoolState};
 use futures::{FutureExt, StreamExt};
-use mail_auth::report::tlsrpt::{PolicyDetails, PolicyType, ResultType};
 use mta_sts::{Discovery, HttpsFetcher, Mode, MtaSts};
 use route::{valid_domain, Hop};
 use rustls::pki_types::ServerName;
