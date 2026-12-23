@@ -8,7 +8,9 @@ license.workspace = true
 currawong-core = { path = "../core" }
 currawong-spool = { path = "../spool" }
 mail-auth = { workspace = true, features = ["arc"] }
+mail-builder = { workspace = true }
 mail-parser = { workspace = true }
+flate2 = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -30,4 +32,3 @@ url = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 ed25519-dalek = { workspace = true }
-flate2 = { workspace = true }

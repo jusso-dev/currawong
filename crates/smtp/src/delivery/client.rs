@@ -2,7 +2,7 @@
 //! in time and size, results kept per recipient.
 use super::DeliveryOutcome;
 use crate::delivery::is_null_sender;
-use mail_auth::report::tlsrpt::ResultType;
+use crate::tlsrpt::ResultType;
 use rustls::{pki_types::ServerName, CertificateError, ClientConfig};
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{

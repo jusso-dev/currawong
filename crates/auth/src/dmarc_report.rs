@@ -4,12 +4,12 @@
 //! report. `dmarc_reports_sent` records each (day, domain) once reported, so
 //! late rows and retries never produce a second report. Failure (RUF)
 //! reports are never sent.
+pub use crate::dmarc_schema::*;
 use crate::AuthChecker;
 use currawong_core::config::DmarcReportConfig;
 use currawong_spool::Envelope;
 use mail_auth::{
     dmarc::{Dmarc, URI},
-    report::{PolicyPublished, Record, Report, SPFDomainScope},
     DkimOutput, DmarcOutput, SpfOutput,
 };
 use rusqlite::{params, Connection, OptionalExtension};

@@ -46,7 +46,7 @@ hex = "0.4"
 base64 = "0.22"
 url = "2"
 ipnet = "2"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = "3"
 rand = "0.8"
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 argon2 = "0.5"
@@ -61,7 +61,7 @@ rcgen = "0.13"
 instant-acme = { version = "0.8", default-features = false, features = ["ring", "rcgen"] }
 x509-parser = { version = "0.18", default-features = false }
 mail-parser = "0.11"
-mail-auth = "0.13"
+mail-auth = { version = "0.13", default-features = false, features = ["aws-lc-rs", "dns-hickory"] }
 mail-send = { version = "0.5", default-features = false, features = ["ring", "tls12"] }
 mail-builder = "0.4"
 hickory-resolver = "0.26"
@@ -87,7 +87,7 @@ cms = { version = "0.2", features = ["builder"] }
 x509-cert = "0.2"
 zeroize = "1"
 pdf-extract = "0.12"
-calamine = { version = "0.38", default-features = false }
+calamine = { version = "0.40", default-features = false }
 unicode-security = "0.1"
 strsim = "0.11"
 psl = "2"
@@ -95,7 +95,7 @@ idna = "1"
 regex = "1"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 # Default modules minus console, cuckoo, crx, dex, vt and the test protos.
-yara-x = { version = "1.22", default-features = false, features = ["pulley", "constant-folding", "exact-atoms", "fast-regexp", "pe-module", "dotnet-module", "elf-module", "lnk-module", "macho-module", "math-module", "hash-module", "string-module", "time-module", "zip-module"] }
+yara-x = { version = "1.25", default-features = false, features = ["pulley", "constant-folding", "exact-atoms", "fast-regexp", "pe-module", "dotnet-module", "elf-module", "lnk-module", "macho-module", "math-module", "hash-module", "string-module", "time-module", "zip-module"] }
 notify = "8"
 # QR decoding (parser worker) and QR fixtures (tests). Only formats seen in mail.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }

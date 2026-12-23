@@ -15,6 +15,7 @@ pub mod session;
 pub mod stream;
 pub mod tls;
 pub mod tlsrpt;
+mod tlsrpt_schema;
 
 pub use currawong_core::Error;
 pub use server::SmtpServer;

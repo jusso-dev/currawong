@@ -1,16 +1,13 @@
 use currawong_auth::{
     dmarc_report::{
-        build_report, org_domain, render_report, valid_address, Failure, DAY_SECS, GRACE_SECS,
-        MAX_ATTEMPTS,
+        build_report, org_domain, render_report, valid_address, ActionDisposition, DKIMAuthResult,
+        DmarcResult, Failure, PolicyPublished, Record, DAY_SECS, GRACE_SECS, MAX_ATTEMPTS,
     },
     generate, seed_txt, seed_txt_error, sign_message, AuthChecker, DmarcEvent, DmarcEventStore,
 };
 use currawong_core::{config::DmarcReportConfig, Direction, MessageId};
 use currawong_spool::{Envelope, SpoolState};
-use mail_auth::{
-    dmarc::URI,
-    report::{ActionDisposition, DKIMAuthResult, DmarcResult, PolicyPublished, Record},
-};
+use mail_auth::dmarc::URI;
 use mail_parser::MimeHeaders;
 use std::{
     io::Read,

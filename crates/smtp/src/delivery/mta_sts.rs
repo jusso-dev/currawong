@@ -3,10 +3,9 @@
 //! `mta_sts_policy` table for `max_age`, and say which MX hosts it allows.
 use super::route::valid_domain;
 use crate::dns::{normalise, DnsLookup};
+use crate::tlsrpt::ResultType;
 use async_trait::async_trait;
-use mail_auth::{
-    common::parse::TxtRecordParser, mta_sts::MtaSts as StsRecord, report::tlsrpt::ResultType,
-};
+use mail_auth::{common::parse::TxtRecordParser, mta_sts::MtaSts as StsRecord};
 use rusqlite::Connection;
 use std::{
     collections::HashMap,

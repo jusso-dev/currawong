@@ -1,19 +1,17 @@
 //! TLS-RPT (RFC 8460). Delivery records the TLS outcome of each session made
 //! under a DANE or MTA-STS policy; once a UTC day is over, each policy domain
 //! that publishes `_smtp._tls` gets one JSON report at its `rua`.
+pub use crate::tlsrpt_schema::*;
 use crate::{
     delivery::{outbound_tls::checked_url, route::valid_domain},
     dns::{normalise, DnsLookup},
 };
 use currawong_core::{config::Config, Direction};
 use currawong_spool::{Envelope, Spool, SpoolState};
+use flate2::{write::GzEncoder, Compression};
 use mail_auth::{
     common::parse::TxtRecordParser,
-    flate2::{write::GzEncoder, Compression},
     mta_sts::{ReportUri, TlsRpt as TlsRptRecord},
-    report::tlsrpt::{
-        DateRange, FailureDetails, Policy, PolicyDetails, ResultType, Summary, TlsReport,
-    },
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -452,7 +450,6 @@ async fn blocking<T: Send + 'static>(
 mod tests {
     use super::*;
     use crate::dns::MapDns;
-    use mail_auth::report::tlsrpt::PolicyType;
 
     fn sts_policy() -> PolicyDetails {
         let mut policy = PolicyDetails::new(PolicyType::Sts, "example.test");
