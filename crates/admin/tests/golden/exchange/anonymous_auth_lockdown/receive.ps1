@@ -8,9 +8,9 @@
 # to Currawong's addresses only. TLS is still required.
 
 if (-not (Get-ReceiveConnector "MBX-SYD01\Currawong Inbound" -ErrorAction SilentlyContinue)) {
-    New-ReceiveConnector -Name "Currawong Inbound" -Server MBX-SYD01 -TransportRole FrontendTransport -Usage Custom -Bindings "0.0.0.0:25","[::]:25" -RemoteIPRanges 198.51.100.20,2001:db8::25 -RequireTLS $true -PermissionGroups AnonymousUsers -MaxMessageSize 25MB
+    New-ReceiveConnector -Name "Currawong Inbound" -Server MBX-SYD01 -TransportRole FrontendTransport -Usage Custom -Bindings "0.0.0.0:25","[::]:25" -RemoteIPRanges 198.51.100.20,2001:db8::25 -RequireTLS $true -AuthMechanism Tls -PermissionGroups AnonymousUsers -MaxMessageSize 25MB
 }
-Set-ReceiveConnector "MBX-SYD01\Currawong Inbound" -RemoteIPRanges 198.51.100.20,2001:db8::25 -MaxMessageSize 25MB -ProtocolLoggingLevel Verbose
+Set-ReceiveConnector "MBX-SYD01\Currawong Inbound" -Bindings "0.0.0.0:25","[::]:25" -RequireTLS $true -AuthMechanism Tls -PermissionGroups AnonymousUsers -RemoteIPRanges 198.51.100.20,2001:db8::25 -MaxMessageSize 25MB -ProtocolLoggingLevel Verbose
 
 # WARNING: optional lock-down. After this, the Default Frontend connector on
 # each server accepts mail only from 10.20.0.0/16,192.168.50.0/24.

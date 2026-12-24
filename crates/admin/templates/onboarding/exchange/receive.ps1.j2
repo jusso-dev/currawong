@@ -17,13 +17,13 @@ if (-not (Get-ReceiveConnector "{{ server }}\Currawong Inbound" -ErrorAction Sil
 {%- if c.domain_secure %}
     New-ReceiveConnector -Name "Currawong Inbound" -Server {{ server }} -TransportRole FrontendTransport -Usage Partner -Bindings "0.0.0.0:25","[::]:25" -RemoteIPRanges {{ c.remote_ips }} -RequireTLS $true -AuthMechanism Tls -PermissionGroups Partners -MaxMessageSize {{ c.size }}
 {%- else %}
-    New-ReceiveConnector -Name "Currawong Inbound" -Server {{ server }} -TransportRole FrontendTransport -Usage Custom -Bindings "0.0.0.0:25","[::]:25" -RemoteIPRanges {{ c.remote_ips }} -RequireTLS $true -PermissionGroups AnonymousUsers -MaxMessageSize {{ c.size }}
+    New-ReceiveConnector -Name "Currawong Inbound" -Server {{ server }} -TransportRole FrontendTransport -Usage Custom -Bindings "0.0.0.0:25","[::]:25" -RemoteIPRanges {{ c.remote_ips }} -RequireTLS $true -AuthMechanism Tls -PermissionGroups AnonymousUsers -MaxMessageSize {{ c.size }}
 {%- endif %}
 }
 {%- if c.domain_secure %}
-Set-ReceiveConnector "{{ server }}\Currawong Inbound" -RemoteIPRanges {{ c.remote_ips }} -MaxMessageSize {{ c.size }} -DomainSecureEnabled $true -TlsDomainCapabilities "{{ c.fqdn }}:AcceptCloudServicesMail" -ProtocolLoggingLevel Verbose
+Set-ReceiveConnector "{{ server }}\Currawong Inbound" -Bindings "0.0.0.0:25","[::]:25" -RequireTLS $true -AuthMechanism Tls -PermissionGroups Partners -RemoteIPRanges {{ c.remote_ips }} -MaxMessageSize {{ c.size }} -DomainSecureEnabled $true -TlsDomainCapabilities "{{ c.fqdn }}:AcceptCloudServicesMail" -ProtocolLoggingLevel Verbose
 {%- else %}
-Set-ReceiveConnector "{{ server }}\Currawong Inbound" -RemoteIPRanges {{ c.remote_ips }} -MaxMessageSize {{ c.size }} -ProtocolLoggingLevel Verbose
+Set-ReceiveConnector "{{ server }}\Currawong Inbound" -Bindings "0.0.0.0:25","[::]:25" -RequireTLS $true -AuthMechanism Tls -PermissionGroups AnonymousUsers -RemoteIPRanges {{ c.remote_ips }} -MaxMessageSize {{ c.size }} -ProtocolLoggingLevel Verbose
 {%- endif %}
 {% endfor %}
 {%- if c.lockdown %}
