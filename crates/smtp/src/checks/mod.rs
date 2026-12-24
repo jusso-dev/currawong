@@ -235,12 +235,12 @@ impl CheckStack {
         CheckResult::Pass
     }
 
-    /// Whether the mailbox exists is asked first, and for `allow_cidrs`
-    /// networks too: it says nothing about the sender, and an address that
-    /// does not exist should not wait out greylisting before it is refused.
-    pub async fn on_rcpt(&self, ctx: &RcptCtx) -> CheckResult {
+    /// Whether a local mailbox exists. The session asks this first and for
+    /// every sender, authenticated or not: it says nothing about the sender,
+    /// and an address that does not exist should not wait out greylisting.
+    pub async fn on_recipient(&self, address: &str) -> CheckResult {
         for verifier in &self.recipients {
-            match verifier.verify(&ctx.recipient).await {
+            match verifier.verify(address).await {
                 RecipientVerdict::Exists => break,
                 RecipientVerdict::DoesNotExist => {
                     return CheckResult::Reject("550 5.1.1 no such mailbox here".into())
@@ -248,6 +248,10 @@ impl CheckStack {
                 RecipientVerdict::NoOpinion => {}
             }
         }
+        CheckResult::Pass
+    }
+
+    pub async fn on_rcpt(&self, ctx: &RcptCtx) -> CheckResult {
         if self.allowed(ctx.ip) {
             return CheckResult::Pass;
         }

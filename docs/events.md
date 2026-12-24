@@ -21,7 +21,7 @@ Every event is a JSON object with these common fields and a `type` tag.
 | `quarantine_release` | `message_id`, `released_by`, `rcpt_to` (array) |
 | `admin_action` | `actor`, `action`, `target` |
 | `verdict_changed` | `message_id`, `from`, `to`, `changed_by` |
-| `message_remediated` | `message_id`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
+| `message_remediated` | `message_id`, `mail_from`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
 | `routing_loop` | `mail_from`, `rcpt_to` (array), `remote_ip`, `own_hops`, `total_hops` |
 | `exchange_health_changed` | `host`, `healthy` (boolean), `detail` |
 
@@ -75,6 +75,7 @@ Header fields escape `\` and `|`, and line breaks become spaces. Extension value
 | `outcome`, `healthy` | `outcome` |
 | `remote_ip` | `src` |
 | `host` | `dhost` |
+| `requested_by` | `cs5` (`cs5Label=requestedBy`) |
 | `own_hops`, `total_hops` | `cn1` (`cn1Label=ownHops`), `cn2` (`cn2Label=totalHops`) |
 
 ## Syslog
