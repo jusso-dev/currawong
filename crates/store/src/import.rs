@@ -214,12 +214,21 @@ impl Columns {
     }
 }
 
+/// One item without the braces PowerShell prints around a list. Braces are
+/// also legal in an address, as in `{ops}@agency.example`.
+fn unwrap(item: &str) -> &str {
+    let item = item.strip_suffix('}').unwrap_or(item);
+    let opened = item.matches('{').count() > item.matches('}').count();
+    item.strip_prefix('{').filter(|_| opened).unwrap_or(item)
+}
+
 /// The SMTP addresses in one field: a single address, or a list joined with
 /// spaces, commas or semicolons, each perhaps with a proxy address prefix.
 fn read(field: &str) -> Vec<Address> {
     field
-        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '{' | '}'))
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';'))
         .filter_map(|item| {
+            let item = unwrap(item);
             let (address, primary) = match item.split_once(':') {
                 Some((kind, address)) if kind.eq_ignore_ascii_case("smtp") => {
                     (address, kind == "SMTP")
@@ -296,6 +305,33 @@ mod tests {
             b"Name;EmailAddresses\r\nSam;\"SMTP:sam.smith@agency.example smtp:sam@agency.example\"\r\nKim;kim@agency.example\r\n".to_vec(),
         ] {
             assert_eq!(addresses(&file), want);
+        }
+    }
+
+    /// PowerShell prints a list in braces, which an address may also contain.
+    #[test]
+    fn braces_belong_to_the_address_unless_they_wrap_a_list() {
+        for (file, want) in [
+            ("{ops}@agency.example\r\n", vec!["{ops}@agency.example"]),
+            (
+                "PrimarySmtpAddress;EmailAddresses\r\n\
+                 a{b}@agency.example;smtp:{ops}@agency.example smtp:sam@agency.example\r\n",
+                vec![
+                    "a{b}@agency.example",
+                    "sam@agency.example",
+                    "{ops}@agency.example",
+                ],
+            ),
+            (
+                "{smtp:{ops}@agency.example, SMTP:sam@agency.example}\r\n{kim@agency.example}\r\n",
+                vec![
+                    "kim@agency.example",
+                    "sam@agency.example",
+                    "{ops}@agency.example",
+                ],
+            ),
+        ] {
+            assert_eq!(addresses(file.as_bytes()), want, "{file}");
         }
     }
 

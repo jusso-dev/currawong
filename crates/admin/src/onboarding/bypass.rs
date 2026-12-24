@@ -16,6 +16,8 @@ pub const BYPASS_COMMAND: &str = "Get-TransportService | Get-MessageTrackingLog 
 
 /// Lines quoted back to the administrator, at most.
 const MAX_UNREADABLE: usize = 20;
+/// A shorter piece of the command could be something else.
+const SHORTEST_PIECE: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Source {
@@ -95,7 +97,7 @@ fn csv_rows(text: &str) -> Option<Vec<Row>> {
     let start = text.find("\"Count\"").or_else(|| text.find("Count,"));
     // `Export-Csv` of the groups themselves puts "Values" first.
     let start = start.map(|at| text[..at].rfind('\n').map_or(0, |line| line + 1))?;
-    let text = &text[start..];
+    let (before, text) = text.split_at(start);
     let mut records = csv::records(text, csv::delimiter(text)).into_iter();
     let header = records.next()?;
     let column = |name: &str| {
@@ -104,6 +106,12 @@ fn csv_rows(text: &str) -> Option<Vec<Row>> {
             .position(|h| h.trim().eq_ignore_ascii_case(name))
     };
     let (count, name) = (column("Count")?, column("Name")?);
+    // An error from one server comes before the counts from the others.
+    let errors = before
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("#TYPE") && !is_prompt(line))
+        .map(|line| Err(line.to_string()));
     let rows = records
         .filter(|record| !is_prompt(&record.join(",")))
         .map(|record| {
@@ -112,9 +120,8 @@ fn csv_rows(text: &str) -> Option<Vec<Row>> {
                 (Ok(messages), Some(address)) => Ok((address, messages)),
                 _ => Err(record.join(",")),
             }
-        })
-        .collect();
-    Some(rows)
+        });
+    Some(errors.chain(rows).collect())
 }
 
 /// `Count Name Group` as `Format-Table` lays it out.
@@ -136,13 +143,15 @@ fn table_rows(text: &str) -> Vec<Row> {
         .collect()
 }
 
-/// The command itself, or the shell prompt, copied along with the output.
+/// The command itself, perhaps wrapped by the window, or the shell prompt,
+/// copied along with the output. An error that names the command is neither.
 fn is_prompt(line: &str) -> bool {
     let line = line.trim();
     line.starts_with("[PS]")
         || line.starts_with("PS ")
         || line.starts_with(">>")
-        || line.contains("Get-MessageTrackingLog")
+        || line.contains("Get-MessageTrackingLog -")
+        || (line.len() >= SHORTEST_PIECE && BYPASS_COMMAND.contains(line))
 }
 
 fn address(text: &str) -> Option<IpAddr> {
@@ -239,11 +248,24 @@ mod tests {
             "    7 2001:db8:1234:5678:9ab... {Microsoft.Exchange...}",
             "    7                           {Microsoft.Exchange...}",
             "Get-MessageTrackingLg : The term is not recognized",
+            "Get-MessageTrackingLog : Access is denied",
         ] {
             let report = check(line);
             assert_eq!(report.unreadable, [line.trim()]);
             assert!(!report.clean());
         }
+        // One server failed and the others answered.
+        let report = check(&format!(
+            "[PS] C:\\>Get-TransportService | \r\n{}\r\n\
+             Get-MessageTrackingLog: The RPC server is unavailable on EXCH02\r\n\
+             \"Count\",\"Name\"\r\n\"3\",\"10.1.1.4\"\r\n",
+            &BYPASS_COMMAND[60..]
+        ));
+        assert_eq!(list(&report.internal), [("10.1.1.4".into(), 3)]);
+        assert_eq!(
+            report.unreadable,
+            ["Get-MessageTrackingLog: The RPC server is unavailable on EXCH02"]
+        );
         let flood = "not a row\n".repeat(1000);
         assert_eq!(check(&flood).unreadable.len(), MAX_UNREADABLE);
     }
