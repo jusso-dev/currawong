@@ -1,5 +1,9 @@
 //! Typed TOML configuration. Unknown keys fail closed so a typo cannot
 //! silently disable a control.
+mod feeds;
+
+pub use feeds::*;
+
 use crate::{residency::ResidencyGuard, secret::Secret};
 use figment::{
     providers::{Env, Format, Toml},
@@ -47,6 +51,7 @@ pub struct Config {
     pub events: EventsConfig,
     pub state: StateConfig,
     pub recipients: RecipientsConfig,
+    pub feeds: Vec<FeedConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1411,6 +1416,7 @@ impl Default for Config {
             events: EventsConfig::default(),
             state: StateConfig::default(),
             recipients: RecipientsConfig::default(),
+            feeds: Vec::new(),
         }
     }
 }
@@ -1706,6 +1712,7 @@ impl Config {
             }
         }
         self.events.validate()?;
+        feeds::validate(&self.feeds, &self.residency)?;
         if self.state.message_retention_days == 0 {
             return Err(ConfigError::Invalid(
                 "state.message_retention_days must be at least 1".into(),
