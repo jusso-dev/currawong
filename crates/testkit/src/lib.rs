@@ -11,7 +11,8 @@ use currawong_smtp::{
     checks::CheckStack, dns::MapDns, relay::Relay, server::SmtpServer, session::SessionContext,
 };
 use currawong_spool::{Spool, SpoolState};
-use currawongd::{classify_pending, Pipeline};
+use currawong_store::State;
+use currawongd::{classify_pending, DirectoryVerifier, Pipeline};
 use mail_send::SmtpClientBuilder;
 use std::{net::SocketAddr, sync::Arc};
 use tokio::{
@@ -26,6 +27,8 @@ pub struct TestGateway {
     pub spool: Arc<Spool>,
     pub cfg: Arc<Config>,
     pub quarantine: QuarantineStore,
+    /// In-memory state database: message log, recipient directory, audit log.
+    pub state: State,
     pipeline: Mutex<Pipeline>,
     shutdown: CancellationToken,
     _dir: tempfile::TempDir,
@@ -108,13 +111,18 @@ pub async fn spawn_gateway(overrides: impl FnOnce(&mut Config)) -> TestGateway {
         .expect("bind test listener");
     let addr = listener.local_addr().expect("local addr");
     let spool = Arc::new(Spool::open(&cfg.spool.dir).await.expect("spool"));
-    let checks =
+    let state = State::in_memory().expect("state database");
+    let mut checks =
         CheckStack::from_checks(&cfg.checks, Arc::new(MapDns::new())).expect("check stack");
+    if cfg.recipients.validate {
+        checks =
+            checks.with_recipient_verifier(Arc::new(DirectoryVerifier(state.recipients.clone())));
+    }
     let relay = Relay::open(&cfg.relay.database, &cfg.relay.tenants).expect("relay");
     let quarantine = QuarantineStore::open(cfg.spool.dir.join("quarantine")).expect("quarantine");
     let cfg = Arc::new(cfg);
     let auth = AuthChecker::offline(&cfg.auth.authserv_id).expect("auth");
-    let pipeline = Pipeline::new(Arc::clone(&cfg), auth);
+    let pipeline = Pipeline::new(Arc::clone(&cfg), auth).with_state(state.clone());
     let ctx = Arc::new(SessionContext {
         cfg: Arc::clone(&cfg),
         spool: Arc::clone(&spool),
@@ -135,6 +143,7 @@ pub async fn spawn_gateway(overrides: impl FnOnce(&mut Config)) -> TestGateway {
         spool,
         cfg,
         quarantine,
+        state,
         pipeline: Mutex::new(pipeline),
         shutdown,
         _dir: dir,

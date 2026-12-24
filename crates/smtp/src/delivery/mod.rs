@@ -82,6 +82,12 @@ const PERM: &str = "perm";
 const BOUNCED: &str = "bounced";
 const DELIVERED: &str = "delivered";
 
+/// Told about each recipient's delivery result, once it is on disk.
+pub trait DeliveryObserver: Send + Sync {
+    /// `status` is `delivered`, `temp`, `perm` or `bounced`.
+    fn delivery(&self, env: &Envelope, recipient: &str, status: &str, detail: &str);
+}
+
 pub struct Deliverer<D: DnsLookup> {
     pub spool: Arc<Spool>,
     pub cfg: Arc<Config>,
@@ -102,6 +108,7 @@ pub struct Deliverer<D: DnsLookup> {
     /// DSNs sent this hour, per sender address and per sender domain.
     dsn_counts: Mutex<HashMap<String, (Instant, u32)>>,
     exchange_tls: exchange::ExchangeTlsCache,
+    observer: Option<Arc<dyn DeliveryObserver>>,
 }
 
 /// The TLS rule for one MX host, chosen in RFC 7672 / RFC 8461 order.
@@ -164,7 +171,27 @@ impl<D: DnsLookup> Deliverer<D> {
             destinations: dashmap::DashMap::new(),
             dsn_counts: Mutex::new(HashMap::new()),
             exchange_tls: exchange::ExchangeTlsCache::default(),
+            observer: None,
         }
+    }
+
+    pub fn with_observer(mut self, observer: Arc<dyn DeliveryObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    /// Report the recipients whose status is not what it was in `seen`, then
+    /// bring `seen` up to date. Called straight after each save, so a later
+    /// step that fails cannot lose a result already on disk.
+    fn observe(&self, env: &Envelope, seen: &mut Vec<RcptStatus>) {
+        if let Some(observer) = &self.observer {
+            for status in &env.rcpt_status {
+                if status.status != PENDING && !seen.contains(status) {
+                    observer.delivery(env, &status.address, &status.status, &status.detail);
+                }
+            }
+        }
+        seen.clone_from(&env.rcpt_status);
     }
 
     /// Send TLS-RPT reports for finished days. The daemon calls this after
@@ -198,6 +225,7 @@ impl<D: DnsLookup> Deliverer<D> {
                 set_status(&mut env, &rcpt, PENDING, "");
             }
         }
+        let mut seen = env.rcpt_status.clone();
         let pending: Vec<String> = env
             .rcpt_status
             .iter()
@@ -259,6 +287,7 @@ impl<D: DnsLookup> Deliverer<D> {
                     .update(&env)
                     .await
                     .map_err(|err| err.to_string())?;
+                self.observe(&env, &mut seen);
             }
         }
         // Persist results before bouncing, so a crash here leaves `perm`
@@ -267,6 +296,7 @@ impl<D: DnsLookup> Deliverer<D> {
             .update(&env)
             .await
             .map_err(|err| err.to_string())?;
+        self.observe(&env, &mut seen);
         if let Some(detail) = self.bounce(&mut env, &body).await? {
             if outcome == DeliveryOutcome::Delivered {
                 outcome = DeliveryOutcome::PermFail(detail);
@@ -285,6 +315,7 @@ impl<D: DnsLookup> Deliverer<D> {
             .update(&env)
             .await
             .map_err(|err| err.to_string())?;
+        self.observe(&env, &mut seen);
         let next = if retry {
             SpoolState::Deferred
         } else {

@@ -109,6 +109,57 @@ fn extension(event: &Event) -> (&'static str, Vec<(&'static str, String)>) {
             ext.push(("cs4", from.clone()));
             "Verdict changed"
         }
+        EventKind::MessageRemediated {
+            message_id,
+            mail_from,
+            recipient,
+            provider,
+            outcome,
+            requested_by,
+            reason,
+        } => {
+            message(&mut ext, message_id);
+            ext.push(("act", "remediate".into()));
+            ext.push(("outcome", outcome.clone()));
+            ext.push(("suser", mail_from.clone()));
+            ext.push(("duser", recipient.clone()));
+            ext.push(("cs3Label", "provider".into()));
+            ext.push(("cs3", provider.clone()));
+            ext.push(("cs5Label", "requestedBy".into()));
+            ext.push(("cs5", requested_by.clone()));
+            if let Some(reason) = reason {
+                ext.push(("reason", reason.clone()));
+            }
+            "Message remediated"
+        }
+        EventKind::RoutingLoop {
+            mail_from,
+            rcpt_to,
+            remote_ip,
+            own_hops,
+            total_hops,
+        } => {
+            ext.push(("act", "reject".into()));
+            ext.push(("src", remote_ip.clone()));
+            ext.push(("suser", mail_from.clone()));
+            ext.push(("duser", rcpt_to.join(",")));
+            ext.push(("cn1Label", "ownHops".into()));
+            ext.push(("cn1", own_hops.to_string()));
+            ext.push(("cn2Label", "totalHops".into()));
+            ext.push(("cn2", total_hops.to_string()));
+            "Routing loop"
+        }
+        EventKind::ExchangeHealthChanged {
+            host,
+            healthy,
+            detail,
+        } => {
+            ext.push(("dhost", host.clone()));
+            let outcome = if *healthy { "healthy" } else { "unhealthy" };
+            ext.push(("outcome", outcome.into()));
+            ext.push(("reason", detail.clone()));
+            "Exchange health changed"
+        }
     };
     (name, ext)
 }

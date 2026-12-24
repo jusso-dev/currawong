@@ -137,16 +137,19 @@ fn rsa(key: &StoredKey) -> Result<RsaKey<Sha256>, String> {
 
 /// RSA-2048 PKCS#8 DER and its DKIM TXT record.
 pub(crate) fn rsa_material() -> Result<(Zeroizing<Vec<u8>>, String), String> {
-    use rsa::pkcs8::EncodePrivateKey;
-    use rsa::RsaPrivateKey;
-    let mut rng = rand::rngs::OsRng;
-    let private = RsaPrivateKey::new(&mut rng, 2048).map_err(|err| err.to_string())?;
-    let der = private.to_pkcs8_der().map_err(|err| err.to_string())?;
+    use aws_lc_rs::{
+        encoding::{AsDer, Pkcs8V1Der},
+        rsa::{KeyPair, KeySize},
+    };
+    let failed = |_| "RSA key generation failed".to_string();
+    let pair = KeyPair::generate(KeySize::Rsa2048).map_err(failed)?;
+    let der: Pkcs8V1Der = pair.as_der().map_err(failed)?;
+    let der = Zeroizing::new(der.as_ref().to_vec());
     #[allow(deprecated)]
-    let signer = RsaKey::<Sha256>::from_pkcs8_der(der.as_bytes()).map_err(|err| err.to_string())?;
+    let signer = RsaKey::<Sha256>::from_pkcs8_der(&der).map_err(|err| err.to_string())?;
     let txt = format!("v=DKIM1; k=rsa; p={}", STANDARD.encode(signer.public_key()));
     DomainKey::parse(txt.as_bytes()).map_err(|err| format!("generated rsa record: {err}"))?;
-    Ok((Zeroizing::new(der.as_bytes().to_vec()), txt))
+    Ok((der, txt))
 }
 
 /// Ed25519 PKCS#8 DER and its DKIM TXT record.

@@ -9,10 +9,11 @@ use currawong_smtp::{
     relay::Relay, server::SmtpServer, session::SessionContext, tls::TlsManager,
 };
 use currawong_spool::Spool;
+use currawong_store::State;
 use currawongd::{
-    check_config, checks_for, classify_pending, report_signing_key, residency_reports,
-    send_dmarc_reports, spool_depth, supervise, BimiWorker, Pipeline, ReportHealth, SpoolMailer,
-    BIMI_QUEUE, REPORT_CHECK,
+    check_config, checks_for, classify_pending, purge_messages, report_signing_key,
+    residency_reports, send_dmarc_reports, spool_depth, supervise, BimiWorker, DirectoryVerifier,
+    LogDeliveries, Pipeline, ReportHealth, SpoolMailer, BIMI_QUEUE, REPORT_CHECK,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
@@ -144,10 +145,20 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     if let (Some(acme), Some(tls)) = (&acme, &tls) {
         tokio::spawn(Arc::clone(acme).renew(Arc::clone(tls), shutdown.clone()));
     }
+    let state = State::open(&cfg.state).map_err(|err| err.to_string())?;
+    tokio::spawn(purge_messages(
+        state.clone(),
+        cfg.state.message_retention_days,
+        shutdown.clone(),
+    ));
     let dns = HickoryDns::system().map_err(|err| err.to_string())?;
-    let checks = Arc::new(
-        CheckStack::from_checks(&cfg.checks, Arc::new(dns)).map_err(|err| err.to_string())?,
-    );
+    let mut checks =
+        CheckStack::from_checks(&cfg.checks, Arc::new(dns)).map_err(|err| err.to_string())?;
+    if cfg.recipients.validate {
+        checks =
+            checks.with_recipient_verifier(Arc::new(DirectoryVerifier(state.recipients.clone())));
+    }
+    let checks = Arc::new(checks);
     let relay = Arc::new(
         Relay::open(&cfg.relay.database, &cfg.relay.tenants).map_err(|err| err.to_string())?,
     );
@@ -171,7 +182,9 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     }
     let auth = AuthChecker::new(&cfg.auth.authserv_id)?;
     checks.spawn_housekeeping();
-    let mut pipeline = Pipeline::new(Arc::clone(&cfg), auth).with_checks(Arc::clone(&checks));
+    let mut pipeline = Pipeline::new(Arc::clone(&cfg), auth)
+        .with_checks(Arc::clone(&checks))
+        .with_state(state.clone());
     if let Some(pool) = &pipeline.pool {
         pool.self_test()
             .await
@@ -275,11 +288,14 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     } else {
         HickoryDns::system()
     };
-    let deliverer = Arc::new(Deliverer::new(
-        Arc::clone(&spool),
-        Arc::clone(&cfg),
-        Arc::new(delivery_dns.map_err(|err| err.to_string())?),
-    ));
+    let deliverer = Arc::new(
+        Deliverer::new(
+            Arc::clone(&spool),
+            Arc::clone(&cfg),
+            Arc::new(delivery_dns.map_err(|err| err.to_string())?),
+        )
+        .with_observer(Arc::new(LogDeliveries(state.messages.clone()))),
+    );
     let poll = Duration::from_secs(cfg.delivery.poll_secs.max(1));
     // Classification, delivery and TLS-RPT each run on their own loop, so a
     // slow or failing one cannot hold up the others.

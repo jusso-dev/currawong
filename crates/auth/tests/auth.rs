@@ -197,10 +197,10 @@ async fn sign_dual_signs_with_rsa_and_ed25519() {
 
 #[test]
 fn sign_rsa_keys_are_2048_bit_and_names_are_per_domain() {
-    use rsa::{pkcs8::DecodePrivateKey, traits::PublicKeyParts, RsaPrivateKey};
+    use aws_lc_rs::rsa::KeyPair;
     let key = generate("tenant-a", "Example.Test.", "s1", "rsa").unwrap();
-    let private = RsaPrivateKey::from_pkcs8_der(&key.private_key).unwrap();
-    assert_eq!(private.size() * 8, 2048);
+    let private = KeyPair::from_pkcs8(&key.private_key).unwrap();
+    assert_eq!(private.public_modulus_len() * 8, 2048);
     assert_eq!(key.domain, "example.test");
     assert_eq!(key.tenant_id, "tenant-a");
     assert_eq!(key.dns_name(), "s1._domainkey.example.test");

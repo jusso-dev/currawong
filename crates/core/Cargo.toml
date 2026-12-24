@@ -17,14 +17,12 @@ figment = { workspace = true }
 metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
 axum = { workspace = true }
-time = { workspace = true }
 async-trait = { workspace = true }
 url = { workspace = true }
 ipnet = { workspace = true }
 ed25519-dalek = { workspace = true }
 rand = { workspace = true }
 base64 = { workspace = true }
-sha2 = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]

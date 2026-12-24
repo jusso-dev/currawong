@@ -45,6 +45,8 @@ pub struct Config {
     pub dlp: DlpProfile,
     pub encrypt: EncryptConfig,
     pub events: EventsConfig,
+    pub state: StateConfig,
+    pub recipients: RecipientsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -972,6 +974,41 @@ impl Default for QuarantineConfig {
     }
 }
 
+/// The gateway's own records: message log, recipient directory, audit log
+/// and sealed secrets, in one SQLite file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct StateConfig {
+    pub database: PathBuf,
+    /// 32-byte key that seals stored secrets and keys the audit chain.
+    /// Created (mode 0600) when missing. Back it up apart from `database`:
+    /// without it stored secrets must be entered again and the audit log no
+    /// longer verifies.
+    pub key_path: PathBuf,
+    /// Days a message stays in the message log.
+    pub message_retention_days: u64,
+}
+
+impl Default for StateConfig {
+    fn default() -> Self {
+        Self {
+            database: PathBuf::from("/var/lib/currawong/state.sqlite"),
+            key_path: PathBuf::from("/var/lib/currawong/state.key"),
+            message_retention_days: 90,
+        }
+    }
+}
+
+/// Refusing mail to addresses that do not exist.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RecipientsConfig {
+    /// Refuse `RCPT TO` with 550 5.1.1 when the recipient directory covers
+    /// the domain and does not list the address. Turn it on once a directory
+    /// sync or import has run and lists every alias, group and shared mailbox.
+    pub validate: bool,
+}
+
 /// Event export to SIEMs. See `docs/events.md`. Every sink is off unless set.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -1372,6 +1409,8 @@ impl Default for Config {
             dlp: DlpProfile::default(),
             encrypt: EncryptConfig::default(),
             events: EventsConfig::default(),
+            state: StateConfig::default(),
+            recipients: RecipientsConfig::default(),
         }
     }
 }
@@ -1667,6 +1706,11 @@ impl Config {
             }
         }
         self.events.validate()?;
+        if self.state.message_retention_days == 0 {
+            return Err(ConfigError::Invalid(
+                "state.message_retention_days must be at least 1".into(),
+            ));
+        }
         Ok(())
     }
 
