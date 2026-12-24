@@ -3,7 +3,7 @@
 //! records to publish. Every value is checked before it reaches a script, so
 //! a tenant setting cannot inject PowerShell.
 use askama::Template;
-use currawong_core::config::{Config, ExchangeVersion, MailboxPlatform};
+use currawong_core::config::{Config, DomainRoute, ExchangeVersion, MailboxPlatform};
 use ipnet::IpNet;
 use std::net::{IpAddr, SocketAddr};
 
@@ -63,10 +63,14 @@ impl ExchangeOnboarding {
     /// enters the gateway addresses, and may correct the server names, which
     /// default to the first label of each mailbox host.
     pub fn from_config(cfg: &Config, domain: &str) -> Result<Self, OnboardingError> {
-        let route = cfg
-            .domains
+        cfg.live()
             .route_for(domain)
-            .ok_or_else(|| OnboardingError::Invalid(format!("no route for {domain}")))?;
+            .ok_or_else(|| OnboardingError::Invalid(format!("no route for {domain}")))
+            .and_then(|route| Self::from_route(cfg, &route))
+    }
+
+    /// As [`Self::from_config`], for a domain that is not active yet.
+    pub fn from_route(cfg: &Config, route: &DomainRoute) -> Result<Self, OnboardingError> {
         let Some(
             platform @ MailboxPlatform::ExchangeOnPrem {
                 version,
@@ -76,7 +80,8 @@ impl ExchangeOnboarding {
         ) = &route.platform
         else {
             return Err(OnboardingError::Invalid(format!(
-                "{domain} is not an exchange_onprem route"
+                "{} is not an exchange_onprem route",
+                route.domain
             )));
         };
         Ok(Self {

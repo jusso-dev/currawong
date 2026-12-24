@@ -116,11 +116,7 @@ async fn attempt(
 }
 
 fn platform() -> Principal {
-    Principal {
-        actor: "root".into(),
-        role: currawong_quarantine::Role::PlatformAdmin,
-        tenant_id: None,
-    }
+    Principal::platform("root")
 }
 
 #[tokio::test]

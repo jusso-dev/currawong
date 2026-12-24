@@ -1,9 +1,10 @@
 //! currawongd: SMTP listeners, the scan pipeline and outbound delivery.
 use clap::Parser;
-use currawong_admin::routes::portal::PortalState;
+use currawong_admin::{audit::QuarantineAudit, routes::portal::PortalState};
 use currawong_auth::{AuthChecker, DmarcEventStore};
 use currawong_core::residency::ResidencyGuard;
 use currawong_dlp::encrypt::PortalStore;
+use currawong_quarantine::brand::Brands;
 use currawong_smtp::{
     acme::Acme, checks::CheckStack, delivery::Deliverer, dns::HickoryDns, limits::ConnectionLimits,
     relay::Relay, server::SmtpServer, session::SessionContext, tls::TlsManager,
@@ -11,10 +12,10 @@ use currawong_smtp::{
 use currawong_spool::Spool;
 use currawong_store::State;
 use currawongd::{
-    check_config, checks_for, classify_pending, purge_messages, report_signing_key,
-    residency_reports, send_dmarc_reports, spool_depth, start_monitoring, supervise, BimiWorker,
-    DirectoryLocator, DirectoryVerifier, LogDeliveries, Pipeline, Recall, ReportHealth,
-    SpoolMailer, ThreatIntel, BIMI_QUEUE, REPORT_CHECK,
+    admin::AdminParts, check_config, checks_for, classify_pending, purge_messages,
+    report_signing_key, residency_reports, send_dmarc_reports, spool_depth, start_monitoring,
+    supervise, BimiWorker, DirectoryLocator, DirectoryVerifier, LogDeliveries, Pipeline, Recall,
+    ReportHealth, SpoolMailer, ThreatIntel, BIMI_QUEUE, REPORT_CHECK,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
@@ -38,6 +39,9 @@ enum Command {
     /// Manage DKIM and ARC signing keys.
     #[command(subcommand)]
     Dkim(currawongd::dkim::DkimCommand),
+    /// Manage admin accounts and check the audit log.
+    #[command(subcommand)]
+    Admin(currawongd::admin::AdminCommand),
     /// Check Exchange servers, and read their certificates.
     #[command(subcommand)]
     Exchange(currawongd::exchange::ExchangeCommand),
@@ -69,6 +73,7 @@ async fn main() {
                 Ok(dns) => currawongd::dkim::run(&cfg, command, &dns).await,
                 Err(err) => Err(err),
             },
+            Command::Admin(command) => currawongd::admin::run(&cfg, command),
             Command::Exchange(command) => match HickoryDns::system() {
                 Ok(dns) => currawongd::exchange::run(&cfg, command, Arc::new(dns)).await,
                 Err(err) => Err(err.to_string()),
@@ -156,6 +161,11 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         tokio::spawn(Arc::clone(acme).renew(Arc::clone(tls), shutdown.clone()));
     }
     let state = State::open(&cfg.state).map_err(|err| err.to_string())?;
+    currawongd::admin::publish_tenants(&cfg, &state)?;
+    tokio::spawn(currawongd::admin::count_usage(
+        state.clone(),
+        shutdown.clone(),
+    ));
     tokio::spawn(purge_messages(
         state.clone(),
         cfg.state.message_retention_days,
@@ -179,7 +189,9 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         dns.clone(),
     ));
     let relay = Arc::new(
-        Relay::open(&cfg.relay.database, &cfg.relay.tenants).map_err(|err| err.to_string())?,
+        Relay::open(&cfg.relay.database, &cfg.relay.tenants)
+            .map_err(|err| err.to_string())?
+            .with_live(cfg.overlay.clone()),
     );
     let mut listeners = Vec::new();
     for listener in &cfg.listeners {
@@ -202,6 +214,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     if let Some(intel) = &intel {
         intel.spawn(&shutdown).await;
     }
+    let board = exchange.as_ref().map(|m| m.board()).unwrap_or_default();
     if let Some(monitor) = exchange {
         monitor.spawn(shutdown.clone());
     }
@@ -237,6 +250,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     } else if cfg.dkim.sign_outbound || cfg.dkim.seal_arc {
         tracing::warn!(database = %cfg.dkim.database.display(), "no DKIM key store; outbound mail is not signed");
     }
+    let brands = Brands::new(state.branding.clone());
     let portal = &cfg.encrypt.portal;
     if portal.enabled {
         let store = Arc::new(
@@ -259,7 +273,8 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             mailer,
             portal.requests_per_minute,
             proxies,
-        );
+        )
+        .with_brands(brands.clone());
         let listener = TcpListener::bind(&portal.listen)
             .await
             .map_err(|err| format!("encrypt.portal.listen {}: {err}", portal.listen))?;
@@ -285,6 +300,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         if let Some(intel) = &intel {
             clicks.reputation = intel.clone();
         }
+        let clicks = clicks.with_tenants(brands.clone(), currawongd::click_owner(&cfg, &state));
         pipeline = pipeline.with_url_rewriter(rewriter);
         let listener = TcpListener::bind(&cfg.url_rewrite.listen)
             .await
@@ -310,7 +326,24 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let quarantine = currawong_quarantine::QuarantineStore::open(&quarantine_dir)
         .map_err(|err| err.to_string())?
         .with_config(&cfg.quarantine)
-        .with_blobs(blobs);
+        .with_blobs(blobs)
+        .with_brands(brands)
+        .with_audit(Arc::new(QuarantineAudit(state.audit.clone())));
+    currawongd::admin::start(
+        AdminParts {
+            cfg: Arc::clone(&cfg),
+            state: state.clone(),
+            quarantine: quarantine.clone(),
+            spool: Arc::clone(&spool),
+            tls: tls.clone(),
+            remediator: Arc::clone(&remediation.remediator),
+            directory: Arc::clone(&remediation.directory),
+            exchange: board,
+            feeds: intel.clone(),
+        },
+        shutdown.clone(),
+    )
+    .await?;
     spawn_quarantine(
         Arc::clone(&cfg),
         Arc::clone(&spool),
@@ -364,8 +397,8 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             match pipeline.reload_policies().await {
                 Ok(true) => {
                     tracing::info!("policies reloaded");
-                    // No admin API yet: the policy files or database changed.
-                    // TODO: emit the admin user once the admin API exists.
+                    // Who changed them, when it was the admin API, is in the
+                    // audit log.
                     currawong_integrations::export::emit(
                         currawong_integrations::export::Event::new(
                             None,
@@ -388,7 +421,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let delivery = Arc::clone(&deliverer);
     every("delivery", poll, shutdown.clone(), move || {
         let deliverer = Arc::clone(&delivery);
-        async move { deliverer.poll_due().await }
+        async move { deliverer.start_due().await }
     });
     let reports = Arc::clone(&deliverer);
     every(

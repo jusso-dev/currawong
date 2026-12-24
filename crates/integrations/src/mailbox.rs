@@ -3,7 +3,7 @@
 use crate::{gworkspace::GoogleWorkspace, m365::M365};
 use async_trait::async_trait;
 use currawong_core::{
-    config::{normalise_domain, MailboxesConfig, RemovalMode, TenantConfig},
+    config::{normalise_domain, LiveHandle, MailboxesConfig, RemovalMode, TenantConfig},
     ResidencyError, ResidencyGuard,
 };
 use currawong_store::{
@@ -115,6 +115,7 @@ pub struct Route {
 pub struct Router {
     tenants: BTreeMap<String, Platforms>,
     directory: RecipientDirectory,
+    live: LiveHandle,
 }
 
 impl Router {
@@ -122,7 +123,14 @@ impl Router {
         Self {
             tenants: BTreeMap::new(),
             directory,
+            live: LiveHandle::default(),
         }
+    }
+
+    /// Count domains added in the admin UI as their tenant's own.
+    pub fn with_live(mut self, live: LiveHandle) -> Self {
+        self.live = live;
+        self
     }
 
     /// `cloud` is Microsoft 365 or Google Workspace; `on_prem` is Exchange
@@ -182,6 +190,12 @@ impl Router {
         self.tenants
             .get(tenant)
             .is_some_and(|platforms| platforms.domains.iter().any(|d| d == domain))
+            || self
+                .live
+                .load()
+                .domains
+                .iter()
+                .any(|live| live.tenant_id == tenant && live.domain == domain)
     }
 
     /// Cloud mailboxes go to Graph or Gmail and on-premises ones to EWS, with
@@ -194,7 +208,7 @@ impl Router {
         let platforms = self
             .tenants
             .get(tenant)
-            .ok_or_else(|| refused(format!("tenant {tenant} is not configured")))?;
+            .ok_or_else(|| refused("no mailbox platform is set up for this tenant".into()))?;
         let known = self
             .directory
             .lookup(address)

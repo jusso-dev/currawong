@@ -1,0 +1,2 @@
+{# Asks before it acts, without a script: the button opens the question. The caller adds hidden fields. #}
+{% macro ask(action, csrf, button, kind, question, yes) %}<details class="ask"><summary class="button {{ kind }}"><span class="closed">{{ button }}</span><span class="open">Cancel</span></summary><form method="post" action="{{ action }}"><input type="hidden" name="_csrf" value="{{ csrf }}">{{ caller() }}<p>{{ question }}</p><button class="danger">{{ yes }}</button></form></details>{% endmacro %}

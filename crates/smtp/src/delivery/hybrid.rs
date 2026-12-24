@@ -26,7 +26,7 @@ impl<D: DnsLookup> Deliverer<D> {
     ) -> Vec<(bool, Vec<String>)> {
         let hybrid = self
             .cfg
-            .domains
+            .live()
             .route_for(domain)
             .is_some_and(|route| route.exchange_online().is_some());
         let Some(locator) = self.locator.as_ref().filter(|_| hybrid) else {
@@ -72,17 +72,15 @@ fn from_exchange_online(cfg: &Config, env: &Envelope, body: &[u8], domain: &str)
     if !online {
         return false;
     }
-    let owner = cfg.relay.tenants.iter().find(|tenant| {
-        tenant
-            .domains
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(domain))
-    });
+    let live = cfg.live();
+    let tenants = live.tenants();
+    let owner = live
+        .owner(domain)
+        .and_then(|id| tenants.iter().find(|tenant| tenant.id == id));
     let Some(owner) = owner else {
         return false;
     };
-    let relayed =
-        trusted_tenant(&cfg.relay.tenants, env.remote_ip).is_some_and(|t| t.id == owner.id);
+    let relayed = trusted_tenant(&tenants, env.remote_ip).is_some_and(|t| t.id == owner.id);
     // Set by Exchange Online to the sending organisation's domain. A forged
     // one only sends the mail to the on-premises servers instead.
     let originator = header_values(body, "x-originatororg")

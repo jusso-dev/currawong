@@ -19,14 +19,15 @@ const MAX_UNREADABLE: usize = 20;
 /// A shorter piece of the command could be something else.
 const SHORTEST_PIECE: usize = 10;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Source {
+    #[schema(value_type = String)]
     pub address: IpAddr,
     pub messages: u64,
 }
 
 /// Each list has the busiest address first.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct BypassReport {
     /// Internet hosts that delivered straight to Exchange.
     pub bypassing: Vec<Source>,

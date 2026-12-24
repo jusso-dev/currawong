@@ -865,16 +865,11 @@ fn forward_allowed(cfg: &Config, tenant: Option<&str>, to: &str) -> bool {
         return false;
     };
     let domain = canonical_domain(domain);
-    let owned = cfg.relay.tenants.iter().any(|t| {
-        tenant.is_none_or(|id| t.id == id)
-            && t.domains.iter().any(|d| canonical_domain(d) == domain)
-    });
-    let local = tenant.is_none()
-        && cfg
-            .domains
-            .accept
-            .iter()
-            .any(|d| canonical_domain(d) == domain);
+    let live = cfg.live();
+    let owned = live
+        .owner(&domain)
+        .is_some_and(|owner| tenant.is_none_or(|id| owner == id));
+    let local = tenant.is_none() && live.accepts(&domain);
     owned
         || local
         || cfg

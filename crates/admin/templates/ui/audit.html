@@ -1,0 +1,15 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><h1>Audit log</h1></div>{% if can_check %}<a class="button" href="/audit?check=1">Check for tampering</a>{% endif %}</div>
+{% if let Some(chain) = chain.as_ref() %}{% if chain.intact %}<div class="note good" role="status"><p>The log is intact. {{ chain.rows }} entries were checked.</p></div>{% else %}<div class="note bad" role="alert"><p><strong>The log has been changed.</strong> {{ chain.problem.as_deref().unwrap_or("") }}</p></div>{% endif %}{% endif %}
+<form class="filters" method="get" action="/audit" role="search">
+<div><label for="f-actor">Who</label><input id="f-actor" type="text" name="actor" value="{{ search.actor }}" autocomplete="off"></div>
+<div><label for="f-action">Action</label><input id="f-action" type="text" name="action" value="{{ search.action }}" placeholder="policy.update" autocomplete="off"></div>
+{% include "ui/dates.html" %}<div><button class="main">Search</button></div></form>
+{% if rows.is_empty() %}<div class="scroll empty"><p>No entries match.</p></div>{% else %}
+<div class="scroll cards"><table><thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">Action</th><th scope="col">Target</th><th scope="col">Details</th></tr></thead><tbody>
+{% for row in rows %}<tr id="row-{{ row.id }}"><td class="when"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></td><td class="wrap">{{ row.actor }}{% if !row.tenant.is_empty() %}<span class="sub">{{ row.tenant }}</span>{% endif %}</td><td class="wrap">{{ row.words }}<span class="sub mono">{{ row.action }}</span></td><td class="wrap" data-label="Target">{{ row.target }}</td>
+<td>{% if !row.details.is_empty() %}<details><summary>Show</summary><pre>{{ row.details }}</pre></details>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>
+{% if let Some(next) = next %}<p class="more"><a class="button" href="{{ next }}">Older entries</a></p>{% endif %}{% endif %}
+{% endblock %}

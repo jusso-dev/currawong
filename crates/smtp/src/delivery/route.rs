@@ -68,13 +68,35 @@ pub fn valid_domain(name: &str) -> bool {
         })
 }
 
+/// A route a tenant set for itself reaches public addresses only.
+fn approved_hops(domain: &str, mut hops: Vec<Hop>, cfg: &Config) -> Result<Vec<Hop>, RouteError> {
+    // One name can have any number of addresses, and each is waited for.
+    for hop in &mut hops {
+        hop.addrs.truncate(MAX_ADDRESSES);
+    }
+    if cfg.delivery.allow_private_mx || cfg.live().route_vetted(domain) {
+        return Ok(hops);
+    }
+    for hop in &mut hops {
+        hop.addrs.retain(|addr| is_public(&addr.ip()));
+    }
+    hops.retain(|hop| !hop.addrs.is_empty());
+    if hops.is_empty() {
+        tracing::warn!(%domain, "route leads to a private address and was not set by a platform administrator");
+        return Err(RouteError::Temp(format!(
+            "4.3.5 the mail server for {domain} has a private address, which only the gateway's operator can approve"
+        )));
+    }
+    Ok(hops)
+}
+
 pub async fn resolve_route(
     domain: &str,
     cfg: &Config,
     dns: &dyn DnsLookup,
 ) -> Result<Route, RouteError> {
     let domain_l = normalise(domain);
-    if let Some(route) = cfg.domains.route_for(&domain_l) {
+    if let Some(route) = cfg.live().route_for(&domain_l) {
         let hops = match &route.platform {
             // One hop per Mailbox or Edge server. A server whose name does
             // not resolve is skipped, with a warning; delivery fails over to
@@ -99,7 +121,7 @@ pub async fn resolve_route(
             _ => vec![resolve_hop(&route.next_hop, dns).await?],
         };
         return Ok(Route {
-            hops,
+            hops: approved_hops(&domain_l, hops, cfg)?,
             via_mx: false,
             mx_secure: false,
             platform: route.platform.clone(),
@@ -194,12 +216,14 @@ pub async fn resolve_online_route(
     cfg: &Config,
     dns: &dyn DnsLookup,
 ) -> Result<Route, RouteError> {
-    let route = cfg.domains.route_for(domain);
+    let route = cfg.live().route_for(domain);
     let host = route
+        .as_ref()
         .and_then(|route| route.exchange_online())
         .ok_or_else(|| RouteError::Temp(format!("4.3.5 {domain} is not a hybrid route")))?;
+    let hops = vec![resolve_hop(host, dns).await?];
     Ok(Route {
-        hops: vec![resolve_hop(host, dns).await?],
+        hops: approved_hops(domain, hops, cfg)?,
         via_mx: false,
         mx_secure: false,
         platform: Some(MailboxPlatform::M365),

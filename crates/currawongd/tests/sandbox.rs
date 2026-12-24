@@ -11,7 +11,7 @@ use currawong_integrations::{
     remediation::{Options, Remediator},
 };
 use currawong_policy::{default_pack, Action, Condition, Policy, PolicySet, Scope};
-use currawong_quarantine::{Item, LinkAction, ListQuery, Principal, QuarantineStore, Role};
+use currawong_quarantine::{Item, LinkAction, ListQuery, Principal, QuarantineStore};
 use currawong_scan::sandbox::{Detonator, Sample, Sandbox, SandboxError, SandboxVerdict, TaskId};
 use currawong_spool::{Envelope, Spool, SpoolState};
 use currawong_store::{MessageQuery, MessageRow, State};
@@ -166,11 +166,7 @@ impl Rig {
 }
 
 fn admin() -> Principal {
-    Principal {
-        actor: "root".into(),
-        role: Role::PlatformAdmin,
-        tenant_id: None,
-    }
+    Principal::platform("root")
 }
 
 /// A plain PDF the default policies deliver.

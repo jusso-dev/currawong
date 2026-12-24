@@ -183,8 +183,11 @@ report_dir = "/var/lib/currawong/residency"
 report_retention_days = 400
 
 # gateway.hostname: EHLO name and Received header.
+# gateway.addresses: the addresses every gateway delivers from, as other
+#   servers see them. Fills in the connector scripts in the admin UI.
 [gateway]
 hostname = "currawong.example.test"
+addresses = []
 
 # domains.accept: recipient domains. Anything else is relaying and needs auth.
 # domains.routes: per-domain next hop, host or host:port, instead of MX.
@@ -229,7 +232,9 @@ next_hop = "127.0.0.1:2526"
 
 # delivery.poll_secs: how often deferred mail is retried.
 # delivery.max_age_days: then a DSN, never to the null sender.
-# delivery.max_concurrent: messages delivered at once in one pass.
+# delivery.max_concurrent: messages delivered at once.
+# delivery.max_per_tenant: of those, the most for one tenant, so that one mail server that
+#   hangs does not hold up everyone. 0 means half of max_concurrent.
 # delivery.max_per_destination: sessions open at once to one recipient domain.
 # delivery.allow_private_mx: accept MX answers that point at loopback or
 # private addresses. Leave off unless the next hops are internal by design.
@@ -248,6 +253,7 @@ poll_secs = 30
 max_age_days = 5
 require_tls = false
 max_concurrent = 16
+max_per_tenant = 0
 max_per_destination = 4
 allow_private_mx = false
 dane = true
@@ -509,6 +515,31 @@ database = "/var/lib/currawong/state.sqlite"
 key_path = "/var/lib/currawong/state.key"
 message_retention_days = 90
 
+# admin: the web UI and REST API. Off by default. See docs/admin.md.
+# admin.listen: keep it off the internet; let only a management network reach it.
+# admin.tls: serve HTTPS with the gateway's certificate (tls.cert or tls.acme). Turn off
+#   only behind a TLS proxy on the same host, with listen on loopback.
+# admin.base_url: the https:// address people type, with its port if it is not 443. Forms
+#   from anywhere else are refused.
+# admin.trusted_proxies: proxies whose X-Forwarded-For names the client.
+# admin.oidc: single sign-on with Entra ID, Google or another OpenID Connect provider.
+# Make the first account with: currawongd admin create-user --email you@example.com.au --name You
+[admin]
+enabled = false
+listen = "127.0.0.1:8443"
+tls = true
+base_url = ""
+session_idle_minutes = 30
+session_max_hours = 12
+trusted_proxies = []
+# [[admin.oidc]]
+# id = "entra"
+# name = "Microsoft"
+# issuer = "https://login.microsoftonline.com/<directory id>/v2.0"
+# client_id = "<application id>"
+# client_secret_file = "/etc/currawong/entra.secret"
+# trust_email = true
+
 # recipients.validate: refuse mail with 550 5.1.1 when the recipient directory covers the
 #   domain and does not list the address. Turn it on after a directory sync or import, once
 #   the directory lists every alias, group and shared mailbox. Domains the directory knows
@@ -590,7 +621,8 @@ sync_hours = 6
 # ca_file = "/etc/currawong/agency-ca.pem"
 
 # exchange.health: for exchange_onprem routes, check each server up to RCPT TO
-# (no message is sent), and alert when a tenant's mail stops.
+# (no message is sent), and alert when a tenant's mail stops. On, and idle
+#   without such a route.
 # health.interval_secs: at least 30.
 # health.fail_readiness: answer 503 on /readyz while a server fails. Off, so one
 #   customer's outage does not take a shared gateway out of a load balancer;
@@ -605,7 +637,7 @@ sync_hours = 6
 #   these an address is accepted unchecked.
 # See docs/integrations/exchange-onprem.md.
 [exchange.health]
-enabled = false
+enabled = true
 interval_secs = 300
 fail_readiness = false
 flow_window_mins = 120

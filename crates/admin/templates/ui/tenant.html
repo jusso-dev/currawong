@@ -1,0 +1,50 @@
+{% extends "ui/base.html" %}
+{% import "ui/parts.html" as p %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/tenants">Tenants</a></div><h1 class="wrap">{{ tenant.name }}</h1><p><span class="mono">{{ tenant.id }}</span>, added <time datetime="{{ created.iso }}">{{ created.text }}</time></p></div>
+{% if tenant.suspended %}<span class="tag bad">Suspended</span>{% endif %}</div>
+<div class="stack">
+<div class="two">
+<form class="panel fields" method="post" action="/tenants/{{ tenant.id }}"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<h2>Details</h2><fieldset class="fields"{% if !can_write %} disabled{% endif %}>
+<div><label for="name">Name</label><input id="name" type="text" name="name" value="{{ tenant.name }}" maxlength="120" required></div>
+{% if platform %}<div><label for="networks">Networks that relay outbound mail</label><textarea id="networks" name="networks" rows="3" spellcheck="false"{% if tenant.managed %} readonly{% endif %} aria-describedby="net-hint">{{ networks }}</textarea><p class="hint" id="net-hint">{% if tenant.managed %}Set in the configuration file.{% else %}One address or network per line.{% endif %}</p></div>{% endif %}
+{% if can_write %}<div class="buttons"><button class="main">Save details</button></div>{% else %}<p class="hint">Ask your provider to change this.</p>{% endif %}</fieldset></form>
+<form class="panel fields" method="post" action="/tenants/{{ tenant.id }}/branding" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<h2>Branding</h2><p class="hint">Shown on quarantine digests, link warnings and the secure message portal.{% if inherited %} This tenant has none of its own yet, so these are inherited.{% endif %}</p><fieldset class="fields"{% if !can_brand %} disabled{% endif %}>
+<div><label for="display_name">Name shown</label><input id="display_name" type="text" name="display_name" value="{{ branding.display_name }}" maxlength="80" required></div>
+<div class="row"><div><label for="primary_colour">Colour</label><input id="primary_colour" type="color" name="primary_colour" value="{{ branding.primary_colour }}"></div>
+<div><label for="support_email">Support address</label><input id="support_email" type="email" name="support_email" value="{{ branding.support_email }}"></div></div>
+<div><label for="logo">Logo</label>{% if has_logo %}<p><img src="/tenants/{{ tenant.id }}/logo" alt="Current logo" height="40"></p>{% endif %}<input id="logo" type="file" name="logo" accept="image/png,image/jpeg"><p class="hint">PNG or JPEG, up to 128 KB.</p></div>
+{% if has_logo && !inherited %}<div class="check"><input id="remove_logo" type="checkbox" name="remove_logo" value="1"><label for="remove_logo">Remove the logo</label></div>{% endif %}
+{% if can_brand %}<div class="buttons"><button class="main">Save branding</button></div>{% endif %}</fieldset></form>
+</div>
+<div class="two">
+<section class="panel fields"><h2>Mailbox access</h2>
+<p class="hint">Lets Currawong remove delivered mail and read who works here. Accounts are set in the gateway's configuration file; their secrets are entered here, sealed, and never shown again.</p>
+{% if mailboxes.platforms.is_empty() %}<p>No mailbox platform is configured for this tenant.</p>{% endif %}
+{% for platform in mailboxes.platforms %}<div class="fields"><h3>{{ crate::routes::ui::manage::platform_label(&platform.id) }} <span class="tag {% if platform.secret == "missing" %}wait{% else %}good{% endif %}">{% if platform.secret == "missing" %}Secret needed{% else if platform.secret == "file" %}Secret in a file{% else %}Secret saved{% endif %}</span></h3>
+<p class="hint wrap">Signs in as {{ platform.account }}</p>
+{% if can_brand && platform.secret != "file" %}<details{% if platform.secret == "missing" %} open{% endif %}><summary>{% if platform.secret == "missing" %}Enter the secret{% else %}Replace the secret{% endif %}</summary>
+<form class="fields" method="post" action="/tenants/{{ tenant.id }}/mailboxes/{{ platform.id }}/secret" autocomplete="off"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+{% if platform.id == "google_workspace" %}<div><label for="s-{{ platform.id }}">Service account key</label><textarea id="s-{{ platform.id }}" class="code" name="secret" rows="4" spellcheck="false" required></textarea><p class="hint">The whole JSON file.</p></div>
+{% else %}<div><label for="s-{{ platform.id }}">{% if platform.id == "m365" %}Client secret{% else %}Password{% endif %}</label><input id="s-{{ platform.id }}" type="password" name="secret" autocomplete="new-password" required></div>{% endif %}
+<div class="buttons"><button>Save secret</button></div></form></details>{% endif %}</div>
+{% endfor %}</section>
+<section class="panel fields"><h2>Recipients</h2>
+<p class="hint">{% if mailboxes.validated %}Mail to addresses that are not listed is refused.{% else %}Unknown addresses are accepted, because <code>recipients.validate</code> is off.{% endif %}</p>
+{% if sources.is_empty() %}<p>No addresses are known yet.</p>{% else %}<ul class="plain">{% for source in sources %}<li>{{ source.name }}: {{ source.addresses }} addresses <span class="hint"><time datetime="{{ source.at.iso }}">{{ source.at.text }}</time></span></li>{% endfor %}</ul>{% endif %}
+{% for sync in syncs %}{% if !sync.error.is_empty() %}<div class="note bad"><p>The last read of {{ sync.source }} failed: {{ sync.error }}</p></div>{% endif %}{% endfor %}
+{% if can_brand %}{% if can_sync %}<form method="post" action="/tenants/{{ tenant.id }}/mailboxes/sync"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button>Read the directory now</button></form>{% endif %}
+<details><summary>Import a file</summary><form class="fields" method="post" action="/tenants/{{ tenant.id }}/recipients" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<p class="hint">Replaces the last import. For Exchange, run this in the Exchange Management Shell and choose the file it writes:</p>
+<div class="copy"><code id="export-command">{{ export_command }}</code><button type="button" class="small" data-copy="export-command" hidden><span>Copy</span></button></div>
+<div><label for="file">CSV file</label><input id="file" type="file" name="file" accept=".csv,.txt,text/csv" required><p class="hint">Up to 10 MB.</p></div>
+<div class="buttons"><button>Import</button></div></form></details>{% endif %}
+{% if journaled %}<p><a href="/tenants/{{ tenant.id }}/journal">Set up a trial through journaling</a></p>{% endif %}</section>
+</div>
+{% if can_write && !own %}<section class="panel fields"><h2>Stop service</h2><p>While a tenant is suspended, its mail is refused and its people cannot sign in.{% if tenant.kind.as_str() == "msp" %} This includes its customers.{% endif %}</p>
+<div class="buttons">{% if tenant.suspended %}<form method="post" action="/tenants/{{ tenant.id }}/suspend"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button>Resume service</button></form>{% else %}{% call p::ask(format!("/tenants/{}/suspend", self.tenant.id), ctx.csrf, "Suspend", "danger", format!("Suspend {}? Its mail will be refused and its people cannot sign in.", self.tenant.name), "Suspend it") %}<input type="hidden" name="off" value="1">{% endcall %}{% endif %}
+{% if !tenant.managed %}{% call p::ask(format!("/tenants/{}/delete", self.tenant.id), ctx.csrf, "Delete tenant", "danger", format!("Delete {}? This cannot be undone. Its domains, users and customers have to be removed first.", self.tenant.name), "Delete it") %}{% endcall %}{% endif %}</div></section>{% endif %}
+</div>
+{% endblock %}

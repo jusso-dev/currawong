@@ -8,6 +8,7 @@ use rusqlite::{params, types::Value as Sql, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::sync::Arc;
+use utoipa::ToSchema;
 use zeroize::Zeroizing;
 
 const MIGRATIONS: Migrations = &[(
@@ -39,7 +40,7 @@ const MIGRATIONS: Migrations = &[(
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// Something that happened. Never put a secret or message content in `details`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AuditEntry {
     /// A user's address or account name, or `system`.
     pub actor: String,
@@ -48,6 +49,7 @@ pub struct AuditEntry {
     pub action: String,
     pub target: String,
     #[serde(default)]
+    #[schema(value_type = Object)]
     pub details: serde_json::Value,
 }
 
@@ -68,7 +70,7 @@ impl AuditEntry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct AuditRow {
     pub id: i64,
     /// Unix seconds.
@@ -163,7 +165,11 @@ impl AuditLog {
     /// Checks every row and the head. Returns how many rows were checked.
     pub fn verify_chain(&self) -> std::result::Result<u64, ChainError> {
         self.db
-            .with(|conn| Ok(self.verify(conn)))
+            .search(|conn| {
+                // The rows and the head as of one moment.
+                let seen = conn.transaction()?;
+                Ok(self.verify(&seen))
+            })
             .map_err(|err| ChainError::Unreadable(err.to_string()))?
     }
 
@@ -224,7 +230,7 @@ impl AuditLog {
         }
         let limit = query.limit.unwrap_or(100).clamp(1, 500);
         sql.push_str(&format!(" ORDER BY id DESC LIMIT {limit}"));
-        self.db.with(|conn| {
+        self.db.search(|conn| {
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(args), row_from)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

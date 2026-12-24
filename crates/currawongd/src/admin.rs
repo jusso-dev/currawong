@@ -1,0 +1,285 @@
+//! The admin server, and the `currawongd admin` commands that work without it.
+use crate::{exchange::Probers, ThreatIntel};
+use currawong_admin::{
+    auth::users::{normalise_email, valid_email, Lifetimes, NewUser, UserStore},
+    rbac::parse_role,
+    routes::users::one_time_password,
+    server::{self, Acceptor},
+    state::{AppState, FeedImport, Parts, TxtLookup},
+};
+use currawong_core::config::Config;
+use currawong_integrations::{directory_sync::DirectorySync, remediation::Remediator};
+use currawong_quarantine::{QuarantineStore, Role};
+use currawong_smtp::{
+    dns::{DnsLookup, HickoryDns},
+    exchange_health::HealthBoard,
+    tls::TlsManager,
+};
+use currawong_spool::Spool;
+use currawong_store::{AuditEntry, State, TenantKind};
+use std::{sync::Arc, time::Duration};
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+
+/// Give the configuration file's tenants their rows, and publish the
+/// tenants and domains in the database. Needed whether or not the admin
+/// server runs: they keep receiving mail.
+pub fn publish_tenants(cfg: &Config, state: &State) -> Result<(), String> {
+    state
+        .tenants
+        .sync_managed(&cfg.relay.tenants)
+        .and_then(|()| state.tenants.overlay())
+        .map(|overlay| cfg.overlay.set(overlay))
+        .map_err(|err| err.to_string())
+}
+
+struct Txt(HickoryDns);
+
+#[async_trait::async_trait]
+impl TxtLookup for Txt {
+    async fn txt(&self, name: &str) -> Result<Vec<String>, String> {
+        self.0.lookup_txt(name).await.map_err(|err| err.to_string())
+    }
+}
+
+/// What the admin server shares with the rest of the daemon.
+pub struct AdminParts {
+    pub cfg: Arc<Config>,
+    pub state: State,
+    pub quarantine: QuarantineStore,
+    pub spool: Arc<Spool>,
+    pub tls: Option<Arc<TlsManager>>,
+    pub remediator: Arc<Remediator>,
+    pub directory: Arc<DirectorySync>,
+    /// Empty when the scheduled Exchange checks are off.
+    pub exchange: HealthBoard,
+    pub feeds: Option<Arc<ThreatIntel>>,
+}
+
+/// Bind `admin.listen` and serve until shutdown. Does nothing when
+/// `admin.enabled` is off.
+pub async fn start(parts: AdminParts, shutdown: CancellationToken) -> Result<(), String> {
+    let admin = parts.cfg.admin.clone();
+    if !admin.enabled {
+        return Ok(());
+    }
+    let acceptor: Option<Acceptor> = match (admin.tls, parts.tls) {
+        (false, _) => None,
+        (true, Some(tls)) => Some(Arc::new(move || tls.acceptor().as_ref().clone())),
+        (true, None) => return Err("admin.tls is on and the gateway has no certificate".into()),
+    };
+    let dns = HickoryDns::system().map_err(|err| err.to_string())?;
+    let probers = Probers::new(&parts.cfg, Arc::new(dns));
+    let app = AppState::new(Parts {
+        cfg: parts.cfg,
+        store: parts.state,
+        quarantine: parts.quarantine,
+        spool: parts.spool,
+        dns: Arc::new(Txt(HickoryDns::system().map_err(|err| err.to_string())?)),
+        remediator: parts.remediator,
+        directory: parts.directory,
+        exchange: parts.exchange,
+        feeds: parts.feeds.map(|feeds| feeds as Arc<dyn FeedImport>),
+        route_check: Some(Arc::new(probers)),
+    })?;
+    if !app
+        .users
+        .has_platform_admin()
+        .map_err(|err| err.to_string())?
+    {
+        tracing::warn!(
+            "nobody can administer this gateway yet: run `currawongd admin create-user`"
+        );
+    }
+    let listener = TcpListener::bind(&admin.listen)
+        .await
+        .map_err(|err| format!("admin.listen {}: {err}", admin.listen))?;
+    tracing::info!(bind = %admin.listen, url = %admin.base_url, "admin listening");
+    let router = currawong_admin::router(app);
+    tokio::spawn(async move {
+        if let Err(err) = server::serve(listener, acceptor, router, shutdown).await {
+            tracing::error!(%err, "admin server stopped");
+        }
+    });
+    Ok(())
+}
+
+/// Hourly: count usage per tenant from the message log.
+pub async fn count_usage(state: State, shutdown: CancellationToken) {
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = tick.tick() => {}
+        }
+        let usage = state.usage.clone();
+        let now = time::OffsetDateTime::now_utc();
+        match tokio::task::spawn_blocking(move || usage.roll_up(now)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!(%err, "usage not counted, will retry"),
+            Err(err) => tracing::error!(%err, "usage not counted, will retry"),
+        }
+    }
+}
+
+#[derive(clap::Subcommand)]
+pub enum AdminCommand {
+    /// Create an account and print its one-time password.
+    CreateUser {
+        #[arg(long)]
+        email: String,
+        #[arg(long)]
+        name: String,
+        /// platform_admin, msp_admin, tenant_admin, auditor or end_user.
+        #[arg(long, default_value = "platform_admin")]
+        role: String,
+        /// The tenant the person belongs to. Every role but platform_admin
+        /// and a platform-wide auditor needs one.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// Print a new one-time password and clear the authenticator.
+    ResetUser {
+        #[arg(long)]
+        email: String,
+    },
+    /// Check the audit log for changed or missing entries.
+    VerifyAudit,
+}
+
+/// Run as the user the daemon runs as, so the files stay readable to it.
+/// The daemon may be running.
+pub fn run(cfg: &Config, command: AdminCommand) -> Result<String, String> {
+    let state = State::open(&cfg.state).map_err(|err| err.to_string())?;
+    let fail = |err: currawong_store::StoreError| err.to_string();
+    state
+        .tenants
+        .sync_managed(&cfg.relay.tenants)
+        .map_err(fail)?;
+    let lifetimes = Lifetimes {
+        idle: i64::from(cfg.admin.session_idle_minutes) * 60,
+        max: i64::from(cfg.admin.session_max_hours) * 3600,
+    };
+    let users = UserStore::new(state.db.clone(), state.sealer.clone(), lifetimes).map_err(fail)?;
+    let note = |action: &str, tenant: Option<&str>, email: &str| {
+        let entry = AuditEntry::new("command line", tenant, action, email);
+        state.audit.append(&entry).map(|_| ()).map_err(fail)
+    };
+    let tell = |email: &str, password: &str| {
+        format!(
+            "{email}\none-time password: {password}\n\nIt works once, at {}. They then choose \
+             their own password and set up an authenticator app.\n",
+            if cfg.admin.base_url.is_empty() {
+                "the admin address (set admin.base_url)"
+            } else {
+                &cfg.admin.base_url
+            }
+        )
+    };
+    match command {
+        AdminCommand::CreateUser {
+            email,
+            name,
+            role,
+            tenant,
+        } => {
+            let email = normalise_email(&email);
+            if !valid_email(&email) {
+                return Err(format!("{email:?} is not an email address"));
+            }
+            let role = parse_role(&role).ok_or_else(|| format!("{role:?} is not a role"))?;
+            match (role, &tenant) {
+                (Role::PlatformAdmin, Some(_)) => {
+                    return Err("a platform administrator belongs to no tenant".into())
+                }
+                (Role::PlatformAdmin | Role::Auditor, None) => {}
+                (_, None) => return Err(format!("--tenant is needed for {}", role.as_str())),
+                (role, Some(id)) => {
+                    let found = state
+                        .tenants
+                        .get(id)
+                        .map_err(|err| format!("{id}: {err}"))?;
+                    if role == Role::MspAdmin && found.kind != TenantKind::Msp {
+                        return Err(format!("{id} is not an MSP"));
+                    }
+                }
+            }
+            let password = one_time_password();
+            let new = NewUser {
+                email: email.clone(),
+                name,
+                role,
+                tenant_id: tenant.clone(),
+            };
+            users
+                .create(&new, Some(&password))
+                .map_err(fail)?
+                .ok_or_else(|| format!("{email} already has an account: use reset-user"))?;
+            note("user.create", tenant.as_deref(), &email)?;
+            Ok(tell(&email, &password))
+        }
+        AdminCommand::ResetUser { email } => {
+            let user = users
+                .by_email(&email)
+                .map_err(fail)?
+                .ok_or_else(|| format!("{email} has no account"))?;
+            note("user.reset", user.tenant_id.as_deref(), &user.email)?;
+            let password = one_time_password();
+            users.clear_totp(&user.id).map_err(fail)?;
+            users.unlink_subject(&user.id).map_err(fail)?;
+            users
+                .set_password(&user.id, &password, true)
+                .map_err(fail)?;
+            Ok(tell(&user.email, &password))
+        }
+        AdminCommand::VerifyAudit => state
+            .audit
+            .verify_chain()
+            .map(|rows| format!("the audit log is intact: {rows} entries checked\n"))
+            .map_err(|err| err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_administrator_is_made_on_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.state.database = dir.path().join("state.sqlite");
+        cfg.state.key_path = dir.path().join("state.key");
+        let create = |email: &str, role: &str, tenant: Option<&str>| {
+            run(
+                &cfg,
+                AdminCommand::CreateUser {
+                    email: email.into(),
+                    name: "Root".into(),
+                    role: role.into(),
+                    tenant: tenant.map(str::to_string),
+                },
+            )
+        };
+        let out = create("Root@Example.com.au", "platform_admin", None).unwrap();
+        assert!(out.starts_with("root@example.com.au\none-time password: "));
+        for (role, tenant) in [
+            ("platform_admin", None),
+            ("king", None),
+            ("tenant_admin", None),
+            ("tenant_admin", Some("missing")),
+            ("platform_admin", Some("missing")),
+        ] {
+            assert!(
+                create("root@example.com.au", role, tenant).is_err(),
+                "{role}"
+            );
+        }
+        let reset = AdminCommand::ResetUser {
+            email: "root@example.com.au".into(),
+        };
+        assert_ne!(run(&cfg, reset).unwrap(), out);
+        let checked = run(&cfg, AdminCommand::VerifyAudit).unwrap();
+        assert!(checked.contains("2 entries"), "{checked}");
+    }
+}

@@ -204,6 +204,16 @@ impl SecretStore {
         })
     }
 
+    /// Every secret of a tenant that is no more. Its id is the second part of
+    /// their names, and holds no wildcard.
+    pub fn forget(&self, tenant: &str) -> Result<()> {
+        self.db.with(|conn| {
+            let sql = "DELETE FROM sealed_secrets WHERE name LIKE '%/' || ?1 || '/%'";
+            conn.execute(sql, [tenant])?;
+            Ok(())
+        })
+    }
+
     pub fn delete(&self, name: &str) -> Result<bool> {
         self.db.with(|conn| {
             Ok(conn.execute("DELETE FROM sealed_secrets WHERE name = ?1", [name])? > 0)

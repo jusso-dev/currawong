@@ -1,0 +1,26 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><h1>Health</h1><p>The mail servers and services Currawong relies on.</p></div></div>
+<div class="stack">
+<section class="stack"><h2>Exchange servers</h2>
+{% if !checked %}<div class="scroll empty"><p>Scheduled checks are off (<code>exchange.health.enabled</code>). You can still check a server from its domain's page.</p></div>
+{% else if servers.is_empty() %}<div class="scroll empty"><p>No active domain delivers to an Exchange server, or the first check has not finished.</p></div>
+{% else %}{% include "ui/servers.html" %}{% endif %}</section>
+{% if !flows.is_empty() %}<section class="stack"><h2>Mail flow</h2>
+<div class="scroll cards"><table><thead><tr><th scope="col">Tenant</th><th scope="col">Direction</th><th scope="col">Last message</th><th scope="col">State</th></tr></thead><tbody>
+{% for row in flows %}<tr><td class="wrap">{{ row.tenant }}</td><td>{{ row.direction }}</td><td class="when" data-label="Last message">{% if let Some(at) = row.last.as_ref() %}<time datetime="{{ at.iso }}">{{ at.text }}</time>{% else %}None yet{% endif %}</td>
+<td>{% if row.stalled %}<span class="tag bad">Stopped</span><span class="sub">Check the connectors{% if row.direction == "Into Exchange" %} and the MX record{% endif %}.</span>{% else if row.last.is_some() %}<span class="tag good">Flowing</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div></section>{% endif %}
+{% if !syncs.is_empty() %}<section class="stack"><h2>Directory syncs</h2>
+<div class="scroll cards"><table><thead><tr><th scope="col">Tenant</th><th scope="col">Directory</th><th scope="col">Last try</th><th scope="col" class="number">Addresses</th><th scope="col">Result</th></tr></thead><tbody>
+{% for row in syncs %}<tr><td class="wrap">{{ row.tenant }}</td><td>{{ row.source }}</td><td class="when" data-label="Last try"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></td><td class="number" data-label="Addresses">{{ row.addresses }}</td><td class="wrap">{% if row.error.is_empty() %}<span class="tag good">Worked</span>{% else %}<span class="tag bad">Failed</span><span class="sub">{{ row.error }}</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div></section>{% endif %}
+{% if let Some(feeds) = feeds.as_ref() %}<section class="stack"><h2>Threat feeds</h2>
+{% if feeds.is_empty() %}<div class="scroll empty"><p>No feeds are configured. Add <code>[[feeds]]</code> to the configuration file.</p></div>{% else %}
+<div class="scroll cards"><table><thead><tr><th scope="col">Feed</th><th scope="col">Last import</th><th scope="col" class="number">Indicators</th><th scope="col">Result</th><th scope="col"><span class="hidden">Action</span></th></tr></thead><tbody>
+{% for row in feeds %}<tr><td class="wrap">{{ row.name }}</td><td class="when" data-label="Last import">{% if let Some(at) = row.last.as_ref() %}<time datetime="{{ at.iso }}">{{ at.text }}</time>{% else %}Never{% endif %}</td><td class="number" data-label="Indicators">{{ row.indicators }}</td><td class="wrap">{% if row.error.is_empty() %}{% if row.last.is_some() %}<span class="tag good">Worked</span>{% endif %}{% else %}<span class="tag bad">Failed</span><span class="sub">{{ row.error }}</span>{% endif %}</td>
+<td class="actions"><form method="post" action="{{ row.path }}"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="small">Import now<span class="hidden"> {{ row.name }}</span></button></form></td></tr>
+{% endfor %}</tbody></table></div>{% endif %}</section>{% endif %}
+{% if let Some(pending) = sandbox.as_ref() %}<section class="panel"><h2>Sandbox</h2><p>Files waiting for a result: {{ pending }}</p></section>{% endif %}
+</div>
+{% endblock %}

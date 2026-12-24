@@ -1,0 +1,8 @@
+<ol class="steps scripts">{% for script in scripts %}{% if !script.undo %}
+{% if script.id == "dns" %}<li><h3>Check the servers and activate the domain</h3><p>Do this on <a href="{{ back }}">the domain's page</a>. Currawong refuses mail for a domain that is not active.</p></li>{% endif %}
+<li class="script"><div class="head"><div><h3>{{ script.title }}</h3><p>{{ script.run_on }}</p></div><button type="button" class="small" data-copy="script-{{ script.id }}" hidden><span>Copy</span><span class="hidden"> {{ script.title }}</span></button></div>
+<pre id="script-{{ script.id }}" tabindex="0">{{ script.text }}</pre></li>{% endif %}{% endfor %}</ol>
+<h3>If you need to go back</h3>
+<div class="panel folds">{% for script in scripts %}{% if script.undo %}<details class="script"><summary>{{ script.title }}</summary><div class="head"><p>{{ script.run_on }}</p><button type="button" class="small" data-copy="script-{{ script.id }}" hidden><span>Copy</span><span class="hidden"> {{ script.title }}</span></button></div>
+<pre id="script-{{ script.id }}" tabindex="0">{{ script.text }}</pre></details>
+{% endif %}{% endfor %}</div>

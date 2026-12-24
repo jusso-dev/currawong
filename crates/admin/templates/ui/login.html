@@ -1,0 +1,19 @@
+{% extends "ui/door.html" %}
+{% block main %}
+<h1>Sign in to the gateway</h1>
+{% if let Some(error) = error %}<div class="note bad" role="alert"><p>{{ error }}</p></div>{% endif %}
+<form method="post" action="/login" class="panel fields">
+<input type="hidden" name="next" value="{{ next }}">
+<div><label for="email">Email address</label>
+<input id="email" name="email" type="email" autocomplete="username" required value="{{ email }}"{% if email.is_empty() %} autofocus{% endif %}></div>
+<div><label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required{% if !email.is_empty() %} autofocus{% endif %}></div>
+<button class="main wide">Continue</button>
+</form>
+{% if !providers.is_empty() %}
+<div class="or">or</div>
+<div class="fields">
+{% for provider in providers %}<a class="button wide" href="{{ provider.href }}">Sign in with {{ provider.name }}</a>
+{% endfor %}</div>
+{% endif %}
+{% endblock %}

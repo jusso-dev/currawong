@@ -134,7 +134,6 @@ pub async fn open(
     let store = FeedStore::new(db)?;
     let names = cfg.feeds.iter().map(|feed| feed.name.clone()).collect();
     store.keep_only(names).await?;
-    let guard = Arc::new(Guard::from_config(cfg));
     let on_premises = cfg
         .residency
         .allowed_cidrs
@@ -150,7 +149,7 @@ pub async fn open(
         let importer = Importer {
             cfg: feed.clone(),
             on_premises: on_premises.clone(),
-            guard: Arc::clone(&guard),
+            gateway: cfg.clone(),
             store: store.clone(),
             indicators: Arc::clone(&indicators),
             running: tokio::sync::Mutex::new(()),
@@ -165,7 +164,7 @@ pub async fn open(
 pub struct Importer {
     cfg: FeedConfig,
     on_premises: Vec<IpNet>,
-    guard: Arc<Guard>,
+    gateway: Config,
     store: FeedStore,
     indicators: Arc<Indicators>,
     /// Two imports of one feed would undo each other's work.
@@ -175,6 +174,11 @@ pub struct Importer {
 impl Importer {
     pub fn name(&self) -> &str {
         &self.cfg.name
+    }
+
+    /// Made for each use: the admin UI can add domains while running.
+    fn guard(&self) -> Guard {
+        Guard::from_config(&self.gateway)
     }
 
     /// Download the feed and start using what it lists. A failure is logged,
@@ -266,7 +270,7 @@ impl Importer {
 
     async fn reload(&self, now: i64) -> Result<(), FeedError> {
         self.store.delete_expired(self.name(), now).await?;
-        let source = self.store.load(self.name(), &self.guard, now).await?;
+        let source = self.store.load(self.name(), &self.guard(), now).await?;
         self.indicators.set(source);
         Ok(())
     }
@@ -285,7 +289,7 @@ impl Importer {
         let client = http::Client::open(&self.cfg, &self.on_premises).await?;
         let accept = "text/csv, text/plain, */*;q=0.1";
         let response = client.get(client.url.clone(), accept).await?;
-        let (guard, max) = (Arc::clone(&self.guard), self.cfg.max_entries);
+        let (guard, max) = (self.guard(), self.cfg.max_entries);
         let found = parse(skipped, move |skipped| {
             list::read(&response.body, column, &guard, max, skipped)
         })
@@ -309,7 +313,7 @@ impl Importer {
         let mut after = self.store.cursor(self.name(), &settings).await?;
         let mut next: Option<String> = None;
         let rules = taxii::Rules {
-            guard: Arc::clone(&self.guard),
+            guard: Arc::new(self.guard()),
             now,
             lifetime: self.lifetime(),
             confidence: self.cfg.confidence,

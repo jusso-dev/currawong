@@ -1,0 +1,3 @@
+<nav aria-label="Main"><ul>
+{% for item in ctx.nav %}<li><a href="{{ item.href }}"{% if item.current %} aria-current="page"{% endif %}>{{ item.label }}</a></li>
+{% endfor %}</ul></nav>

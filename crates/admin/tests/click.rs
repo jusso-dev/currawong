@@ -464,3 +464,47 @@ async fn urls_one_ipv6_64_is_one_client() {
     );
     assert_eq!(statuses, [302, 302, 429, 302]);
 }
+
+#[tokio::test]
+async fn urls_a_blocked_link_shows_the_tenants_brand() {
+    use currawong_quarantine::brand::Brands;
+    use currawong_store::{Branding, NewTenant, State, TenantKind};
+    let state = State::in_memory().unwrap();
+    let new = NewTenant {
+        id: "acme".into(),
+        parent_id: None,
+        kind: TenantKind::Customer,
+        name: "Acme".into(),
+        trusted_cidrs: Vec::new(),
+    };
+    state.tenants.create(&new).unwrap();
+    let brand = Branding {
+        display_name: "Acme Legal".into(),
+        support_email: "it@acme.example".into(),
+        ..Branding::default()
+    };
+    state.branding.set("acme", &brand).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("blocklist.txt"), "bad.example\n").unwrap();
+    let clicks = ClickState::new(
+        signer(),
+        Arc::new(LocalBlocklist::from_file(&dir.path().join("blocklist.txt"))),
+        ClickLog::open(&dir.path().join("clicks.jsonl"), 1 << 20).unwrap(),
+        ClickLimits::default(),
+    )
+    .with_tenants(
+        Brands::new(state.branding),
+        Arc::new(|message, recipients| {
+            assert_eq!((message, recipients), ("m", "dest@example.test"));
+            Some("acme".into())
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(listener, clicks));
+    let token = signer().sign(&claims("https://bad.example/x"));
+    let reply = get(addr, &format!("/u/{token}")).await;
+    assert_eq!(reply.status, 403);
+    assert!(reply.body.contains("Acme Legal"), "{}", reply.body);
+    assert!(reply.body.contains("it@acme.example"));
+}

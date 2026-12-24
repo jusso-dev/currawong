@@ -15,12 +15,10 @@ impl DomainRoute {
 impl Config {
     /// The tenant owns a domain with a hybrid route.
     pub fn hybrid_tenant(&self, id: &str) -> bool {
-        self.relay
-            .tenants
+        let live = self.live();
+        live.domains_of(id)
             .iter()
-            .filter(|tenant| tenant.id == id)
-            .flat_map(|tenant| &tenant.domains)
-            .filter_map(|domain| self.domains.route_for(domain))
+            .filter_map(|domain| live.route_for(domain))
             .any(|route| route.exchange_online().is_some())
     }
 }

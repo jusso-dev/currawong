@@ -108,7 +108,13 @@ proptest = "1"
 # S3-compatible quarantine blobs. TLS through rustls; certificates are verified.
 object_store = { version = "0.14", default-features = false, features = ["aws"] }
 askama = "0.16"
+# Admin API document and OIDC ID token checks. jsonwebtoken uses aws-lc-rs; its
+# rust_crypto backend would bring the rsa crate back.
+utoipa = "6"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 tower = { version = "0.5", features = ["util"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 lol_html = "3"
 encoding_rs = "0.8"
 

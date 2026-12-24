@@ -1,0 +1,27 @@
+{% extends "ui/base.html" %}
+{% import "ui/parts.html" as p %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/quarantine">Quarantine</a></div><h1 class="wrap">{{ item.subject }}</h1></div></div>
+<div class="stack">
+<section class="panel"><dl class="facts">
+<dt>Queue</dt><dd><span class="tag wait">{{ item.queue }}</span></dd>
+<dt>From</dt><dd>{{ item.sender }}</dd>
+<dt>To</dt><dd>{{ item.recipient }}</dd>
+<dt>Held</dt><dd><time datetime="{{ item.at.iso }}">{{ item.at.text }}</time></dd>
+<dt>Removed automatically</dt><dd><time datetime="{{ item.expires.iso }}">{{ item.expires.text }}</time></dd>
+{% if !item.tenant.is_empty() %}<dt>Tenant</dt><dd>{{ item.tenant }}</dd>{% endif %}
+{% if let Some(score) = item.score.as_ref() %}<dt>Spam score</dt><dd>{{ score }}</dd>{% endif %}
+<dt>Why</dt><dd>{{ item.reason }}{% if !item.reasons.is_empty() %}<ul>{% for reason in item.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}</dd>
+<dt>Item id</dt><dd class="mono">{{ item.id }}</dd>
+</dl></section>
+{% if !item.held %}<div class="note"><p>{{ item.outcome }}</p></div>{% else if can_act %}
+<section class="panel fields"><h2>Release or delete</h2>
+{% if item.needs_reason %}<div class="note bad"><p>This queue holds mail that may be dangerous. Release it only if you are sure, and say why.</p></div>
+{% else if item.review %}<div class="note wait"><p>Currawong found this message suspicious. Before you release it, check with the sender another way, such as by phone. Do not use a number from the message.</p></div>{% endif %}
+<form class="fields" method="post" action="{{ item.href }}/release"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<div><label for="reason">Reason for releasing{% if !item.needs_reason %} (optional){% endif %}</label><input id="reason" type="text" name="reason" maxlength="500"{% if item.needs_reason %} required{% endif %} aria-describedby="reason-hint"><p class="hint" id="reason-hint">Kept in the audit log.</p></div>
+<div class="buttons"><button>Release to {{ item.recipient }}</button></div></form>
+{% call p::ask(format!("{}/delete", self.item.href), ctx.csrf, "Delete", "danger", "Delete this message? It cannot be recovered.", "Delete it") %}{% endcall %}</section>
+{% endif %}
+</div>
+{% endblock %}

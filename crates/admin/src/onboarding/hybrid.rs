@@ -5,7 +5,7 @@
 //! Wizard first; nothing here replaces it.
 use super::exchange::{is_fqdn, render, OnboardingError};
 use askama::Template;
-use currawong_core::config::{Config, MailboxPlatform};
+use currawong_core::config::{Config, DomainRoute, MailboxPlatform};
 use std::net::{IpAddr, Ipv4Addr};
 
 /// How mail flows. The diagrams are in `docs/integrations/exchange-hybrid.md`.
@@ -50,15 +50,20 @@ impl HybridOnboarding {
     /// Wizard defaults for `domain`. The admin still enters the gateway
     /// addresses and the routing domain.
     pub fn from_config(cfg: &Config, domain: &str) -> Result<Self, OnboardingError> {
-        let route = cfg
-            .domains
+        cfg.live()
             .route_for(domain)
-            .ok_or_else(|| OnboardingError::Invalid(format!("no route for {domain}")))?;
+            .ok_or_else(|| OnboardingError::Invalid(format!("no route for {domain}")))
+            .and_then(|route| Self::from_route(cfg, &route))
+    }
+
+    /// As [`Self::from_config`], for a domain that is not active yet.
+    pub fn from_route(cfg: &Config, route: &DomainRoute) -> Result<Self, OnboardingError> {
         let online = route.exchange_online().is_some()
             || matches!(route.platform, Some(MailboxPlatform::M365));
         if !online && !matches!(route.platform, Some(MailboxPlatform::ExchangeOnPrem { .. })) {
             return Err(OnboardingError::Invalid(format!(
-                "{domain} is not an Exchange route"
+                "{} is not an Exchange route",
+                route.domain
             )));
         }
         Ok(Self {

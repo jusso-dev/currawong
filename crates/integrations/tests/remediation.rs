@@ -701,6 +701,11 @@ async fn an_administrators_search_stays_in_scope_and_needs_a_filter() {
         ..Logged::default()
     }
     .record(&state);
+    Logged {
+        id: "M4",
+        ..Logged::default()
+    }
+    .record(&state);
     let by_sender = || MessageQuery {
         sender: Some("billing@example.net".into()),
         ..MessageQuery::default()
@@ -725,20 +730,33 @@ async fn an_administrators_search_stays_in_scope_and_needs_a_filter() {
             .unwrap_err();
         assert!(matches!(err, SearchError::Invalid(_)), "{err}");
     }
+    let (expected, copies) = engine.preview(scope(), by_sender()).await.unwrap();
+    assert_eq!(copies.len(), 2);
+    assert!(engine.jobs(&Scope::All, None, None, 10).unwrap().is_empty());
     let counts = engine
         .search_and_remove(scope(), by_sender(), actor, "phish")
         .await
         .unwrap();
+    assert_eq!(counts, expected);
     assert_eq!(
         counts,
         Queued {
             queued: 1,
+            held_back: 1,
             not_delivered: 1,
             ..Queued::default()
         }
     );
     finish(&engine).await;
     assert_eq!(ours.asked(), ["sam@agency.example"]);
+    // The deliverer reads this before it sends M4.
+    let waiting = MessageQuery {
+        id: Some("M4".into()),
+        ..MessageQuery::default()
+    };
+    let rows = state.messages.list(&Scope::All, &waiting).unwrap();
+    assert_eq!(rows[0].verdict, "quarantine");
+    assert!(engine.job("M4", &rows[0].recipient).unwrap().is_none());
     assert!(theirs.asked().is_empty());
     let nobody = engine
         .search_and_remove(Scope::Tenants(Vec::new()), by_sender(), actor, "phish")
@@ -757,7 +775,7 @@ async fn an_administrators_search_stays_in_scope_and_needs_a_filter() {
         (actor, Some("agency"))
     );
     assert_eq!(first.details["reason"], "phish");
-    assert_eq!(first.details["counts"]["queued"], 1);
+    assert_eq!(first.details["removals_queued"], 1);
     // The held message keeps its verdict and the reason for it.
     let held = MessageQuery {
         id: Some("M3".into()),

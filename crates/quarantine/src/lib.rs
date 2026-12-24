@@ -4,6 +4,7 @@
 //!
 //! Index calls are synchronous and short; blob and spool calls are async.
 mod audit;
+pub mod brand;
 pub mod digest;
 pub mod http;
 pub mod links;
@@ -19,6 +20,7 @@ use currawong_core::{
 };
 use currawong_integrations::export;
 use currawong_spool::{Envelope, Spool, SpoolError, SpoolState};
+pub use currawong_store::Scope;
 use rusqlite::{params, types::Value, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -28,6 +30,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use time::OffsetDateTime;
+use utoipa::ToSchema;
 
 /// Applied in order. `PRAGMA user_version` records how many have run.
 const MIGRATIONS: &[&str] = &[
@@ -65,7 +68,8 @@ pub struct ListQuery {
     pub all: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, ToSchema)]
+#[schema(as = HeldPage)]
 pub struct Page {
     pub items: Vec<Item>,
     /// Pass back as `cursor` for the next page; `None` on the last one.
@@ -117,15 +121,40 @@ impl Role {
     }
 }
 
-/// Who is acting. The admin API (#39) builds one from its session; a digest
-/// link acts as the `EndUser` it was sent to. `actor` is the user's address
-/// for end users. Every role but `PlatformAdmin` is bound to `tenant_id`;
-/// MSP child tenants are resolved by #39.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Who is acting. The admin API builds one from its session; a digest link
+/// acts as the `EndUser` it was sent to. `actor` is the user's address for
+/// end users.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
     pub actor: String,
     pub role: Role,
+    /// The tenant the person belongs to. End users are held to it.
     pub tenant_id: Option<String>,
+    /// The tenants administrators and auditors act for: an MSP's customers,
+    /// for example, or one of them when the caller narrowed a list.
+    pub scope: Scope,
+}
+
+impl Principal {
+    /// The gateway's operator, who sees every tenant.
+    pub fn platform(actor: &str) -> Self {
+        Self {
+            actor: actor.into(),
+            role: Role::PlatformAdmin,
+            tenant_id: None,
+            scope: Scope::All,
+        }
+    }
+
+    /// Somebody bound to one tenant, or to none.
+    pub fn in_tenant(actor: &str, role: Role, tenant: Option<&str>) -> Self {
+        Self {
+            actor: actor.into(),
+            role,
+            tenant_id: tenant.map(str::to_string),
+            scope: Scope::Tenants(tenant.map(str::to_string).into_iter().collect()),
+        }
+    }
 }
 
 /// A message to hold, with one index row per recipient.
@@ -199,7 +228,8 @@ fn parse_tls(text: &str) -> TlsRequirement {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[schema(as = HeldMessage)]
 pub struct Item {
     pub id: String,
     pub tenant_id: Option<String>,
@@ -211,10 +241,16 @@ pub struct Item {
     pub score: Option<f64>,
     pub reason: String,
     pub reasons: Vec<String>,
+    /// `Inbound` or `Outbound`.
+    #[schema(value_type = String)]
     pub direction: Direction,
     #[serde(skip)]
     pub headers: Vec<String>,
+    /// Transport security kept when it is released.
+    #[schema(value_type = String)]
     pub tls: TlsRequirement,
+    /// Encryption applied when it is released.
+    #[schema(value_type = Option<String>)]
     pub encrypt: Option<EncryptMode>,
     pub created_at: i64,
     pub expires_at: i64,
@@ -287,6 +323,7 @@ pub struct QuarantineStore {
     cfg: Arc<QuarantineConfig>,
     /// One release or delete at a time, so a double click cannot inject twice.
     actions: Arc<tokio::sync::Mutex<()>>,
+    brands: brand::Brands,
 }
 
 impl std::fmt::Debug for QuarantineStore {
@@ -323,6 +360,7 @@ impl QuarantineStore {
             blobs: Arc::new(FsBlobStore::open(dir.join("blobs")).map_err(db)?),
             cfg: Arc::new(QuarantineConfig::default()),
             actions: Arc::new(tokio::sync::Mutex::new(())),
+            brands: brand::Brands::default(),
         })
     }
 
@@ -333,6 +371,12 @@ impl QuarantineStore {
 
     pub fn with_blobs(mut self, blobs: Arc<dyn BlobStore>) -> Self {
         self.blobs = blobs;
+        self
+    }
+
+    /// How each tenant's digests and link pages look.
+    pub fn with_brands(mut self, brands: brand::Brands) -> Self {
+        self.brands = brands;
         self
     }
 
@@ -362,6 +406,11 @@ impl QuarantineStore {
             .find(|(name, _)| canonical_queue(name) == queue)
             .map(|(_, days)| *days)
             .unwrap_or(self.cfg.retention_days)
+    }
+
+    /// The id of the item that holds `message` for `recipient`, if one does.
+    pub fn item_id(message: &str, recipient: &str) -> String {
+        derived_id(message, recipient)
     }
 
     /// Queues an end user may act on, by canonical name.
@@ -482,11 +531,7 @@ impl QuarantineStore {
         held: &MessageId,
         now: OffsetDateTime,
     ) -> Result<(), QuarantineError> {
-        let system = Principal {
-            actor: "system".into(),
-            role: Role::PlatformAdmin,
-            tenant_id: None,
-        };
+        let system = Principal::platform("system");
         let now = now.unix_timestamp();
         self.audit(
             &system,
@@ -545,13 +590,8 @@ impl QuarantineStore {
         let mut args: Vec<Value> = Vec::new();
         let mut clauses: Vec<String> = Vec::new();
         match principal.role {
-            Role::PlatformAdmin => {}
-            Role::MspAdmin | Role::TenantAdmin | Role::Auditor => {
-                let Some(tenant) = &principal.tenant_id else {
-                    return Ok(Page::default());
-                };
-                let mark = bind(&mut args, Value::Text(tenant.clone()));
-                clauses.push(format!("tenant_id = {mark}"));
+            Role::PlatformAdmin | Role::MspAdmin | Role::TenantAdmin | Role::Auditor => {
+                clauses.push(principal.scope.sql("tenant_id", &mut args));
             }
             Role::EndUser => {
                 let tenant = principal.tenant_id.clone().map_or(Value::Null, Value::Text);
@@ -648,11 +688,10 @@ impl QuarantineStore {
         Ok(Page { items, next })
     }
 
-    fn can_see(&self, principal: &Principal, item: &Item) -> bool {
+    pub fn can_see(&self, principal: &Principal, item: &Item) -> bool {
         match principal.role {
-            Role::PlatformAdmin => true,
-            Role::MspAdmin | Role::TenantAdmin | Role::Auditor => {
-                principal.tenant_id.is_some() && principal.tenant_id == item.tenant_id
+            Role::PlatformAdmin | Role::MspAdmin | Role::TenantAdmin | Role::Auditor => {
+                principal.scope.allows(item.tenant_id.as_deref())
             }
             // Outbound holds stay with administrators: the recipient is the
             // outside party the mail was held from.
@@ -799,11 +838,8 @@ impl QuarantineStore {
         let verified = signer.verify(token, now.unix_timestamp())?;
         let link = &verified.link;
         let item = self.get(&link.item_id)?.ok_or(QuarantineError::NotFound)?;
-        let principal = Principal {
-            actor: link.recipient.clone(),
-            role: Role::EndUser,
-            tenant_id: item.tenant_id.clone(),
-        };
+        let principal =
+            Principal::in_tenant(&link.recipient, Role::EndUser, item.tenant_id.as_deref());
         self.perform(
             spool,
             &principal,
@@ -974,11 +1010,7 @@ impl QuarantineStore {
     }
 
     async fn purge_one(&self, item: &Item, now: i64) -> Result<(), QuarantineError> {
-        let system = Principal {
-            actor: "system".into(),
-            role: Role::PlatformAdmin,
-            tenant_id: None,
-        };
+        let system = Principal::platform("system");
         self.audit(&system, item, "purge", None, None, now)?;
         let others: bool = self
             .conn()?

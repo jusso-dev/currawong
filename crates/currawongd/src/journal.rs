@@ -52,7 +52,7 @@ pub(crate) async fn process(
         Err(err) => return unreadable(spool, pipeline, env, &raw, &err.to_string()).await,
     };
     let tenant = tenant_of(&pipeline.cfg, &env);
-    let observed = as_received(&env, &item, tenant);
+    let observed = as_received(&env, &item, tenant.as_ref());
     let original = &item.original;
     let (report, decision) = pipeline.assess(&observed, original, None).await;
     // The scanner was not there to give a verdict. Nobody is waiting for
@@ -144,11 +144,8 @@ async fn finish(spool: &Spool, mut env: Envelope, label: &str) -> Result<(), Str
         .map_err(|err| err.to_string())
 }
 
-fn tenant_of<'a>(cfg: &'a Config, env: &Envelope) -> Option<&'a TenantConfig> {
-    cfg.relay
-        .tenants
-        .iter()
-        .find(|tenant| Some(&tenant.id) == env.tenant_id.as_ref())
+fn tenant_of(cfg: &Config, env: &Envelope) -> Option<TenantConfig> {
+    cfg.live().tenant(env.tenant_id.as_deref()?)
 }
 
 fn owns(tenant: Option<&TenantConfig>, address: &str) -> bool {
@@ -207,7 +204,8 @@ impl Pipeline {
         if env.direction == Direction::Outbound || is_journal(env) {
             return Cow::Borrowed(env);
         }
-        let Some(tenant) = trusted_tenant(&self.cfg.relay.tenants, env.remote_ip) else {
+        let tenants = self.cfg.live().tenants();
+        let Some(tenant) = trusted_tenant(&tenants, env.remote_ip) else {
             return Cow::Borrowed(env);
         };
         match outside_hop(&headers(raw), Some(tenant)) {
@@ -231,7 +229,7 @@ impl Pipeline {
             .iter()
             .map(|rcpt| Context {
                 tenant_id: env.tenant_id.as_deref(),
-                direction: if env.direction == Direction::Outbound && !owns(tenant, rcpt) {
+                direction: if env.direction == Direction::Outbound && !owns(tenant.as_ref(), rcpt) {
                     Direction::Outbound
                 } else {
                     Direction::Inbound

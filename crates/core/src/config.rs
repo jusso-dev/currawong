@@ -1,14 +1,16 @@
 //! Typed TOML configuration. Unknown keys fail closed so a typo cannot
 //! silently disable a control.
-mod feeds;
-
-pub use feeds::*;
+mod admin;
 mod exchange;
-
-pub use exchange::*;
+mod feeds;
+mod live;
 mod llm;
 mod sandbox;
 
+pub use admin::{AdminConfig, OidcConfig};
+pub use exchange::*;
+pub use feeds::*;
+pub use live::{LiveDomain, LiveHandle, LiveTenant, LiveView, Overlay};
 pub use llm::*;
 pub use sandbox::*;
 
@@ -65,6 +67,10 @@ pub struct Config {
     pub events: EventsConfig,
     pub state: StateConfig,
     pub recipients: RecipientsConfig,
+    pub admin: AdminConfig,
+    /// Tenants and domains from the state database, filled in while running.
+    #[serde(skip)]
+    pub overlay: LiveHandle,
     pub feeds: Vec<FeedConfig>,
     pub mailboxes: MailboxesConfig,
     pub exchange: ExchangeConfig,
@@ -310,6 +316,9 @@ pub struct ResidencyApproval {
 #[serde(deny_unknown_fields, default)]
 pub struct GatewayConfig {
     pub hostname: String,
+    /// The addresses this gateway delivers from, as other servers see them.
+    /// Fills in the connector scripts in the admin UI; nothing else uses it.
+    pub addresses: Vec<std::net::IpAddr>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -332,6 +341,10 @@ pub struct DomainRoute {
     /// The mailbox platform behind this domain. `None` is a plain smart host.
     pub platform: Option<MailboxPlatform>,
 }
+
+/// Servers in one Exchange route. More than any organisation needs, and few
+/// enough that silent ones cannot hold a delivery for long.
+const MAX_ROUTE_HOSTS: usize = 32;
 
 /// `M365` and `GoogleWorkspace` only label a route for now: delivery uses
 /// its `next_hop` exactly as for a plain smart host.
@@ -549,6 +562,13 @@ impl TryFrom<DomainRouteToml> for DomainRoute {
                         "route {domain}: exchange_onprem needs tls_cert_name, the host name on the Exchange certificate"
                     ));
                 }
+                let edges = raw.exchange_edge.as_ref().map_or(0, |e| e.edge_hosts.len());
+                let hosts = raw.mailbox_hosts.len();
+                if hosts.max(edges) > MAX_ROUTE_HOSTS {
+                    return Err(format!(
+                        "route {domain}: at most {MAX_ROUTE_HOSTS} Exchange servers can be listed"
+                    ));
+                }
                 if raw.client_cert.is_some() != raw.client_key.is_some() {
                     return Err(format!(
                         "route {domain}: set both client_cert and client_key, or neither"
@@ -670,6 +690,10 @@ pub struct DeliveryConfig {
     pub require_tls: bool,
     /// Messages delivered at once in one pass.
     pub max_concurrent: usize,
+    /// Of those, the most for one tenant, so that a tenant whose mail server
+    /// hangs does not hold up everyone else's mail. Half of `max_concurrent`
+    /// when 0.
+    pub max_per_tenant: usize,
     /// Sessions open at once to one recipient domain.
     pub max_per_destination: usize,
     /// Allow MX answers that point at loopback, private or other non-public
@@ -1347,6 +1371,7 @@ impl Default for GatewayConfig {
     fn default() -> Self {
         Self {
             hostname: "currawong.local".into(),
+            addresses: Vec::new(),
         }
     }
 }
@@ -1367,6 +1392,7 @@ impl Default for DeliveryConfig {
             max_age_days: 5,
             require_tls: false,
             max_concurrent: 16,
+            max_per_tenant: 0,
             max_per_destination: 4,
             allow_private_mx: false,
             dane: true,
@@ -1504,6 +1530,8 @@ impl Default for Config {
             events: EventsConfig::default(),
             state: StateConfig::default(),
             recipients: RecipientsConfig::default(),
+            admin: AdminConfig::default(),
+            overlay: LiveHandle::default(),
             feeds: Vec::new(),
             mailboxes: MailboxesConfig::default(),
             exchange: ExchangeConfig::default(),
@@ -1809,6 +1837,9 @@ impl Config {
         }
         self.exchange.validate(self)?;
         self.events.validate()?;
+        self.admin.validate(
+            self.tls.acme.is_some() || (self.tls.cert.is_some() && self.tls.key.is_some()),
+        )?;
         feeds::validate(&self.feeds, &self.residency)?;
         if self.state.message_retention_days == 0 {
             return Err(ConfigError::Invalid(

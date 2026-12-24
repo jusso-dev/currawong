@@ -3,7 +3,7 @@ use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use currawong_core::config::TenantConfig;
+use currawong_core::config::{LiveHandle, TenantConfig};
 use dashmap::DashMap;
 use ipnet::IpNet;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -79,6 +79,8 @@ pub fn trusted_tenant(tenants: &[TenantConfig], ip: IpAddr) -> Option<&TenantCon
 
 pub struct Relay {
     tenants: Vec<Tenant>,
+    /// Tenants and domains added while running.
+    live: LiveHandle,
     conn: Option<Mutex<Connection>>,
     failures: DashMap<String, (u32, Instant)>,
     last_sweep: Mutex<Instant>,
@@ -134,6 +136,7 @@ impl Relay {
         .map_err(|err| err.to_string())?;
         Ok(Self {
             tenants,
+            live: LiveHandle::default(),
             conn: Some(Mutex::new(conn)),
             failures: DashMap::new(),
             last_sweep: Mutex::new(Instant::now()),
@@ -147,6 +150,7 @@ impl Relay {
     pub fn empty() -> Self {
         Self {
             tenants: Vec::new(),
+            live: LiveHandle::default(),
             conn: None,
             failures: DashMap::new(),
             last_sweep: Mutex::new(Instant::now()),
@@ -157,20 +161,10 @@ impl Relay {
         }
     }
 
-    pub fn tenant_for_ip(&self, ip: IpAddr) -> Option<&Tenant> {
-        let ip = ip.to_canonical();
-        self.tenants
-            .iter()
-            .filter(|tenant| tenant.cidrs.iter().any(|net| net.contains(&ip)))
-            .max_by_key(|tenant| {
-                tenant
-                    .cidrs
-                    .iter()
-                    .filter(|net| net.contains(&ip))
-                    .map(|net| net.prefix_len())
-                    .max()
-                    .unwrap_or(0)
-            })
+    /// Also use the tenants the admin API adds (`Config::overlay`).
+    pub fn with_live(mut self, live: LiveHandle) -> Self {
+        self.live = live;
+        self
     }
 
     /// `ip` is in the tenant's own trusted networks.
@@ -182,15 +176,50 @@ impl Relay {
             .any(|tenant| tenant.cidrs.iter().any(|net| net.contains(&ip)))
     }
 
+    /// The tenant whose trusted network holds `ip`: the longest prefix, and
+    /// the configuration file on a tie. A suspended tenant has none.
+    pub fn tenant_for_ip(&self, ip: IpAddr) -> Option<Tenant> {
+        let ip = ip.to_canonical();
+        let live = self.live.load();
+        let configured = self
+            .tenants
+            .iter()
+            .filter(|tenant| !live.suspended.contains(&tenant.id))
+            .filter_map(|tenant| {
+                let nets = tenant.cidrs.iter().filter(|net| net.contains(&ip));
+                Some((tenant, nets.map(|net| net.prefix_len()).max()?))
+            })
+            .max_by_key(|(_, len)| *len);
+        match (configured, live.tenant_for_ip(ip)) {
+            (Some((tenant, len)), Some((_, live_len))) if len >= live_len => Some(tenant.clone()),
+            (_, Some((tenant, _))) => Some(Tenant {
+                id: tenant.id.clone(),
+                domains: Vec::new(),
+                cidrs: tenant.nets.clone(),
+            }),
+            (Some((tenant, _)), None) => Some(tenant.clone()),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether the tenant may send as `domain`. A domain added in the admin
+    /// UI counts only once it is verified and active.
     pub fn owns_domain(&self, tenant_id: &str, domain: &str) -> bool {
-        let domain = domain.to_ascii_lowercase();
+        let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+        let live = self.live.load();
+        if live.suspended.iter().any(|id| id == tenant_id) {
+            return false;
+        }
         self.tenants.iter().any(|tenant| {
             tenant.id == tenant_id
                 && tenant
                     .domains
                     .iter()
                     .any(|owned| owned.eq_ignore_ascii_case(&domain))
-        })
+        }) || live
+            .domains
+            .iter()
+            .any(|owned| owned.tenant_id == tenant_id && owned.domain == domain)
     }
 
     pub fn upsert_credential(

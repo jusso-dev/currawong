@@ -1,0 +1,18 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><h1>Domains</h1><p>Mail is accepted for active domains only.</p></div></div>
+<div class="stack">
+{% if can_write %}<form class="panel fields" method="post" action="/domains"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<h2>Add a domain</h2>
+{% if let Some(error) = error.as_ref() %}<div class="note bad" role="alert"><p>{{ error }}</p></div>{% endif %}
+<div class="row"><div><label for="domain">Domain name</label><input id="domain" type="text" name="domain" value="{{ typed.domain }}" placeholder="example.com.au" autocomplete="off" autocapitalize="off" spellcheck="false" required></div>
+{% if !tenants.is_empty() %}<div><label for="tenant">Tenant</label><select id="tenant" name="tenant" required><option value="">Choose a tenant</option>
+{% for tenant in tenants %}<option value="{{ tenant.id }}"{% if tenant.id == typed.tenant %} selected{% endif %}>{{ tenant.name }}</option>
+{% endfor %}</select></div>{% endif %}</div>
+<div class="buttons"><button class="main">Add domain</button></div></form>{% endif %}
+{% if rows.is_empty() %}<div class="scroll empty"><p>No domains yet.</p></div>{% else %}
+<div class="scroll cards"><table><thead><tr><th scope="col">Domain</th><th scope="col">State</th><th scope="col">Mail server</th><th scope="col">Tenant</th></tr></thead><tbody>
+{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.domain }}</a></td><td><span class="tag {{ row.kind }}">{{ row.state }}</span></td><td class="wrap" data-label="Mail server">{{ row.route }}</td><td class="wrap" data-label="Tenant">{{ row.tenant }}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
+</div>
+{% endblock %}

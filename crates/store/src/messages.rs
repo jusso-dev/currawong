@@ -5,6 +5,7 @@ use crate::{recipients::normalise, Migrations, Result, Scope, StateDb};
 use currawong_core::{Direction, MessageId};
 use rusqlite::{params, types::Value as Sql};
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 const MIGRATIONS: Migrations = &[
     (
@@ -81,7 +82,7 @@ pub struct NewMessage<'a> {
     pub received_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct MessageRow {
     pub id: String,
     pub recipient: String,
@@ -103,6 +104,15 @@ pub struct MessageRow {
     pub delivered_at: Option<i64>,
     /// When the delivered copy was removed from the mailbox.
     pub remediated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct VerdictCount {
+    pub direction: String,
+    pub verdict: String,
+    /// Recorded only, because the tenant is in monitor mode.
+    pub monitor: bool,
+    pub recipients: i64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -196,7 +206,7 @@ impl MessageLog {
     /// Every row of a message, however many recipients it has. `id` may be
     /// that of a copy.
     pub fn of_message(&self, id: &str) -> Result<Vec<MessageRow>> {
-        self.db.with(|conn| {
+        self.db.look(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM messages WHERE id = {ORIGINAL} ORDER BY recipient"
             ))?;
@@ -323,9 +333,32 @@ impl MessageLog {
         sql.push_str(&format!(
             " ORDER BY received_at DESC, id DESC, recipient DESC LIMIT {limit}"
         ));
-        self.db.with(|conn| {
+        self.db.search(|conn| {
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(args), row_from)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// How many recipients got each verdict, `since` up to and including `until`.
+    pub fn counts(&self, scope: &Scope, since: i64, until: i64) -> Result<Vec<VerdictCount>> {
+        let mut args = vec![Sql::from(since), Sql::from(until)];
+        let sql = format!(
+            "SELECT direction, verdict, monitor, COUNT(*) FROM messages
+             WHERE received_at >= ?1 AND received_at <= ?2 AND {}
+             GROUP BY direction, verdict, monitor ORDER BY direction, COUNT(*) DESC",
+            scope.sql("tenant_id", &mut args)
+        );
+        self.db.search(|conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(args), |row| {
+                Ok(VerdictCount {
+                    direction: row.get(0)?,
+                    verdict: row.get(1)?,
+                    monitor: row.get(2)?,
+                    recipients: row.get(3)?,
+                })
+            })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -339,7 +372,7 @@ impl MessageLog {
             Direction::Inbound => "delivered_at",
             Direction::Outbound => "received_at",
         };
-        self.db.with(|conn| {
+        self.db.search(|conn| {
             Ok(conn.query_row(
                 &format!(
                     "SELECT MAX(last) FROM (

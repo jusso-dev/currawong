@@ -1,0 +1,27 @@
+{% extends "ui/base.html" %}
+{% macro tally(title, rows, empty) %}
+<section class="panel"><h2>{{ title }}</h2>
+{% if rows.is_empty() %}<p class="hint">{{ empty }}</p>{% else %}<ul class="tallies">
+{% for row in rows %}<li><a href="{{ row.href }}"><span class="name">{{ row.label }}</span><span class="count">{{ row.count }}</span><progress class="{{ row.kind }}" value="{{ row.share }}" max="100" aria-hidden="true"></progress></a></li>
+{% endfor %}</ul>{% endif %}
+</section>
+{% endmacro %}
+{% block main %}
+<div class="head"><div><h1>Overview</h1><p>The last 24 hours</p></div></div>
+<div class="stack">
+{% if !attention.is_empty() %}<section class="panel"><h2>Needs attention</h2><ul class="plain">
+{% for item in attention %}<li><span class="tag {% if item.failed %}bad{% else %}wait{% endif %}">{% if item.failed %}Failed{% else %}To do{% endif %}</span> <a href="{{ item.href }}">{{ item.text }}</a></li>
+{% endfor %}</ul></section>{% endif %}
+<div class="two">
+{% call tally("Inbound mail", inbound, "No inbound mail in the last 24 hours.") %}{% endcall %}
+{% call tally("Outbound mail", outbound, "No outbound mail in the last 24 hours.") %}{% endcall %}
+<section class="panel"><h2>Quarantine</h2>
+<p><a href="/quarantine">{{ held }} {% if held == "1" %}message is{% else %}messages are{% endif %} held</a></p></section>
+</div>
+<section class="panel"><h2>Recent changes</h2>
+{% if recent.is_empty() %}<p class="hint">Nothing has been changed yet.</p>{% else %}<ul class="plain">
+{% for row in recent %}<li class="wrap"><strong>{{ row.actor }}</strong> {{ row.action }}{% if row.shown %} {{ row.target }}{% endif %} <span class="hint"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></span></li>
+{% endfor %}</ul><p class="more"><a href="/audit">See the audit log</a></p>{% endif %}
+</section>
+</div>
+{% endblock %}

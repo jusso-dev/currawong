@@ -1,0 +1,4 @@
+{% if !tenants.is_empty() %}<div><label for="f-tenant">Tenant</label><select id="f-tenant" name="tenant">
+<option value="">All tenants</option>
+{% for tenant in tenants %}<option value="{{ tenant.id }}"{% if tenant.id == search.tenant %} selected{% endif %}>{{ tenant.name }}</option>
+{% endfor %}</select></div>{% endif %}

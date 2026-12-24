@@ -78,7 +78,8 @@ only; those routes still deliver to their `next_hop` like a plain smart host.
 
 ## 2. Run the onboarding wizard
 
-> Screenshot placeholder: wizard step "Exchange on-premises", values form.
+In the admin UI, open **Domains**, choose the domain, save its mail server, then follow
+**Get the connector scripts**.
 
 The wizard renders PowerShell from the tenant's real values: Currawong's host
 name and addresses, the domains, the Exchange Mailbox server names and
@@ -119,23 +120,10 @@ Option:
   first run saves each connector's current ranges to
   `currawong-frontend-<server>.xml`; the rollback script puts them back.
 
-> Screenshot placeholder: rendered scripts with copy buttons.
+## 3. Verify and activate
 
-## 3. Publish DNS
-
-Currawong does not change customer DNS. The wizard shows the records:
-
-```
-agency.example. IN MX 10 gw.currawong.example.
-agency.example. IN TXT "v=spf1 ip4:203.0.113.10 ip4:203.0.113.11 -all"
-```
-
-If the domain already has an SPF record, add Currawong's `ip4:`/`ip6:`
-mechanisms to it before its `all` term rather than publishing a second one.
-
-## 4. Verify
-
-> Screenshot placeholder: wizard verify step.
+**Check the servers** on the domain's page runs these checks at any time, and activating the
+domain runs them again: one failing server stops the activation.
 
 The verify step connects to every server mail for the domain would go to,
 exactly as delivery does, and marks the domain active only when all of them
@@ -189,15 +177,24 @@ Check on a server you know that `ClientIp` shows the original sender: if mail
 passes through the Front End Transport service first, it may show an Exchange
 server's own address.
 
-## Health checks
+## 4. Publish DNS
 
-```toml
-[exchange.health]
-enabled = true
+Do this last, once the domain is active: Currawong refuses mail for a domain that is
+not. It does not change customer DNS. The wizard shows the records:
+
+```
+agency.example. IN MX 10 gw.currawong.example.
+agency.example. IN TXT "v=spf1 ip4:203.0.113.10 ip4:203.0.113.11 -all"
 ```
 
-Currawong then runs the check above against every Exchange server every five
-minutes. With an Edge route it checks the Edge servers, since those are the
+If the domain already has an SPF record, add Currawong's `ip4:`/`ip6:`
+mechanisms to it before its `all` term rather than publishing a second one.
+
+## Health checks
+
+Currawong runs the check above against every Exchange server every five
+minutes, unless `exchange.health.enabled` is `false`. **Health** in the admin UI
+shows the results. With an Edge route it checks the Edge servers, since those are the
 ones it delivers to.
 
 - **Metrics.** `currawong_exchange_probe_ok{host}` is 1 or 0, and

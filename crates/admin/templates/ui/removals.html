@@ -1,0 +1,26 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/messages">Messages</a></div><h1>Remove mail</h1><p>Take messages out of the mailboxes they were delivered to.</p></div></div>
+<div class="stack">
+{% if let Some(outcome) = said.outcome.as_ref() %}<div class="note good" role="status"><p>{{ outcome }}</p></div>{% endif %}
+{% if let Some(problem) = said.problem.as_ref() %}<div class="note bad" role="alert"><p>{{ problem }}</p></div>{% endif %}
+{% if can_remove %}<form class="panel fields" method="post" action="/removals"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<h2>Find mail to remove</h2><p class="hint">Fill in at least one of the first four. A message has to match everything you fill in. You see what was found before anything is removed.</p>
+<div class="row"><div><label for="sender">Sender</label><input id="sender" type="text" name="sender" value="{{ search.sender }}" autocomplete="off" spellcheck="false" aria-describedby="whole"><p class="hint" id="whole">The whole address</p></div>
+<div><label for="recipient">Recipient</label><input id="recipient" type="text" name="recipient" value="{{ search.recipient }}" autocomplete="off" spellcheck="false" aria-describedby="whole-2"><p class="hint" id="whole-2">The whole address</p></div></div>
+<div class="row"><div><label for="subject">Subject contains</label><input id="subject" type="text" name="subject" value="{{ search.subject }}" autocomplete="off"></div>
+<div><label for="internet_message_id">Message-ID</label><input id="internet_message_id" type="text" name="internet_message_id" value="{{ search.internet_message_id }}" autocomplete="off" spellcheck="false"></div></div>
+<div class="row">{% include "ui/dates.html" %}
+{% if !tenants.is_empty() %}<div><label for="tenant">Tenant</label><select id="tenant" name="tenant" required><option value="">Choose</option>
+<option value="*"{% if search.tenant == "*" %} selected{% endif %}>All tenants</option>
+{% for tenant in tenants %}<option value="{{ tenant.id }}"{% if tenant.id == search.tenant %} selected{% endif %}>{{ tenant.name }}</option>
+{% endfor %}</select></div>{% endif %}</div>
+<div class="buttons"><button class="main">Find matching mail</button></div></form>{% endif %}
+<section class="stack"><h2>Results</h2>
+{% if rows.is_empty() %}<div class="scroll empty"><p>Nothing has been removed yet.</p></div>{% else %}
+<div class="scroll cards"><table><thead><tr><th scope="col">Requested</th><th scope="col">Mailbox</th><th scope="col">Why</th><th scope="col">Result</th></tr></thead><tbody>
+{% for row in rows %}<tr><td class="when"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></td><td class="people wrap"><a href="{{ row.href }}">{{ row.recipient }}</a><span class="sub">from {% if row.sender.is_empty() %}(bounce){% else %}{{ row.sender }}{% endif %}</span></td><td class="wrap" data-label="Why">{{ row.reason }}<span class="sub">{{ row.by }}</span></td><td class="wrap"><span class="tag {{ row.kind }}">{{ row.label }}</span>{% if !row.detail.is_empty() %}<span class="sub">{{ row.detail }}</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>
+{% if let Some(next) = next.as_ref() %}<p class="more"><a class="button" href="{{ next }}">Older results</a></p>{% endif %}{% endif %}</section>
+</div>
+{% endblock %}

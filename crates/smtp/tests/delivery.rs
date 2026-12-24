@@ -805,3 +805,63 @@ async fn the_observer_hears_each_result_once() {
         expected.map(|(rcpt, status)| (rcpt.to_string(), status.to_string()))
     );
 }
+
+/// A tenant's mail server that takes connections and says nothing holds up
+/// that tenant's mail, and nobody else's.
+#[tokio::test]
+async fn a_silent_mail_server_holds_up_only_its_own_tenant() {
+    let h = harness().await;
+    let silent = sink(Script {
+        greeting: None,
+        ..Script::ok()
+    })
+    .await;
+    let healthy = sink(Script::ok()).await;
+    let mut cfg = h.cfg.clone();
+    cfg.delivery.max_concurrent = 4;
+    for (id, domain, addr) in [
+        ("slow", "slow.test", silent.addr),
+        ("fine", "example.test", healthy.addr),
+    ] {
+        route(&mut cfg, domain, addr);
+        cfg.relay
+            .tenants
+            .push(currawong_core::config::TenantConfig {
+                id: id.into(),
+                domains: vec![domain.into()],
+                ..Default::default()
+            });
+    }
+    for _ in 0..10 {
+        queue(&h.spool, envelope("a@outside.test", &["x@slow.test"])).await;
+    }
+    let deliverer = Arc::new(Deliverer::new(
+        Arc::clone(&h.spool),
+        Arc::new(cfg),
+        Arc::new(MapDns::new()),
+    ));
+    let started = tokio::time::Instant::now();
+    deliverer.start_due().await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "it does not wait"
+    );
+    // Mail that arrives while the silent server is being waited for.
+    for round in 1..=3 {
+        for _ in 0..5 {
+            queue(&h.spool, envelope("a@outside.test", &["b@example.test"])).await;
+        }
+        deliverer.start_due().await.unwrap();
+        let wanted = round * 5;
+        let all = async {
+            while healthy.hits.load(Ordering::SeqCst) < wanted {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let arrived = tokio::time::timeout(Duration::from_secs(10), all).await;
+        assert!(arrived.is_ok(), "round {round}");
+    }
+    // Half of the four places at most, and no message twice.
+    assert!(silent.hits.load(Ordering::SeqCst) <= 2);
+    assert_eq!(healthy.hits.load(Ordering::SeqCst), 15);
+}

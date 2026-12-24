@@ -1,0 +1,18 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/tenants">Tenants</a> / <a href="{{ path }}">{{ tenant }}</a></div><h1>Trial through journaling</h1><p>Exchange sends Currawong a copy of its mail. Currawong reports what it would have done, and never delivers, holds or answers anything.</p></div></div>
+<div class="stack">
+{% if address.is_empty() %}<div class="note"><p>This tenant has no journal address. Set <code>journal_address</code> for it in the gateway's configuration file, then come back.</p></div>{% else %}
+{% if !monitored %}<div class="note wait"><p>This tenant is not in monitor mode. Journal copies are only watched either way, but mail that comes through Currawong itself is acted on.</p></div>{% endif %}
+<form class="panel fields" method="get" action="{{ path }}/journal">
+{% if let Some(problem) = problem.as_ref() %}<div class="note bad" role="alert"><p>{{ problem }}</p></div>{% endif %}
+<dl class="facts"><dt>Journal address</dt><dd class="mono">{{ address }}</dd></dl>
+<div class="row"><div><label for="ndr_address">Mailbox for undeliverable copies</label><input id="ndr_address" type="email" name="ndr_address" value="{{ options.ndr_address }}" required aria-describedby="ndr-hint"><p class="hint" id="ndr-hint">One of your own. Exchange stops journaling it.</p></div>
+<div><label for="servers">Mailbox server names</label><input id="servers" type="text" name="servers" value="{{ options.servers }}" autocomplete="off" spellcheck="false" aria-describedby="servers-hint"><p class="hint" id="servers-hint">Leave empty to use the names in the mail routes.</p></div></div>
+<div><label for="databases">Mailbox databases</label><textarea id="databases" name="databases" rows="3" spellcheck="false" aria-describedby="db-hint">{{ options.databases }}</textarea><p class="hint" id="db-hint">One per line. Leave empty to journal every mailbox with a rule, which needs an Exchange Enterprise licence for each mailbox.</p></div>
+<div class="buttons"><button class="main">{% if scripts.is_empty() %}Create scripts{% else %}Update scripts{% endif %}</button></div></form>
+{% if !scripts.is_empty() %}<section class="stack"><h2>What to do</h2>
+{% include "ui/scripts.html" %}</section>{% endif %}
+<p><a href="/reports/trial">See the trial report</a></p>{% endif %}
+</div>
+{% endblock %}

@@ -265,7 +265,8 @@ impl Pipeline {
 
     async fn honour(&self, env: &Envelope, clean: &[u8], stamps: Vec<String>) -> Option<Relayed> {
         let state = self.state.clone()?;
-        let tenant = trusted_tenant(&self.cfg.relay.tenants, env.remote_ip)?;
+        let tenants = self.cfg.live().tenants();
+        let tenant = trusted_tenant(&tenants, env.remote_ip)?;
         if tenant.monitors() || env.pipeline == JOURNAL_PIPELINE || !all_owned(tenant, &env.rcpt_to)
         {
             return None;
@@ -305,18 +306,13 @@ impl Pipeline {
         decided: &[String],
     ) -> Option<String> {
         let state = self.state.as_ref()?;
-        let tenant = self
-            .cfg
-            .relay
-            .tenants
-            .iter()
-            .find(|tenant| Some(&tenant.id) == decision.tenant_id.as_ref())?;
+        let tenant = self.cfg.live().tenant(decision.tenant_id.as_deref()?)?;
         if decision.monitor
             || decision.verdict != Verdict::Deliver
             || tenant.trusted_cidrs.is_empty()
             || env.tls != TlsRequirement::None
             || env.rcpt_to != decided
-            || !all_owned(tenant, &env.rcpt_to)
+            || !all_owned(&tenant, &env.rcpt_to)
         {
             return None;
         }

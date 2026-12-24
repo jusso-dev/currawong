@@ -3,7 +3,7 @@
 //! Values are checked by the same rules as the Mailbox server scripts.
 use super::exchange::{context, server_names, text, Ctx, Dns, ExchangeOnboarding, OnboardingError};
 use askama::Template;
-use currawong_core::config::{Config, ExchangeVersion, MailboxPlatform};
+use currawong_core::config::{Config, DomainRoute, ExchangeVersion, MailboxPlatform};
 use std::net::IpAddr;
 
 /// The Active Directory site name Exchange setup starts with.
@@ -45,25 +45,30 @@ impl EdgeOnboarding {
     /// Wizard defaults for `domain` from the running config. The admin still
     /// enters the gateway addresses, and may correct the names and site.
     pub fn from_config(cfg: &Config, domain: &str) -> Result<Self, OnboardingError> {
-        let platform = cfg
-            .domains
+        cfg.live()
             .route_for(domain)
-            .and_then(|route| route.platform.as_ref());
+            .ok_or_else(|| OnboardingError::Invalid(format!("no route for {domain}")))
+            .and_then(|route| Self::from_route(cfg, &route))
+    }
+
+    /// As [`Self::from_config`], for a domain that is not active yet.
+    pub fn from_route(cfg: &Config, route: &DomainRoute) -> Result<Self, OnboardingError> {
         let Some(MailboxPlatform::ExchangeOnPrem {
             version,
             exchange_edge: Some(edge),
             ..
-        }) = platform
+        }) = &route.platform
         else {
             return Err(OnboardingError::Invalid(format!(
-                "{domain} has no exchange_onprem route with exchange_edge"
+                "{} has no exchange_onprem route with exchange_edge",
+                route.domain
             )));
         };
         Ok(Self {
             version: *version,
             gateway_fqdn: cfg.gateway.hostname.clone(),
             gateway_ips: Vec::new(),
-            domains: vec![currawong_core::config::normalise_domain(domain)],
+            domains: vec![currawong_core::config::normalise_domain(&route.domain)],
             edge_servers: server_names(&edge.edge_hosts),
             site: DEFAULT_SITE.into(),
             max_message_bytes: cfg.limits.max_message_bytes,

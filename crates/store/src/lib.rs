@@ -5,18 +5,24 @@
 //! SQLite. Calls are synchronous and short; async code goes through
 //! [`StateDb::call`], which runs them on a blocking thread.
 pub mod audit;
+pub mod branding;
 pub mod import;
 pub mod messages;
 pub mod recipients;
 pub mod seal;
+pub mod tenants;
 pub mod trial;
+pub mod usage;
 
 pub use audit::{AuditEntry, AuditLog, AuditQuery, AuditRow, ChainError};
+pub use branding::{Branding, BrandingStore};
 pub use import::{import_recipients, ImportReport};
 pub use messages::{MessageLog, MessageQuery, MessageRow, NewMessage};
 pub use recipients::{Lookup, Recipient, RecipientDirectory, RecipientLocation};
 pub use seal::{Sealer, SecretStore};
+pub use tenants::{Domain, NewTenant, Tenant, TenantError, TenantKind, TenantStore};
 pub use trial::{trial_report, TrialReport};
+pub use usage::{Usage, UsageStore};
 
 use currawong_core::config::StateConfig;
 use rusqlite::Connection;
@@ -41,9 +47,15 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// steps without agreeing on numbers.
 pub type Migrations = &'static [(&'static str, &'static str)];
 
+/// Connections for searches. One slow search holds up other searches, not mail.
+const SEARCHERS: usize = 3;
+
 #[derive(Clone)]
 pub struct StateDb {
     conn: Arc<Mutex<Connection>>,
+    /// Read-only connections, which do not wait for writers: the first for
+    /// lookups mail depends on, the rest for searches. None in memory.
+    readers: Arc<Vec<Mutex<Connection>>>,
 }
 
 impl StateDb {
@@ -59,7 +71,17 @@ impl StateDb {
         let conn = Connection::open(path)?;
         // WAL lets the admin UI read while the pipeline writes.
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        Self::from_connection(conn)
+        let mut db = Self::from_connection(conn)?;
+        let readers = (0..=SEARCHERS)
+            .map(|_| {
+                let conn = Connection::open(path)?;
+                conn.busy_timeout(Duration::from_secs(10))?;
+                conn.pragma_update(None, "query_only", "ON")?;
+                Ok(Mutex::new(conn))
+            })
+            .collect::<Result<_>>()?;
+        db.readers = Arc::new(readers);
+        Ok(db)
     }
 
     pub fn in_memory() -> Result<Self> {
@@ -77,6 +99,7 @@ impl StateDb {
         )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            readers: Arc::default(),
         })
     }
 
@@ -101,6 +124,28 @@ impl StateDb {
         // A panic in another caller leaves SQLite itself consistent.
         let mut conn = self.conn.lock().unwrap_or_else(|err| err.into_inner());
         f(&mut conn)
+    }
+
+    /// A lookup by key that mail waits for. It cannot write, and waits for
+    /// neither writers nor searches.
+    pub fn look<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let Some(reader) = self.readers.first() else {
+            return self.with(f);
+        };
+        f(&mut reader.lock().unwrap_or_else(|err| err.into_inner()))
+    }
+
+    /// A search or report, which may be slow. It cannot write.
+    pub fn search<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let Some((last, others)) = self.readers.get(1..).and_then(|all| all.split_last()) else {
+            return self.with(f);
+        };
+        for reader in others {
+            if let Ok(mut conn) = reader.try_lock() {
+                return f(&mut conn);
+            }
+        }
+        f(&mut last.lock().unwrap_or_else(|err| err.into_inner()))
     }
 
     /// [`Self::with`] on a blocking thread.
@@ -165,6 +210,9 @@ pub struct State {
     pub recipients: RecipientDirectory,
     pub audit: AuditLog,
     pub secrets: SecretStore,
+    pub tenants: TenantStore,
+    pub branding: BrandingStore,
+    pub usage: UsageStore,
 }
 
 impl State {
@@ -185,6 +233,9 @@ impl State {
             recipients: RecipientDirectory::new(db.clone())?,
             audit: AuditLog::new(db.clone(), sealer.derive("audit-chain"))?,
             secrets: SecretStore::new(db.clone(), sealer.clone())?,
+            tenants: TenantStore::new(db.clone())?,
+            branding: BrandingStore::new(db.clone())?,
+            usage: UsageStore::new(db.clone())?,
             db,
             sealer,
         })

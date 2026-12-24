@@ -241,11 +241,7 @@ async fn end_users_get_403_on_virus_items() {
     let (status, page) = send(&s.app, Request::post(&link).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{page}");
 
-    let user = Principal {
-        actor: "user@example.test".into(),
-        role: Role::EndUser,
-        tenant_id: Some("t1".into()),
-    };
+    let user = Principal::in_tenant("user@example.test", Role::EndUser, Some("t1"));
     let release = format!("/quarantine/items/{id}/release");
     let (status, _) = send(&s.app, post(&release, Some(&user), r#"{"reason":"mine"}"#)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -269,28 +265,16 @@ async fn end_users_get_403_on_virus_items() {
     let (status, _) = send(&s.app, post(&release, None, "{}")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // Auditors read only; another tenant's admin sees nothing.
-    let auditor = Principal {
-        actor: "audit".into(),
-        role: Role::Auditor,
-        tenant_id: Some("t1".into()),
-    };
+    let auditor = Principal::in_tenant("audit", Role::Auditor, Some("t1"));
     let (status, _) = send(&s.app, post(&release, Some(&auditor), r#"{"reason":"x"}"#)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let other = Principal {
-        actor: "admin@t2".into(),
-        role: Role::TenantAdmin,
-        tenant_id: Some("t2".into()),
-    };
+    let other = Principal::in_tenant("admin@t2", Role::TenantAdmin, Some("t2"));
     let (status, _) = send(&s.app, post(&release, Some(&other), r#"{"reason":"x"}"#)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(s.spool.list(SpoolState::Incoming).await.unwrap().is_empty());
 
     // The tenant admin can, with a reason.
-    let admin = Principal {
-        actor: "admin@t1".into(),
-        role: Role::TenantAdmin,
-        tenant_id: Some("t1".into()),
-    };
+    let admin = Principal::in_tenant("admin@t1", Role::TenantAdmin, Some("t1"));
     let (status, _) = send(&s.app, post(&release, Some(&admin), "{}")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, body) = send(
@@ -383,11 +367,7 @@ async fn holding_again_after_a_crash_adds_nothing_and_retention_is_per_queue() {
     let item = store.get(&first[0]).unwrap().unwrap();
     assert_eq!(item.expires_at - item.created_at, 90 * 86_400);
     assert_eq!(item.subject, "Cheap <b>pills</b>");
-    let admin = Principal {
-        actor: "root".into(),
-        role: Role::PlatformAdmin,
-        tenant_id: None,
-    };
+    let admin = Principal::platform("root");
     let malware = ListQuery {
         queue: Some("Malware".into()),
         ..ListQuery::default()
@@ -408,10 +388,9 @@ async fn holding_again_after_a_crash_adds_nothing_and_retention_is_per_queue() {
 }
 
 fn principal(actor: &str, role: Role, tenant: Option<&str>) -> Principal {
-    Principal {
-        actor: actor.into(),
-        role,
-        tenant_id: tenant.map(str::to_string),
+    match role {
+        Role::PlatformAdmin => Principal::platform(actor),
+        _ => Principal::in_tenant(actor, role, tenant),
     }
 }
 
@@ -1061,4 +1040,75 @@ fn old_rows_migrate_with_safe_defaults() {
     // Opening again runs nothing twice.
     drop(store);
     QuarantineStore::open(dir.path()).unwrap();
+}
+
+#[tokio::test]
+async fn digests_and_link_pages_carry_the_tenants_brand() {
+    use currawong_store::{branding::check_logo, Branding, NewTenant, State, TenantKind};
+    use mail_parser::MimeHeaders;
+    let mut s = setup().await;
+    let state = State::in_memory().unwrap();
+    let new = NewTenant {
+        id: "t1".into(),
+        parent_id: None,
+        kind: TenantKind::Customer,
+        name: "T1".into(),
+        trusted_cidrs: Vec::new(),
+    };
+    state.tenants.create(&new).unwrap();
+    let brand = Branding {
+        display_name: "Banksia Shire".into(),
+        primary_colour: "#7a1f5c".into(),
+        support_email: "help@banksia.example".into(),
+        logo: Some(check_logo(b"\x89PNG\r\n\x1a\nrest".to_vec()).unwrap()),
+    };
+    state.branding.set("t1", &brand).unwrap();
+    s.store = s
+        .store
+        .with_brands(currawong_quarantine::brand::Brands::new(state.branding));
+    let app = router(HttpState {
+        store: s.store.clone(),
+        spool: Arc::clone(&s.spool),
+        links: s.links.clone(),
+    });
+    let now = OffsetDateTime::now_utc();
+    s.store
+        .hold(&hold(SPAM_ID, "spam", Some("t1")), RAW, now)
+        .await
+        .unwrap();
+    send_digests(&s.store, &s.spool, &s.links, &settings(), now)
+        .await
+        .unwrap();
+    let digest = s.spool.list(SpoolState::Incoming).await.unwrap().remove(0);
+    let body = s.spool.read_body(&digest.id).await.unwrap();
+    let mail = mail_parser::MessageParser::default()
+        .parse(&body[..])
+        .unwrap();
+    let from = mail.from().unwrap().first().unwrap();
+    assert_eq!(from.name(), Some("Banksia Shire"));
+    assert_eq!(from.address(), Some("quarantine@mx.example.test"));
+    let html = mail.body_html(0).unwrap().into_owned();
+    for part in [
+        "Banksia Shire",
+        "#7a1f5c",
+        "cid:logo",
+        "help@banksia.example",
+    ] {
+        assert!(html.contains(part), "{part}: {html}");
+    }
+    assert!(mail.body_text(0).unwrap().contains("Banksia Shire"));
+    let logo = mail.parts.iter().find(|p| p.content_id() == Some("logo"));
+    assert!(logo.is_some(), "the logo travels with the mail");
+
+    let link = html.split("/quarantine/link/").nth(1).unwrap();
+    let path = format!("/quarantine/link/{}", link.split('"').next().unwrap());
+    let get = Request::get(&path).body(Body::empty()).unwrap();
+    let (status, page) = send(&app, get).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("Banksia Shire") && page.contains("Release and deliver"));
+    let bad = Request::get("/quarantine/link/nonsense")
+        .body(Body::empty())
+        .unwrap();
+    let (_, page) = send(&app, bad).await;
+    assert!(page.contains("Currawong") && !page.contains("Banksia"));
 }

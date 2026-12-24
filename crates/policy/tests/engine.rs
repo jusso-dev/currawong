@@ -370,14 +370,15 @@ fn tagged_policy_address_is_not_widened() {
         evaluate(&Signals::default(), &ctx("ceo@example.com.au"), &pack).verdict,
         Verdict::Deliver
     );
-    let mut group = PolicySet {
-        groups: [("vip".into(), vec!["ceo+vip@example.com.au".into()])].into(),
+    let group = PolicySet {
+        groups: [
+            ("vip".into(), vec!["ceo+vip@example.com.au".into()]),
+            ("all".into(), vec!["CEO@example.com.au.".into()]),
+        ]
+        .into(),
         ..Default::default()
     };
     assert!(!group.in_group(None, "vip", "ceo@example.com.au"));
-    group
-        .groups
-        .insert("all".into(), vec!["ceo@example.com.au".into()]);
     assert!(group.in_group(None, "all", "ceo+news@example.com.au"));
 }
 
@@ -1322,4 +1323,49 @@ fn monitor_actions_and_the_scan_stamp_header_are_refused_in_a_policy() {
         }],
     );
     assert!(stamp.validate().is_err());
+}
+
+#[test]
+fn a_tenant_can_only_add_so_much_to_everyones_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = PolicyStore::open(&dir.path().join("p.sqlite")).unwrap();
+    let many = |policies: usize, conditions: usize| -> Vec<Policy> {
+        let condition = Condition::Not(Box::new(Condition::Group("g".into())));
+        (0..policies)
+            .map(|n| Policy {
+                tenant_id: Some("t".into()),
+                conditions: vec![condition.clone(); conditions],
+                ..policy(&format!("p{n}"), Scope::Tenant, 10, vec![Action::Deliver])
+            })
+            .collect()
+    };
+    let members =
+        |count: usize| -> Vec<String> { (0..count).map(|n| format!("p{n}@t.example")).collect() };
+    let pack = |policies, group| PolicySet {
+        policies,
+        groups: [("g".into(), group)].into(),
+        ..Default::default()
+    };
+    for (set, what) in [
+        (pack(many(501, 1), vec![]), "500 policies"),
+        (pack(many(21, 100), vec![]), "2000 conditions"),
+        (pack(many(1, 1), members(50_001)), "50000 group members"),
+    ] {
+        let err = store.import(Some("t"), &set).unwrap_err().to_string();
+        assert!(err.contains(what), "{err}");
+        assert!(store.list(Some("t")).unwrap().is_empty(), "nothing is kept");
+    }
+    // The most a tenant may have is quick to evaluate.
+    let most = pack(many(20, 100), members(50_000));
+    store.import(Some("t"), &most).unwrap();
+    let set = store.load().unwrap();
+    let started = std::time::Instant::now();
+    let context = Context {
+        tenant_id: Some("t"),
+        ..ctx("nobody@t.example")
+    };
+    evaluate(&Signals::default(), &context, &set);
+    assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+    store.forget("t").unwrap();
+    assert!(store.load().unwrap().tenant_groups.is_empty());
 }

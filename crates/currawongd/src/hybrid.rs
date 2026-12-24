@@ -1,32 +1,27 @@
 //! Which half of a hybrid organisation holds a mailbox, from the recipient directory.
-use currawong_core::config::{Config, TenantConfig};
-use currawong_policy::canonical_domain;
+use currawong_core::config::Config;
 use currawong_smtp::delivery::MailboxLocator;
 use currawong_store::{Lookup, RecipientDirectory, RecipientLocation};
 
 pub struct DirectoryLocator {
     recipients: RecipientDirectory,
-    tenants: Vec<TenantConfig>,
+    cfg: Config,
 }
 
 impl DirectoryLocator {
     pub fn new(recipients: RecipientDirectory, cfg: &Config) -> Self {
         Self {
             recipients,
-            tenants: cfg.relay.tenants.clone(),
+            cfg: cfg.clone(),
         }
     }
 
     /// One tenant's directory says nothing about another's mailboxes.
     fn owns(&self, tenant_id: &str, address: &str) -> bool {
-        let domain = address.rsplit_once('@').map(|(_, d)| canonical_domain(d));
-        self.tenants.iter().any(|tenant| {
-            tenant.id == tenant_id
-                && tenant
-                    .domains
-                    .iter()
-                    .any(|d| Some(canonical_domain(d)) == domain)
-        })
+        address
+            .rsplit_once('@')
+            .and_then(|(_, domain)| self.cfg.live().owner(domain))
+            .is_some_and(|owner| owner == tenant_id)
     }
 }
 
@@ -55,6 +50,7 @@ impl MailboxLocator for DirectoryLocator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use currawong_core::config::TenantConfig;
     use currawong_store::{Recipient, State};
 
     #[tokio::test]

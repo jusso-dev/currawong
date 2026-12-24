@@ -8,7 +8,7 @@ use currawong_core::{
 };
 use currawong_integrations::export::{self, BusOptions, Event, EventBus, EventKind, ExportError};
 use currawong_policy::{default_pack, Action, Condition, Policy, PolicySet, Scope};
-use currawong_quarantine::{ListQuery, Principal, QuarantineStore, Role};
+use currawong_quarantine::{ListQuery, Principal, QuarantineStore};
 use currawong_spool::{Envelope, Spool, SpoolState};
 use currawong_store::{trial_report, MessageQuery, MessageRow, State};
 use currawongd::{classify_pending, purge_journal_copies, url_protection, Pipeline};
@@ -275,11 +275,7 @@ impl Gateway {
     }
 
     fn held(&self) -> usize {
-        let admin = Principal {
-            actor: "root".into(),
-            role: Role::PlatformAdmin,
-            tenant_id: None,
-        };
+        let admin = Principal::platform("root");
         let page = self.held.list(&admin, &ListQuery::default()).unwrap();
         page.items.len()
     }

@@ -62,7 +62,8 @@ pub fn start(
 ) -> Result<Remediation, String> {
     let mailboxes = &cfg.mailboxes;
     let router = Router::from_config(mailboxes, &cfg.relay.tenants, guard, state)
-        .map_err(|err| format!("mailboxes: {err}"))?;
+        .map_err(|err| format!("mailboxes: {err}"))?
+        .with_live(cfg.overlay.clone());
     for name in credentials::missing(mailboxes, &state.secrets).map_err(|err| err.to_string())? {
         tracing::warn!(secret = %name, "not entered yet, so this mailbox platform cannot be used");
     }

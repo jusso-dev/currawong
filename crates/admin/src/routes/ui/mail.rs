@@ -1,0 +1,693 @@
+//! Overview, message tracking, quarantine and reports.
+use super::{
+    back_to, day, grouped, link, names, page, segment, tenant_choices, text, verdict_label, when,
+    Ctx, For, Names, Page, When,
+};
+use crate::{
+    auth::Actor,
+    rbac::Permission,
+    routes::{domains, messages, quarantine},
+    state::AppState,
+};
+use askama::Template;
+use axum::{
+    extract::{Path, Query, State},
+    response::{IntoResponse, Redirect},
+    Form,
+};
+use currawong_core::Direction;
+use currawong_quarantine::{Item, LinkAction, QuarantineStore, Role};
+use currawong_store::{AuditQuery, MessageRow, Tenant};
+use serde::Deserialize;
+
+#[derive(Default, Deserialize)]
+pub struct Done {
+    pub done: Option<String>,
+}
+
+// ---------------------------------------------------------------- overview
+
+struct Tally {
+    label: &'static str,
+    kind: String,
+    count: String,
+    href: String,
+    /// Width of the bar, in whole per cent.
+    share: i64,
+}
+
+struct Attention {
+    /// Something is broken, rather than waiting for somebody.
+    failed: bool,
+    text: String,
+    href: String,
+}
+
+struct AuditLine {
+    at: When,
+    /// The target means something to a reader: not a message id.
+    shown: bool,
+    actor: String,
+    action: String,
+    target: String,
+}
+
+#[derive(Template)]
+#[template(path = "ui/home.html")]
+struct HomePage {
+    ctx: Ctx,
+    inbound: Vec<Tally>,
+    outbound: Vec<Tally>,
+    held: String,
+    attention: Vec<Attention>,
+    recent: Vec<AuditLine>,
+}
+
+pub async fn home(State(state): State<AppState>, actor: Actor) -> Page {
+    if !actor.can(Permission::MessagesRead) {
+        return Ok(Redirect::to("/quarantine").into_response());
+    }
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let since = now - 86_400;
+    let (scope, principal) = (actor.scope.clone(), actor.principal());
+    let (counts, held, recent) = state
+        .run(move |s| {
+            let query = currawong_quarantine::ListQuery {
+                limit: Some(500),
+                ..Default::default()
+            };
+            let recent = AuditQuery {
+                limit: Some(6),
+                ..AuditQuery::default()
+            };
+            Ok((
+                s.store.messages.counts(&scope, since, now)?,
+                s.quarantine.list(&principal, &query)?,
+                s.store.audit.list(&scope, &recent)?,
+            ))
+        })
+        .await
+        .on(&actor)?;
+    let tallies = |direction: &str| -> Vec<Tally> {
+        let mine: Vec<_> = counts
+            .iter()
+            .filter(|count| count.direction == direction && !count.monitor)
+            .collect();
+        let total: i64 = mine.iter().map(|count| count.recipients).sum();
+        mine.into_iter()
+            .map(|count| Tally {
+                label: verdict_label(&count.verdict),
+                kind: count.verdict.clone(),
+                count: grouped(count.recipients),
+                href: link(
+                    "/messages",
+                    &[
+                        ("verdict", &count.verdict),
+                        ("direction", direction),
+                        ("since_at", &since.to_string()),
+                        ("mail", "handled"),
+                    ],
+                ),
+                share: (count.recipients * 100 / total.max(1)).max(1),
+            })
+            .collect()
+    };
+    let names = names(&state, &actor).await.on(&actor)?;
+    let mut attention = Vec::new();
+    for host in state.exchange.hosts() {
+        if actor.scope.allows(host.tenant_id.as_deref()) && !host.result.passed() {
+            attention.push(Attention {
+                failed: true,
+                text: format!("{} failed its last check", host.result.host),
+                href: "/health".into(),
+            });
+        }
+    }
+    for flow in state.exchange.flows() {
+        if actor.scope.allows(Some(&flow.tenant_id)) && flow.stalled {
+            let tenant = names.of(&flow.tenant_id);
+            attention.push(Attention {
+                failed: true,
+                text: match flow.direction {
+                    Direction::Inbound => {
+                        format!("No mail is reaching Exchange for {tenant}")
+                    }
+                    Direction::Outbound => {
+                        format!("No mail is coming from Exchange for {tenant}")
+                    }
+                },
+                href: "/health".into(),
+            });
+        }
+    }
+    for domain in domains::all(&state, actor.scope.clone()).await.on(&actor)? {
+        if domain.active {
+            continue;
+        }
+        let state = if domain.source == "file" {
+            "belongs to a suspended tenant"
+        } else if domain.verified_at.is_none() {
+            "is waiting for its ownership record"
+        } else if domain.route.is_none() {
+            "needs a mail server"
+        } else {
+            "is ready to activate"
+        };
+        attention.push(Attention {
+            failed: domain.source == "file",
+            text: format!("{} {state}", domain.domain),
+            href: link(
+                &format!("/domains/{}", segment(&domain.domain)),
+                &[("tenant", domain.tenant_id.as_deref().unwrap_or_default())],
+            ),
+        });
+    }
+    attention.truncate(8);
+    let page_of = held.items.len();
+    Ok(page(&HomePage {
+        ctx: Ctx::new(&actor, "Overview", "/"),
+        inbound: tallies("inbound"),
+        outbound: tallies("outbound"),
+        held: if held.next.is_some() {
+            format!("{page_of}+")
+        } else {
+            page_of.to_string()
+        },
+        attention,
+        recent: recent
+            .into_iter()
+            .map(|row| AuditLine {
+                shown: !matches!(
+                    row.entry.action.split('.').next(),
+                    Some("remediation" | "verdict" | "message" | "quarantine" | "login")
+                ),
+                at: when(row.ts),
+                actor: row.entry.actor,
+                action: super::action_text(&row.entry.action),
+                target: row.entry.target,
+            })
+            .collect(),
+    }))
+}
+
+// ---------------------------------------------------------------- messages
+
+/// The search form. Every field is text, as browsers send empty ones too.
+#[derive(Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct Search {
+    pub tenant: String,
+    pub sender: String,
+    pub recipient: String,
+    pub subject: String,
+    pub verdict: String,
+    pub direction: String,
+    pub queue: String,
+    pub since: String,
+    pub until: String,
+    /// The same as moments: see [`day`].
+    pub since_at: String,
+    pub until_at: String,
+    /// `handled` or `watched`; everything by default.
+    pub mail: String,
+    pub cursor: String,
+    pub all: Option<String>,
+}
+
+impl Search {
+    fn next(&self, path: &str, cursor: &str) -> String {
+        link(
+            path,
+            &[
+                ("tenant", &self.tenant),
+                ("sender", &self.sender),
+                ("recipient", &self.recipient),
+                ("subject", &self.subject),
+                ("verdict", &self.verdict),
+                ("direction", &self.direction),
+                ("queue", &self.queue),
+                ("since", &self.since),
+                ("until", &self.until),
+                ("since_at", &self.since_at),
+                ("until_at", &self.until_at),
+                ("mail", &self.mail),
+                ("all", self.all.as_deref().unwrap_or_default()),
+                ("cursor", cursor),
+            ],
+        )
+    }
+}
+
+fn some(value: &str) -> Option<String> {
+    text(&Some(value.to_string()))
+}
+
+struct MessageLine {
+    href: String,
+    at: When,
+    sender: String,
+    recipient: String,
+    subject: String,
+    verdict: String,
+    verdict_label: &'static str,
+    reason: String,
+    delivery: String,
+    /// Condemned after it was delivered, and not taken out yet.
+    exposed: bool,
+}
+
+fn exposed(row: &MessageRow) -> bool {
+    row.delivery.as_deref() == Some("delivered")
+        && row.remediated_at.is_none()
+        && !row.monitor
+        && matches!(row.verdict.as_str(), "quarantine" | "reject" | "discard")
+}
+
+/// The delivery result in a word or two.
+fn delivery_text(row: &MessageRow) -> String {
+    if row.remediated_at.is_some() {
+        return "Removed from mailbox".into();
+    }
+    if exposed(row) {
+        return "Still in mailbox".into();
+    }
+    if row.monitor && row.delivery.is_none() {
+        return "Only watched".into();
+    }
+    match (row.verdict.as_str(), row.delivery.as_deref()) {
+        (_, Some("delivered")) => "Accepted by mail server".into(),
+        (_, Some("temp")) => "Retrying".into(),
+        (_, Some("perm" | "bounced")) => "Refused by mail server".into(),
+        (_, Some("recalled")) => "Held before delivery".into(),
+        ("deliver", None) => "Queued".into(),
+        ("quarantine", None) => "Held in quarantine".into(),
+        _ => String::new(),
+    }
+}
+
+fn message_line(row: MessageRow) -> MessageLine {
+    MessageLine {
+        href: format!("/messages/{}", segment(&row.id)),
+        at: when(row.received_at),
+        verdict_label: if row.monitor {
+            super::would(&row.verdict)
+        } else {
+            verdict_label(&row.verdict)
+        },
+        delivery: delivery_text(&row),
+        exposed: exposed(&row),
+        sender: if row.mail_from.is_empty() {
+            "(bounce)".into()
+        } else {
+            row.mail_from
+        },
+        recipient: row.recipient,
+        subject: if row.subject.trim().is_empty() {
+            "(no subject)".into()
+        } else {
+            row.subject
+        },
+        verdict: row.verdict,
+        reason: row.reason,
+    }
+}
+
+#[derive(Template)]
+#[template(path = "ui/messages.html")]
+struct MessagesPage {
+    ctx: Ctx,
+    search: Search,
+    tenants: Vec<Tenant>,
+    rows: Vec<MessageLine>,
+    next: Option<String>,
+    /// Some tenant's mail is only watched, so it can be told apart.
+    watches: bool,
+    /// The start of the period, when a link set it and no date shows it.
+    from: Option<When>,
+    clear: String,
+}
+
+pub async fn messages(
+    State(state): State<AppState>,
+    actor: Actor,
+    Query(search): Query<Search>,
+) -> Page {
+    let scope = actor.narrow(some(&search.tenant).as_deref()).on(&actor)?;
+    let since = day(&search.since, &search.since_at, false).on(&actor)?;
+    let filter = messages::Filter {
+        sender: some(&search.sender),
+        recipient: some(&search.recipient),
+        subject: some(&search.subject),
+        verdict: some(&search.verdict),
+        direction: some(&search.direction),
+        since,
+        until: day(&search.until, &search.until_at, true).on(&actor)?,
+        monitor: match search.mail.as_str() {
+            "handled" => Some(false),
+            "watched" => Some(true),
+            _ => None,
+        },
+        cursor: some(&search.cursor),
+        limit: Some(50),
+        ..messages::Filter::default()
+    };
+    let found = messages::find(&state, scope, filter).await.on(&actor)?;
+    let tenants = tenant_choices(&state, &actor).await.on(&actor)?;
+    Ok(page(&MessagesPage {
+        ctx: Ctx::new(&actor, "Messages", "/messages"),
+        next: found.next.map(|cursor| search.next("/messages", &cursor)),
+        rows: found.items.into_iter().map(message_line).collect(),
+        watches: state.cfg.relay.tenants.iter().any(|t| t.monitors()),
+        from: since.filter(|_| search.since.is_empty()).map(when),
+        clear: Search {
+            since_at: String::new(),
+            ..search.clone()
+        }
+        .next("/messages", ""),
+        search,
+        tenants,
+    }))
+}
+
+struct Copy {
+    line: MessageLine,
+    /// The held item, when this person may see it.
+    held: Option<String>,
+    /// How its removal is going.
+    removal: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "ui/message.html")]
+struct MessagePage {
+    ctx: Ctx,
+    id: String,
+    internet_id: String,
+    direction: String,
+    score: Option<String>,
+    first: MessageLine,
+    rows: Vec<Copy>,
+    can_remove: bool,
+}
+
+/// Follow each copy to where it is now.
+async fn follow(
+    state: &AppState,
+    actor: &Actor,
+    rows: Vec<MessageRow>,
+) -> Result<Vec<Copy>, crate::error::ApiError> {
+    let principal = actor.principal();
+    state
+        .run(move |s| {
+            rows.into_iter()
+                .map(|row| {
+                    let held = if row.verdict == "quarantine" && row.delivery.is_none() {
+                        let id = QuarantineStore::item_id(&row.id, &row.recipient);
+                        let item = s.quarantine.get(&id)?;
+                        item.filter(|item| s.quarantine.can_see(&principal, item) && item.held())
+                            .map(|item| format!("/quarantine/{}", segment(&item.id)))
+                    } else {
+                        None
+                    };
+                    let job = if exposed(&row) {
+                        s.remediator.job(&row.id, &row.recipient)?
+                    } else {
+                        None
+                    };
+                    let removal = job.map(|job| match job.state.as_str() {
+                        "pending" => "Removal waiting".to_string(),
+                        "expanded" => "Being removed from each member of the group".into(),
+                        "not_found" => "Removal did not find it in the mailbox".into(),
+                        _ => format!("Removal failed: {}", job.detail),
+                    });
+                    Ok(Copy {
+                        line: message_line(row),
+                        held,
+                        removal,
+                    })
+                })
+                .collect()
+        })
+        .await
+}
+
+pub async fn message(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Query(done): Query<Done>,
+) -> Page {
+    let rows = messages::rows(&state, actor.scope.clone(), id.clone())
+        .await
+        .on(&actor)?;
+    let can_remove = actor.can(Permission::MessagesRemove)
+        && rows.iter().any(|row| match row.delivery.as_deref() {
+            Some("delivered") => row.remediated_at.is_none(),
+            None | Some("temp") => row.verdict == "deliver" && !row.monitor,
+            _ => false,
+        });
+    let Some(head) = rows.first().cloned() else {
+        return Err(super::Failed(
+            Box::new(actor),
+            crate::error::ApiError::NotFound,
+        ));
+    };
+    Ok(page(&MessagePage {
+        ctx: Ctx::new(&actor, "Message", "/messages").done(done.done.as_deref()),
+        id,
+        internet_id: head.internet_message_id.clone(),
+        direction: head.direction.clone(),
+        score: head.score.map(|score| format!("{score:.1}")),
+        first: message_line(head),
+        rows: follow(&state, &actor, rows).await.on(&actor)?,
+        can_remove,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct ReasonForm {
+    #[serde(default)]
+    pub reason: String,
+}
+
+pub async fn remove_message(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<ReasonForm>,
+) -> Page {
+    let removal = messages::Removal {
+        reason: form.reason,
+        recipient: None,
+    };
+    messages::claw_back(&state, &actor, actor.scope.clone(), id.clone(), removal)
+        .await
+        .on(&actor)?;
+    Ok(back_to(&format!("/messages/{}", segment(&id)), "removal"))
+}
+
+// -------------------------------------------------------------- quarantine
+
+struct HeldLine {
+    id: String,
+    href: String,
+    at: When,
+    expires: When,
+    queue: String,
+    sender: String,
+    recipient: String,
+    subject: String,
+    reason: String,
+    reasons: Vec<String>,
+    tenant: String,
+    outbound: bool,
+    score: Option<String>,
+    held: bool,
+    outcome: String,
+    needs_reason: bool,
+    /// Worth a look before it goes: not a queue people release from
+    /// themselves.
+    review: bool,
+}
+
+fn held_line(state: &AppState, names: &Names, item: Item) -> HeldLine {
+    let outcome = match (&item.released_by, &item.deleted_by) {
+        (Some(by), _) => format!("Released by {by}"),
+        (_, Some(by)) => format!("Deleted by {by}"),
+        _ => String::new(),
+    };
+    HeldLine {
+        href: format!("/quarantine/{}", segment(&item.id)),
+        at: when(item.created_at),
+        expires: when(item.expires_at),
+        needs_reason: currawong_core::config::admin_release_queue(&item.queue),
+        review: !state.quarantine.user_queue(&item.queue),
+        held: item.held(),
+        outbound: item.direction == Direction::Outbound,
+        score: item.score.map(|score| format!("{score:.1}")),
+        tenant: names.of(&item.tenant_id.unwrap_or_default()),
+        subject: if item.subject.trim().is_empty() {
+            "(no subject)".into()
+        } else {
+            item.subject
+        },
+        id: item.id,
+        queue: super::queue_label(&item.queue),
+        sender: item.sender,
+        recipient: item.recipient,
+        reason: item.reason,
+        reasons: item.reasons,
+        outcome,
+    }
+}
+
+#[derive(Template)]
+#[template(path = "ui/quarantine.html")]
+struct QuarantinePage {
+    ctx: Ctx,
+    search: Search,
+    tenants: Vec<Tenant>,
+    rows: Vec<HeldLine>,
+    next: Option<String>,
+    can_act: bool,
+    /// An end user sees their own mail and simpler words.
+    own: bool,
+}
+
+pub async fn quarantine(
+    State(state): State<AppState>,
+    actor: Actor,
+    Query(search): Query<Search>,
+    Query(done): Query<Done>,
+) -> Page {
+    let filter = quarantine::Filter {
+        tenant: some(&search.tenant),
+        queue: some(&search.queue),
+        sender: some(&search.sender),
+        recipient: some(&search.recipient),
+        subject: some(&search.subject),
+        since: day(&search.since, &search.since_at, false).on(&actor)?,
+        until: day(&search.until, &search.until_at, true).on(&actor)?,
+        cursor: some(&search.cursor),
+        limit: Some(50),
+        all: search.all.is_some(),
+    };
+    let found = quarantine::find(&state, &actor, filter).await.on(&actor)?;
+    let own = actor.role == Role::EndUser;
+    let names = names(&state, &actor).await.on(&actor)?;
+    let tenants = if own {
+        Vec::new()
+    } else {
+        tenant_choices(&state, &actor).await.on(&actor)?
+    };
+    Ok(page(&QuarantinePage {
+        ctx: Ctx::new(&actor, "Quarantine", "/quarantine").done(done.done.as_deref()),
+        next: found.next.map(|cursor| search.next("/quarantine", &cursor)),
+        rows: found
+            .items
+            .into_iter()
+            .map(|item| held_line(&state, &names, item))
+            .collect(),
+        search,
+        tenants,
+        can_act: actor.can(Permission::QuarantineAct),
+        own,
+    }))
+}
+
+#[derive(Template)]
+#[template(path = "ui/held.html")]
+struct HeldPage {
+    ctx: Ctx,
+    item: HeldLine,
+    can_act: bool,
+}
+
+pub async fn held(State(state): State<AppState>, actor: Actor, Path(id): Path<String>) -> Page {
+    let item = quarantine::item(&state, &actor, id).await.on(&actor)?;
+    let names = names(&state, &actor).await.on(&actor)?;
+    Ok(page(&HeldPage {
+        ctx: Ctx::new(&actor, "Held message", "/quarantine"),
+        item: held_line(&state, &names, item),
+        can_act: actor.can(Permission::QuarantineAct),
+    }))
+}
+
+async fn act(
+    state: AppState,
+    actor: Actor,
+    id: String,
+    action: LinkAction,
+    reason: String,
+    done: &str,
+) -> Page {
+    quarantine::act(&state, &actor, id, action, some(&reason))
+        .await
+        .on(&actor)?;
+    Ok(back_to("/quarantine", done))
+}
+
+pub async fn release(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<ReasonForm>,
+) -> Page {
+    act(
+        state,
+        actor,
+        id,
+        LinkAction::Release,
+        form.reason,
+        "released",
+    )
+    .await
+}
+
+pub async fn delete_held(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<ReasonForm>,
+) -> Page {
+    act(state, actor, id, LinkAction::Delete, form.reason, "deleted").await
+}
+
+// ----------------------------------------------------------------- reports
+
+struct UsageLine {
+    tenant: String,
+    month: String,
+    recipients: String,
+    inbound: String,
+    outbound: String,
+}
+
+#[derive(Template)]
+#[template(path = "ui/reports.html")]
+struct ReportsPage {
+    ctx: Ctx,
+    usage: Vec<UsageLine>,
+}
+
+pub async fn reports(State(state): State<AppState>, actor: Actor) -> Page {
+    let scope = actor.scope.clone();
+    let usage = state
+        .run(move |s| Ok(s.store.usage.list(&scope, None)?))
+        .await
+        .on(&actor)?;
+    let names = names(&state, &actor).await.on(&actor)?;
+    Ok(page(&ReportsPage {
+        ctx: Ctx::new(&actor, "Reports", "/reports"),
+        usage: usage
+            .into_iter()
+            .map(|row| UsageLine {
+                tenant: names.of(&row.tenant_id),
+                month: row.month,
+                recipients: grouped(row.active_recipients),
+                inbound: grouped(row.messages_in),
+                outbound: grouped(row.messages_out),
+            })
+            .collect(),
+    }))
+}

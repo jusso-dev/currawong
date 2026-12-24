@@ -12,7 +12,9 @@ use axum::{
     Router,
 };
 use currawong_integrations::export::{self, Event, EventKind};
+use currawong_quarantine::brand::{self, escape, Brands};
 use currawong_scan::urls::{Reputation, TokenError, UrlReputation, UrlSigner};
+use currawong_store::Branding;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -93,7 +95,12 @@ pub struct ClickState {
     pub log: Arc<ClickLog>,
     limits: Arc<ClickLimits>,
     windows: Arc<(Windows<IpAddr>, Windows<[u8; 32]>)>,
+    brands: Brands,
+    owner: Option<OwnerOf>,
 }
+
+/// The tenant a message was for, from its id and the recipients in the link.
+pub type OwnerOf = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 
 impl ClickState {
     pub fn new(
@@ -108,7 +115,34 @@ impl ClickState {
             log: Arc::new(log),
             limits: Arc::new(limits),
             windows: Arc::new((Windows::new(), Windows::new())),
+            brands: Brands::default(),
+            owner: None,
         }
+    }
+
+    /// Show each tenant's own look, and name the tenant in events.
+    pub fn with_tenants(mut self, brands: Brands, owner: OwnerOf) -> Self {
+        self.brands = brands;
+        self.owner = Some(owner);
+        self
+    }
+
+    async fn tenant(&self, message: &str, recipients: &str) -> (Option<String>, Branding) {
+        let Some(owner) = self.owner.clone() else {
+            return Default::default();
+        };
+        let (brands, message, recipients) = (
+            self.brands.clone(),
+            message.to_string(),
+            recipients.to_string(),
+        );
+        tokio::task::spawn_blocking(move || {
+            let tenant = owner(&message, &recipients);
+            let look = brands.look(tenant.as_deref());
+            (tenant, look)
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// One verified click from `client` on `token`, whose message went to
@@ -279,6 +313,7 @@ async fn click(
         Err(TokenError::Expired) => {
             return page(
                 StatusCode::GONE,
+                &Branding::default(),
                 "This link has expired",
                 "Links in email stop working after a while. Ask the sender to send it again.",
             )
@@ -287,6 +322,7 @@ async fn click(
             tracing::warn!(%err, "click with a bad token");
             return page(
                 StatusCode::BAD_REQUEST,
+                &Branding::default(),
                 "This link is not valid",
                 "The link was changed or damaged after it was delivered.",
             );
@@ -296,10 +332,12 @@ async fn click(
     if !state.allowed(client, &token, &claims.r) {
         return page(
             StatusCode::TOO_MANY_REQUESTS,
+            &Branding::default(),
             "Too many clicks",
             "Wait a minute and try the link again.",
         );
     }
+    let (tenant, look) = state.tenant(&claims.m, &claims.r).await;
     let proceed = query.proceed.is_some();
     let (action, reason) = match state.reputation.check(&claims.u).await {
         Reputation::Clean => (ClickAction::Redirected, String::new()),
@@ -320,7 +358,7 @@ async fn click(
     };
     state.log.record(&event);
     export::emit(Event::new(
-        None,
+        tenant.as_deref(),
         EventKind::UrlClick {
             message_id: event.message_id.clone(),
             recipient: event.recipient.clone(),
@@ -338,13 +376,15 @@ async fn click(
     match action {
         ClickAction::Blocked => page(
             StatusCode::FORBIDDEN,
+            &look,
             "This link has been blocked",
-            &format!("Currawong stopped this link because it is now known to be unsafe ({reason}). The link was <code>{link}</code>. If you think this is a mistake, contact your IT team."),
+            &format!("This link was stopped because it is now known to be unsafe ({reason}). The link was <code>{link}</code>. If you think this is a mistake, contact your IT team."),
         ),
         ClickAction::Warned => page(
             StatusCode::OK,
+            &look,
             "Check this link before you continue",
-            &format!("Currawong has not confirmed this link is safe ({reason}). It goes to <code>{link}</code>. Continue only if you expected it. <a href=\"/u/{token}?proceed=1\" rel=\"noreferrer\">Continue to the site</a>"),
+            &format!("We could not confirm that this link is safe ({reason}). It goes to <code>{link}</code>. Continue only if you expected it.</p><p><a class=\"button\" href=\"/u/{token}?proceed=1\" rel=\"noreferrer\">Continue to the site</a>"),
         ),
         ClickAction::Redirected => match HeaderValue::from_str(&event.url) {
             Ok(location) => (
@@ -361,6 +401,7 @@ async fn click(
                 .into_response(),
             Err(_) => page(
                 StatusCode::BAD_REQUEST,
+                &look,
                 "This link is not valid",
                 "The link cannot be followed.",
             ),
@@ -369,49 +410,8 @@ async fn click(
 }
 
 /// `detail` is HTML: callers escape anything that came from a message.
-fn page(status: StatusCode, title: &str, detail: &str) -> Response {
-    let body = format!(
-        "<!doctype html>\n<html lang=\"en-AU\"><head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\"><title>{title}</title></head>\n<body><h1>{title}</h1>\n<p>{detail}</p></body></html>\n"
-    );
-    (
-        status,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            ),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
-            ),
-            (
-                header::X_CONTENT_TYPE_OPTIONS,
-                HeaderValue::from_static("nosniff"),
-            ),
-            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-            (
-                header::REFERRER_POLICY,
-                HeaderValue::from_static("no-referrer"),
-            ),
-        ],
-        body,
-    )
-        .into_response()
-}
-
-fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(c),
-        }
-    }
-    out
+fn page(status: StatusCode, look: &Branding, title: &str, detail: &str) -> Response {
+    brand::page(status, look, title, &format!("<p>{detail}</p>"))
 }
 
 fn now() -> u64 {

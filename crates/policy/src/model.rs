@@ -1,7 +1,10 @@
 //! Policy model. The same types load from TOML, store as rows and export back to TOML.
 use currawong_core::Direction;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::OnceLock,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
@@ -354,6 +357,36 @@ pub struct PolicySet {
     pub tenant_groups: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     #[serde(default, rename = "policy")]
     pub policies: Vec<Policy>,
+    /// The groups as sets, made when the first message needs them. The groups
+    /// do not change after that: a changed pack is a new set.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub index: GroupIndex,
+}
+
+/// Canonical members by owner and group name.
+#[derive(Default)]
+pub struct GroupIndex(OnceLock<Members>);
+
+type Members = HashMap<(Option<String>, String), HashSet<String>>;
+
+impl Clone for GroupIndex {
+    /// The copy may be edited, so it makes its own.
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for GroupIndex {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for GroupIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GroupIndex")
+    }
 }
 
 impl PolicySet {
@@ -389,14 +422,23 @@ impl PolicySet {
     /// Membership in the owner's namespace: platform groups for platform policies,
     /// the tenant's own groups for tenant policies.
     pub fn in_group(&self, owner: Option<&str>, group: &str, address: &str) -> bool {
-        let groups = match owner {
-            None => Some(&self.groups),
-            Some(tenant) => self.tenant_groups.get(tenant),
-        };
-        let address = canonical_address(address);
-        groups
-            .and_then(|groups| groups.get(group))
-            .is_some_and(|members| members.iter().any(|m| canonical_pattern(m) == address))
+        let index = self.index.0.get_or_init(|| {
+            let platform = self.groups.iter().map(|(name, all)| (None, name, all));
+            let tenants = self.tenant_groups.iter().flat_map(|(tenant, groups)| {
+                let owned = groups.iter();
+                owned.map(move |(name, all)| (Some(tenant.clone()), name, all))
+            });
+            platform
+                .chain(tenants)
+                .map(|(owner, name, all)| {
+                    let members = all.iter().map(|m| canonical_pattern(m)).collect();
+                    ((owner, name.clone()), members)
+                })
+                .collect()
+        });
+        index
+            .get(&(owner.map(str::to_string), group.to_string()))
+            .is_some_and(|members| members.contains(&canonical_address(address)))
     }
 }
 

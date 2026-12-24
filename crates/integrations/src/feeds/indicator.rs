@@ -220,14 +220,16 @@ impl Guard {
             let url = Url::parse(link).ok()?;
             Some(url.host_str()?.to_string())
         });
+        let live = cfg.live();
+        let tenants = live.tenants().into_iter().flat_map(|t| t.domains);
         Self::new(
             cfg.domains
                 .accept
                 .iter()
-                .chain(cfg.domains.routes.iter().map(|route| &route.domain))
-                .chain(cfg.relay.tenants.iter().flat_map(|t| &t.domains))
                 .chain([&cfg.gateway.hostname])
                 .cloned()
+                .chain(live.routes().into_iter().map(|route| route.domain))
+                .chain(tenants)
                 .chain(hosts),
         )
     }

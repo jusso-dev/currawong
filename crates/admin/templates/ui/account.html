@@ -1,0 +1,22 @@
+{% extends "ui/base.html" %}
+{% import "ui/parts.html" as p %}
+{% block main %}
+<div class="head"><div><h1>Account</h1><p>{{ name }}, {{ ctx.email }}</p></div></div>
+<div class="stack">
+{% if let Some(error) = error %}<div class="note bad" role="alert"><p>{{ error }}</p></div>{% endif %}
+{% if has_password %}<form class="panel fields" method="post" action="/account/password"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><h2>Change password</h2>
+<div><label for="current">Current password</label><input id="current" type="password" name="current" autocomplete="current-password" required></div>
+<div class="row"><div><label for="password">New password</label><input id="password" type="password" name="password" autocomplete="new-password" minlength="12" required aria-describedby="rule"><p class="hint" id="rule">At least 12 characters. A few unrelated words work well.</p></div>
+<div><label for="again">New password again</label><input id="again" type="password" name="again" autocomplete="new-password" minlength="12" required></div></div>
+<div class="buttons"><button class="main">Change password</button><span class="hint">Your other sessions are signed out.</span></div></form>{% endif %}
+<section class="panel fields"><div><h2>API tokens</h2><p class="hint">For scripts that use <a href="/api/v1/openapi.json">the API</a>. A token can do what you can.</p></div>
+{% if !tokens.is_empty() %}<div class="scroll cards"><table><thead><tr><th scope="col">Name</th><th scope="col">Expires</th><th scope="col">Last used</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead><tbody>
+{% for token in tokens %}<tr><td class="wrap">{{ token.name }}{% if token.read_only %}<span class="sub">Read only</span>{% endif %}</td><td class="when" data-label="Expires"><time datetime="{{ token.expires.iso }}">{{ token.expires.text }}</time></td><td class="when" data-label="Last used">{% if let Some(at) = token.used.as_ref() %}<time datetime="{{ at.iso }}">{{ at.text }}</time>{% else %}Never{% endif %}</td>
+<td class="actions">{% call p::ask(format!("/account/tokens/{}/revoke", token.id), ctx.csrf, "Revoke", "small danger", format!("Revoke {}? Scripts that use it will stop working.", token.name), "Revoke it") %}{% endcall %}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
+<form class="fields" method="post" action="/account/tokens"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><div class="row"><div><label for="token-name">What is it for?</label><input id="token-name" type="text" name="name" maxlength="80" required autocomplete="off"></div>
+<div><label for="days">Expires after</label><select id="days" name="days"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">One year</option></select></div></div>
+<div class="check"><input id="read_only" type="checkbox" name="read_only" value="1"><label for="read_only">Read only</label></div>
+<div class="buttons"><button>Create token</button></div></form></section>
+</div>
+{% endblock %}

@@ -176,9 +176,10 @@ async fn report_domain(
 
 /// Domains the gateway accepts, routes or relays for. Reports never go there.
 fn local_domains(cfg: &Config) -> Vec<String> {
-    let mut domains = cfg.domains.accept.clone();
+    let live = cfg.live();
+    let mut domains = live.accepted();
     domains.extend(cfg.domains.routes.iter().map(|route| route.domain.clone()));
-    for tenant in &cfg.relay.tenants {
+    for tenant in &live.tenants() {
         domains.extend(tenant.domains.iter().cloned());
     }
     domains

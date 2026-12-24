@@ -11,7 +11,7 @@ docker build -t currawong:dev .
 ```
 
 - Built on `rust:1-bookworm`, run on `gcr.io/distroless/cc-debian12:nonroot` as user 65532. No shell, no package manager.
-- Exposes 25, 587, 465, 8443 (admin UI, later milestone) and 9090 (metrics, `/healthz`, `/readyz`). `CURRAWONG_METRICS__LISTEN=0.0.0.0:9090` is set in the image.
+- Exposes 25, 587, 465, 8443 (admin UI, when `[admin]` is on: [admin.md](admin.md); set `listen = "0.0.0.0:8443"` in a container) and 9090 (metrics, `/healthz`, `/readyz`). `CURRAWONG_METRICS__LISTEN=0.0.0.0:9090` is set in the image.
 - `HEALTHCHECK` runs `/usr/bin/currawong-healthcheck`, a std-only probe (`packaging/docker/healthcheck.rs`) that exits 0 only on `HTTP 200` from `/healthz`.
 - The bundled config is `config/currawong.example.toml`. Mount your own config, plus `cert.pem` and `key.pem`, at `/etc/currawong`. The STARTTLS listeners do not start without them.
 - Ports below 1024 bind as non-root because Docker sets `net.ipv4.ip_unprivileged_port_start=0` in the container network namespace. Under Kubernetes the Helm chart sets the same sysctl.

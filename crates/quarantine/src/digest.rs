@@ -4,6 +4,7 @@ use crate::{derived_id, Item, Link, LinkAction, LinkSigner, QuarantineError, Qua
 use askama::Template;
 use currawong_core::{config::Config, Direction, MessageId};
 use currawong_spool::{Envelope, Spool, SpoolError, SpoolState};
+use currawong_store::Branding;
 use mail_builder::{
     headers::{date::Date, text::Text},
     MessageBuilder,
@@ -12,6 +13,9 @@ use std::{collections::BTreeMap, io::Cursor};
 use time::OffsetDateTime;
 
 const LAST_DIGEST: &str = "last_digest_at";
+/// `Content-ID` of the logo. Mail programs do not show images in the HTML
+/// itself.
+const LOGO: &str = "logo";
 
 /// Entries per digest or notice. The rest stay undigested for the next run.
 pub const MAX_ENTRIES: usize = 100;
@@ -56,6 +60,7 @@ struct Entry {
 #[derive(Template)]
 #[template(path = "digest.html")]
 struct DigestHtml<'a> {
+    look: &'a Branding,
     recipient: &'a str,
     outbound: bool,
     entries: &'a [Entry],
@@ -66,6 +71,7 @@ struct DigestHtml<'a> {
 #[derive(Template)]
 #[template(path = "digest.txt")]
 struct DigestText<'a> {
+    look: &'a Branding,
     recipient: &'a str,
     outbound: bool,
     entries: &'a [Entry],
@@ -187,7 +193,8 @@ async fn send_one(
     match spool.load(&id).await {
         Ok(_) => {}
         Err(SpoolError::NotFound(_)) => {
-            let body = render(&id, &group, &entries, settings, at)?;
+            let look = store.brands.look(group.tenant_id.as_deref());
+            let body = render(&id, &look, &group, &entries, settings, at)?;
             let env = envelope(id.clone(), group.tenant_id, group.recipient, settings, now);
             spool
                 .accept(env, Cursor::new(body))
@@ -206,6 +213,7 @@ fn null_sender(sender: &str) -> bool {
 
 fn render(
     id: &MessageId,
+    look: &Branding,
     group: &Group<'_>,
     entries: &[Entry],
     settings: &DigestSettings,
@@ -214,6 +222,7 @@ fn render(
     let (recipient, outbound, more) = (group.recipient, group.outbound, group.more);
     let template = |err: askama::Error| QuarantineError::Store(err.to_string());
     let html = DigestHtml {
+        look,
         recipient,
         outbound,
         entries,
@@ -222,6 +231,7 @@ fn render(
     .render()
     .map_err(template)?;
     let text = DigestText {
+        look,
         recipient,
         outbound,
         entries,
@@ -235,8 +245,12 @@ fn render(
         (false, 1) => "Quarantine digest: 1 message held for you".to_string(),
         (false, n) => format!("Quarantine digest: {n} messages held for you"),
     };
-    MessageBuilder::new()
-        .from(settings.from.as_str())
+    let mut message = MessageBuilder::new();
+    if let Some(logo) = &look.logo {
+        message = message.inline(logo.media_type.as_str(), LOGO, logo.bytes.as_slice());
+    }
+    message
+        .from((look.display_name.as_str(), settings.from.as_str()))
         .to(recipient)
         .subject(subject)
         .message_id(format!("{id}@{}", settings.hostname))

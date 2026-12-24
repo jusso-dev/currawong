@@ -6,7 +6,7 @@ use crate::{
         client::{self, HostFailure, Reply, Starttls, COMMAND_TIMEOUT},
         pin::{Recorder, ServerCertificate},
         record,
-        route::{resolve_hop, RouteError},
+        route::{is_public, resolve_hop, RouteError},
         ExchangeTlsCache, ExchangeTlsFiles, OutboundTls,
     },
     dns::DnsLookup,
@@ -31,6 +31,7 @@ pub struct Prober {
     /// Trust roots, before a route's `ca_file` or `tls_pins`.
     pub tls: OutboundTls,
     files: ExchangeTlsCache,
+    public_only: bool,
 }
 
 /// How far a session got, kept outside it so a timeout can say where it was.
@@ -64,7 +65,16 @@ impl Prober {
             dns,
             tls: OutboundTls::webpki(),
             files: ExchangeTlsCache::default(),
+            public_only: false,
         }
+    }
+
+    /// Refuse private addresses, for a route the gateway's operator has not
+    /// approved. The answers would otherwise tell a tenant what listens
+    /// inside the network.
+    pub fn public_only(mut self) -> Self {
+        self.public_only = true;
+        self
     }
 
     /// The certificate `host` (`host` or `host:port`) presents now, for an
@@ -132,11 +142,19 @@ impl Prober {
         let server_name = ServerName::try_from(name.to_string())
             .map_err(|_| HostFailure::temp(format!("bad host name {name}")))?;
         trace.stage = Stage::Resolve;
-        let hop = resolve_hop(host, self.dns.as_ref())
+        let mut hop = resolve_hop(host, self.dns.as_ref())
             .await
             .map_err(|err| match err {
                 RouteError::Temp(detail) | RouteError::Perm(detail) => HostFailure::temp(detail),
             })?;
+        if self.public_only {
+            hop.addrs.retain(|addr| is_public(&addr.ip()));
+            if hop.addrs.is_empty() {
+                return Err(HostFailure::temp(format!(
+                    "{host} has a private address, which only the gateway's operator can approve"
+                )));
+            }
+        }
         trace.stage = Stage::Connect;
         let mut connected = Err(HostFailure::temp(format!("no address for {host}")));
         for addr in &hop.addrs {

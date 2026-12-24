@@ -1,0 +1,16 @@
+{% extends "ui/base.html" %}
+{% macro again(form) %}<input type="hidden" name="sender" value="{{ form.sender }}"><input type="hidden" name="recipient" value="{{ form.recipient }}"><input type="hidden" name="subject" value="{{ form.subject }}"><input type="hidden" name="internet_message_id" value="{{ form.internet_message_id }}"><input type="hidden" name="since" value="{{ form.since }}"><input type="hidden" name="until" value="{{ form.until }}"><input type="hidden" name="since_at" value="{{ form.since_at }}"><input type="hidden" name="until_at" value="{{ form.until_at }}"><input type="hidden" name="tenant" value="{{ form.tenant }}">{% endmacro %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/messages">Messages</a> / <a href="/removals">Remove mail</a></div><h1>{{ copies }} found for {{ whose }}</h1><p>Nothing has been removed yet.</p></div></div>
+<div class="stack">
+<div class="scroll cards"><table><thead><tr><th scope="col">Received</th><th scope="col">From and to</th><th scope="col">Subject</th><th scope="col">Tenant</th><th scope="col">What happens</th></tr></thead><tbody>
+{% for row in rows %}<tr><td class="when"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></td><td class="people wrap">{% if row.sender.is_empty() %}(bounce){% else %}{{ row.sender }}{% endif %}<span class="sub">to {{ row.recipient }}</span></td><td class="subject wrap">{% if row.subject.is_empty() %}(no subject){% else %}{{ row.subject }}{% endif %}</td><td class="wrap" data-label="Tenant">{{ row.tenant }}</td><td>{% if row.waiting %}Held before delivery{% else %}Removed from mailbox{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>
+{% if !more.is_empty() %}<p>{{ more }}</p>{% endif %}
+{% if !skipped.is_empty() %}<p class="hint">Left alone: {{ skipped }}</p>{% endif %}
+<form class="panel fields" method="post" action="/removals"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="confirmed" value="1">{% call again(form) %}{% endcall %}
+<div><label for="reason">Reason</label><input id="reason" type="text" name="reason" value="{{ form.reason }}" maxlength="500" required aria-describedby="reason-hint"><p class="hint" id="reason-hint">Kept in the audit log.</p></div>
+<div class="buttons"><button class="danger">Remove {{ copies }} for {{ whose }}</button></div></form>
+<form method="get" action="/removals">{% call again(form) %}{% endcall %}<button>Change the search</button></form>
+</div>
+{% endblock %}

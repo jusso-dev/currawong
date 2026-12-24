@@ -15,6 +15,8 @@ use axum::{
     Form, Router,
 };
 use currawong_dlp::encrypt::{Issued, PortalError, PortalStore};
+use currawong_quarantine::brand::{self, escape, Brands};
+use currawong_store::Branding;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use ipnet::IpNet;
 use serde::Deserialize;
@@ -39,6 +41,7 @@ pub struct PortalState {
     per_client: Arc<DefaultKeyedRateLimiter<IpAddr>>,
     per_message: Arc<DefaultKeyedRateLimiter<String>>,
     trusted_proxies: Arc<Vec<IpNet>>,
+    brands: Brands,
 }
 
 impl PortalState {
@@ -57,7 +60,25 @@ impl PortalState {
             per_client: Arc::new(RateLimiter::keyed(quota)),
             per_message: Arc::new(RateLimiter::keyed(quota)),
             trusted_proxies: Arc::new(trusted_proxies),
+            brands: Brands::default(),
         }
+    }
+
+    pub fn with_brands(mut self, brands: Brands) -> Self {
+        self.brands = brands;
+        self
+    }
+
+    /// The look of the tenant whose message this is.
+    async fn look(&self, token: &str) -> Branding {
+        let (store, brands, token) = (
+            Arc::clone(&self.store),
+            self.brands.clone(),
+            token.to_string(),
+        );
+        tokio::task::spawn_blocking(move || brands.look(store.tenant(&token).as_deref()))
+            .await
+            .unwrap_or_default()
     }
 
     /// Forget clients and messages whose buckets have refilled.
@@ -136,6 +157,7 @@ struct CodeForm {
 }
 
 async fn show(State(state): State<PortalState>, Path(token): Path<String>) -> Response {
+    let look = state.look(&token).await;
     let found = blocking(&state, {
         let token = token.clone();
         move |store| store.recipient(&token, now())
@@ -144,13 +166,14 @@ async fn show(State(state): State<PortalState>, Path(token): Path<String>) -> Re
     match found {
         Ok(recipient) => page(
             StatusCode::OK,
+            &look,
             &format!(
                 "<p>A secure message is held for {}.</p>{}",
                 escape(&mask(&recipient)),
                 forms(&token)
             ),
         ),
-        Err(err) => failure(err),
+        Err(err) => failure(&look, err),
     }
 }
 
@@ -163,6 +186,7 @@ async fn request_code(
     if !state.allow(peer.ip(), &headers, &token) {
         return too_many();
     }
+    let look = state.look(&token).await;
     let issued = blocking(&state, {
         let token = token.clone();
         move |store| store.issue_code(&token, now())
@@ -170,17 +194,19 @@ async fn request_code(
     .await;
     let issued = match issued {
         Ok(issued) => issued,
-        Err(err) => return failure(err),
+        Err(err) => return failure(&look, err),
     };
     if let Err(err) = state.mailer.send_code(&issued).await {
         tracing::error!(%err, "portal code not sent");
         return page(
             StatusCode::SERVICE_UNAVAILABLE,
+            &look,
             "<p>The code could not be sent. Try again shortly.</p>",
         );
     }
     page(
         StatusCode::OK,
+        &look,
         &format!(
             "<p>A code was sent to {}. It works for ten minutes.</p>{}",
             escape(&mask(&issued.recipient)),
@@ -199,6 +225,7 @@ async fn open(
     if !state.allow(peer.ip(), &headers, &token) {
         return too_many();
     }
+    let look = state.look(&token).await;
     let opened = blocking(&state, move |store| {
         store.open_message(&token, &form.code, now())
     })
@@ -216,7 +243,7 @@ async fn open(
             message,
         )
             .into_response(),
-        Err(err) => failure(err),
+        Err(err) => failure(&look, err),
     }
 }
 
@@ -231,7 +258,7 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|err| Err(PortalError::Store(err.to_string())))
 }
 
-fn failure(err: PortalError) -> Response {
+fn failure(look: &Branding, err: PortalError) -> Response {
     let status = match &err {
         PortalError::NotFound => StatusCode::NOT_FOUND,
         PortalError::Expired => StatusCode::GONE,
@@ -243,12 +270,14 @@ fn failure(err: PortalError) -> Response {
             tracing::error!(%detail, "portal store failed");
             return page(
                 StatusCode::INTERNAL_SERVER_ERROR,
+                look,
                 "<p>Something went wrong. Try again later.</p>",
             );
         }
     };
     page(
         status,
+        look,
         &format!("<p>{}.</p>", escape(&capitalise(&err.to_string()))),
     )
 }
@@ -256,6 +285,7 @@ fn failure(err: PortalError) -> Response {
 fn too_many() -> Response {
     page(
         StatusCode::TOO_MANY_REQUESTS,
+        &Branding::default(),
         "<p>Too many requests. Wait a minute and try again.</p>",
     )
 }
@@ -263,25 +293,15 @@ fn too_many() -> Response {
 fn forms(token: &str) -> String {
     let token = escape(token);
     format!(
-        "<form method=\"post\" action=\"/portal/{token}/code\"><button>Email me a code</button></form>\
+        "<form method=\"post\" action=\"/portal/{token}/code\"><button class=\"main\">Email me a code</button></form>\
          <form method=\"post\" action=\"/portal/{token}/open\">\
          <label>Code <input name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" maxlength=\"6\" required></label>\
          <button>Open message</button></form>"
     )
 }
 
-fn page(status: StatusCode, body: &str) -> Response {
-    let html = format!(
-        "<!doctype html><html lang=\"en-AU\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width\"><title>Secure message</title></head>\
-         <body><h1>Secure message</h1>{body}</body></html>"
-    );
-    (
-        status,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        html,
-    )
-        .into_response()
+fn page(status: StatusCode, look: &Branding, body: &str) -> Response {
+    brand::page(status, look, "Secure message", body)
 }
 
 /// The token is in the URL: never send it on as a referrer, never cache.
@@ -292,13 +312,15 @@ async fn harden(mut response: Response) -> Response {
         (header::CACHE_CONTROL, "no-store"),
         (header::X_FRAME_OPTIONS, "DENY"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
-        ),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
+    // Pages bring their own; this is for the message itself.
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(
+            "default-src 'none'; frame-ancestors 'none'",
+        ));
     response
 }
 
@@ -319,14 +341,6 @@ fn capitalise(text: &str) -> String {
         .next()
         .map(|c| c.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
 }
 
 fn now() -> u64 {

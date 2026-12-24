@@ -1,20 +1,21 @@
-//! Digest-link and release endpoints. The admin server (#39) mounts
-//! [`router`] and, once it has authenticated a request, puts a [`Principal`]
-//! in its extensions. Admin routes without one answer 401. Digest links carry
-//! their own authority.
+//! The endpoints behind digest links, which carry their own authority. The
+//! item routes need a [`Principal`] in the request's extensions and answer
+//! 401 without one, as they do in the daemon: administrators use
+//! `/api/v1/quarantine` on the admin server.
 //!
 //! `GET` on a link only shows a confirmation page, so a mail scanner that
 //! follows links cannot release or delete anything; the form `POST`s back.
+use crate::brand;
 use crate::{LinkAction, LinkSigner, ListQuery, Page, Principal, QuarantineError, QuarantineStore};
-use askama::Template;
 use axum::{
     extract::{FromRequestParts, Path, Query, State},
-    http::{header, request::Parts, StatusCode},
-    response::{Html, IntoResponse, Response},
+    http::{request::Parts, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use currawong_spool::Spool;
+use currawong_store::Branding;
 use serde::Deserialize;
 use std::sync::Arc;
 use time::OffsetDateTime;
@@ -82,35 +83,20 @@ impl IntoResponse for QuarantineError {
     }
 }
 
-#[derive(Template)]
-#[template(path = "link.html")]
-struct LinkPage<'a> {
-    message: &'a str,
-    button: Option<&'a str>,
+/// `button` sends the form that acts: opening a link changes nothing, so a
+/// mail scanner that follows links releases nothing.
+fn page(code: StatusCode, look: &Branding, message: &str, button: Option<&str>) -> Response {
+    let mut body = format!("<p>{}</p>", brand::escape(message));
+    if let Some(button) = button {
+        body.push_str(&format!(
+            "<form method=\"post\"><button class=\"main\">{}</button></form>",
+            brand::escape(button)
+        ));
+    }
+    brand::page(code, look, "Quarantine", &body)
 }
 
-/// Link pages: never cached, never framed, and the token in the URL is not
-/// sent on as a referrer.
-fn page(code: StatusCode, message: &str, button: Option<&str>) -> Response {
-    let html = LinkPage { message, button }
-        .render()
-        .unwrap_or_else(|_| "quarantine".into());
-    (
-        code,
-        [
-            (header::CACHE_CONTROL, "no-store"),
-            (header::REFERRER_POLICY, "no-referrer"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
-            ),
-        ],
-        Html(html),
-    )
-        .into_response()
-}
-
-fn link_error(err: &QuarantineError) -> Response {
+fn link_error(look: &Branding, err: &QuarantineError) -> Response {
     let message = match err {
         QuarantineError::Forbidden => "This message can only be released by an administrator.",
         QuarantineError::NotFound => "This message is no longer in quarantine.",
@@ -123,11 +109,25 @@ fn link_error(err: &QuarantineError) -> Response {
         }
         _ => "This link is not valid.",
     };
-    page(status(err), message, None)
+    page(status(err), look, message, None)
+}
+
+impl HttpState {
+    /// The look of the tenant whose message `token` is for, if it is real.
+    fn look(&self, token: &str, now: OffsetDateTime) -> Branding {
+        let item = self
+            .links
+            .verify(token, now.unix_timestamp())
+            .ok()
+            .and_then(|verified| self.store.get(&verified.link.item_id).ok().flatten());
+        let tenant = item.and_then(|item| item.tenant_id);
+        self.store.brands.look(tenant.as_deref())
+    }
 }
 
 async fn confirm(State(state): State<HttpState>, Path(token): Path<String>) -> Response {
     let now = OffsetDateTime::now_utc();
+    let look = state.look(&token, now);
     let found = state
         .links
         .verify(&token, now.unix_timestamp())
@@ -138,7 +138,7 @@ async fn confirm(State(state): State<HttpState>, Path(token): Path<String>) -> R
         });
     let (verified, item) = match found {
         Ok(found) => found,
-        Err(err) => return link_error(&err),
+        Err(err) => return link_error(&look, &err),
     };
     let (verb, button) = match verified.link.action {
         LinkAction::Release => ("Release", "Release and deliver"),
@@ -148,11 +148,12 @@ async fn confirm(State(state): State<HttpState>, Path(token): Path<String>) -> R
         "{verb} the message \"{}\" from {}?",
         item.subject, item.sender
     );
-    page(StatusCode::OK, &message, Some(button))
+    page(StatusCode::OK, &look, &message, Some(button))
 }
 
 async fn follow(State(state): State<HttpState>, Path(token): Path<String>) -> Response {
     let now = OffsetDateTime::now_utc();
+    let look = state.look(&token, now);
     match state
         .store
         .act_on_link(&state.spool, &state.links, &token, now)
@@ -160,11 +161,14 @@ async fn follow(State(state): State<HttpState>, Path(token): Path<String>) -> Re
     {
         Ok((_, LinkAction::Release)) => page(
             StatusCode::OK,
+            &look,
             "The message was released and will be delivered shortly.",
             None,
         ),
-        Ok((_, LinkAction::Delete)) => page(StatusCode::OK, "The message was deleted.", None),
-        Err(err) => link_error(&err),
+        Ok((_, LinkAction::Delete)) => {
+            page(StatusCode::OK, &look, "The message was deleted.", None)
+        }
+        Err(err) => link_error(&look, &err),
     }
 }
 

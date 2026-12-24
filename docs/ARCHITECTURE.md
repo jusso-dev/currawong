@@ -29,11 +29,13 @@
 
 ## Storage
 
-See ADR 0003. Spool on local disk, metadata and policy in SQLite for single-node and PostgreSQL for clusters, quarantine blobs on disk or S3-compatible storage in an Australian region.
+See ADR 0003. Spool on local disk, metadata and policy in SQLite, quarantine blobs on disk or S3-compatible storage in an Australian region. PostgreSQL for clusters is planned and not built.
 
 ## Multi-tenancy
 
-Every row and every spool record carries a `tenant_id`. Tenants own domains. MSP operators get a parent tenant with child tenants. RBAC roles: `platform_admin`, `msp_admin`, `tenant_admin`, `auditor`, `end_user`.
+Every row and every spool record carries a `tenant_id`. Tenants own domains. MSP operators get a parent tenant with child tenants. Tenants and domains come from the configuration file or are added while running: the admin API stores them in the state database and publishes them to the SMTP, policy, delivery and health code through `Config::live()`, so a change applies to the next SMTP command.
+
+Isolation is in the types. A store query cannot be made without a `Scope`, an admin handler gets its scope from the signed-in person through `TenantScope`, and tests try every route in the route table against another tenant's data. RBAC roles: `platform_admin`, `msp_admin`, `tenant_admin`, `auditor`, `end_user`.
 
 ## Security boundaries
 
@@ -41,5 +43,5 @@ Every row and every spool record carries a `tenant_id`. Tenants own domains. MSP
 | --- | --- |
 | Internet to SMTP | Size limits, timeouts, command length limits, connection caps |
 | Raw message to parser | Separate process, seccomp, rlimits, wall clock timeout |
-| Admin UI | OIDC or local accounts with TOTP, RBAC, CSRF, audit log |
+| Admin UI | OIDC or local accounts with TOTP, RBAC on every route, CSRF tokens and origin checks, a strict content security policy, hash-chained audit log ([admin.md](admin.md)) |
 | Secrets | Read from files or env, never logged |
