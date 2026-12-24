@@ -176,19 +176,18 @@ pub fn check_ews_url(url: &str) -> Result<Url, String> {
     Ok(parsed)
 }
 
+// The errors leave the URL out: it may hold a password.
 fn https_base(url: &str) -> Result<Url, String> {
-    let parsed = Url::parse(url).map_err(|err| format!("{url:?} is not a URL: {err}"))?;
+    let parsed = Url::parse(url).map_err(|err| format!("the address is not a URL: {err}"))?;
     if parsed.scheme() != "https" || parsed.host_str().is_none() {
-        return Err(format!("{url:?} must be an https URL"));
+        return Err("the address must be an https URL".into());
     }
     if parsed.query().is_some()
         || parsed.fragment().is_some()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
     {
-        return Err(format!(
-            "{url:?} must not have a user name, query or fragment"
-        ));
+        return Err("the address must not have a user name, password, query or fragment".into());
     }
     Ok(parsed)
 }
@@ -307,10 +306,11 @@ impl MailboxesConfig {
                 ));
             }
         }
-        self.endpoints()
-            .iter()
-            .find_map(|endpoint| https_base(&endpoint.url).err())
-            .map(|err| format!("mailboxes: {err}"))
+        self.endpoints().iter().find_map(|endpoint| {
+            let err = https_base(&endpoint.url).err()?;
+            let (section, tenant) = (endpoint.section, &endpoint.tenant);
+            Some(format!("mailboxes.{section} (tenant {tenant}): {err}"))
+        })
     }
 
     fn endpoints(&self) -> Vec<Endpoint> {

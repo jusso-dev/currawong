@@ -230,7 +230,7 @@ Official ClamAV signatures are the baseline only. See `docs/adr/0005-malware-eng
 `cargo test -p currawong-store`, `cargo test -p currawong-testkit --test state` and `cargo test -p currawong-smtp --test delivery observer` cover it.
 
 - One SQLite file (`state.database`, WAL, mode 0600) holds the message log, the recipient directory, the audit log and sealed secrets. `currawong-core` and the parser worker do not link SQLite.
-- The message log has one row per recipient: envelope sender, subject, `Message-ID`, verdict, reason and delivery result, never content. Rows are written before a message is handed to the delivery loop, so its result always has a row to land on, and a failed write is logged and does not hold up mail. An address a redirect or bcc policy added gets its own row (`added by policy`). S/MIME and portal copies are delivered under derived ids, so the original's row shows the verdict but no delivery result.
+- The message log has one row per recipient: envelope sender, subject, `Message-ID`, verdict, reason and delivery result, never content. Rows are written before a message is handed to the delivery loop, so its result always has a row to land on, and a failed write is logged and does not hold up mail. An address a redirect or bcc policy added gets its own row (`added by policy`). S/MIME and portal copies are delivered under derived ids; their delivery result is logged on the original's row.
 - The verdict event now carries the recipient's tenant for inbound mail (it was empty before), reports the verdict that was applied when a message was held after too many deferrals, and is emitted for encrypted mail too.
 - The audit log is a chain of HMAC-SHA256 values keyed from `state.key_path`, with a MACed head record. Tests change every field, delete rows from the middle and the end, and move the head. Someone who holds the key, or who restores a complete older copy of the file, is not detected; export `admin_action` events to a SIEM for that.
 - `recipients.validate` refuses unknown local addresses at `RCPT TO`, from outside senders and authenticated ones alike, only for domains the directory covers. A directory that cannot be read refuses nothing.
@@ -309,7 +309,7 @@ Other limits:
 
 ## Attachment sandbox and language model check (#28, #32)
 
-`cargo test -p currawong-scan sandbox`, `cargo test -p currawong-scan llm`, `cargo test -p currawongd --test sandbox --test llm` and `cargo test -p currawong-core sandbox llm` cover them. The daemon tests need the parser worker built first, like the other pipeline tests.
+`cargo test -p currawong-scan sandbox`, `cargo test -p currawong-scan llm`, `cargo test -p currawongd --test sandbox --test llm` `cargo test -p currawong-core sandbox` and `cargo test -p currawong-core llm` cover them. The daemon tests need the parser worker built first, like the other pipeline tests.
 
 Tested:
 

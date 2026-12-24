@@ -41,6 +41,10 @@ fn docm_has_macro() {
         let opts = zip::write::SimpleFileOptions::default();
         zip.start_file("word/vbaProject.bin", opts).unwrap();
         zip.write_all(b"benign-placeholder").unwrap();
+        zip.start_file("[Content_Types].xml", opts).unwrap();
+        zip.write_all(b"<Types/>").unwrap();
+        zip.start_file("loose.bin", opts).unwrap();
+        zip.write_all(b"not a piece of the document").unwrap();
         zip.finish().unwrap();
     }
     let bytes = cursor.into_inner();
@@ -58,6 +62,13 @@ fn docm_has_macro() {
         "{:?}",
         parsed.parts
     );
+    let embedded: Vec<_> = parsed
+        .parts
+        .iter()
+        .filter(|part| part.flags.contains(&PartFlag::Embedded))
+        .map(|part| part.filename.as_deref())
+        .collect();
+    assert_eq!(embedded, [Some("word/vbaProject.bin")]);
 }
 
 #[test]

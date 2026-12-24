@@ -835,7 +835,8 @@ impl Pipeline {
                     | PartFlag::HasMacro
                     | PartFlag::HtmlSmuggling
                     | PartFlag::QrCode
-                    | PartFlag::QrSkipped => continue,
+                    | PartFlag::QrSkipped
+                    | PartFlag::Embedded => continue,
                 };
                 if active {
                     report.active_content = true;
