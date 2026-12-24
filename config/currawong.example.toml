@@ -215,6 +215,12 @@ next_hop = "127.0.0.1:2526"
 # ca_file = "/etc/currawong/agency-ca.pem"
 # client_cert = "/etc/currawong/exchange-client.pem"
 # client_key = "/etc/currawong/exchange-client.key"
+# Hybrid organisations: mail for a mailbox the recipient directory lists as
+# "cloud" goes to exchange_online (the organisation's Microsoft 365 MX host
+# name, always over verified TLS) and all other mail to mailbox_hosts. The
+# tenant's trusted servers may then also pass on mail from outside senders, to
+# the tenant's own domains only. See docs/integrations/exchange-hybrid.md.
+# exchange_online = "agency-example.mail.protection.outlook.com"
 
 # delivery.poll_secs: how often deferred mail is retried.
 # delivery.max_age_days: then a DSN, never to the null sender.
@@ -273,7 +279,16 @@ dnsbl = []
 
 # relay.database: argon2 SMTP AUTH credentials. A login may send only as
 # its own address (when the username is an address) or a listed alias.
-# relay.tenants: trusted CIDRs and the domains that tenant may send as.
+# relay.tenants: trusted CIDRs and the domains that tenant may send as. Do not
+# list Exchange Online's address ranges: every Microsoft 365 customer uses them.
+# relay.tenants.mode: "enforce" (default) or "monitor". In monitor mode
+# verdicts are recorded and exported and nothing acts on them: the tenant's
+# mail is delivered unchanged, malware included.
+# relay.tenants.journal_address: Exchange journal reports sent here are
+# scanned and recorded as monitored mail, and never delivered or answered.
+# Taken only from the tenant's trusted_cidrs and only over TLS. Copies are
+# deleted after quarantine.retention_days. See
+# docs/integrations/exchange-journaling.md.
 [relay]
 database = "/var/lib/currawong/relay.sqlite"
 
@@ -281,6 +296,8 @@ database = "/var/lib/currawong/relay.sqlite"
 id = "example"
 domains = ["example.test"]
 trusted_cidrs = ["10.0.0.0/8"]
+mode = "enforce"
+# journal_address = "journal-example@ingest.currawong.example.test"
 
 # dkim.kek_path: 32-byte AES-GCM key file. Private keys are encrypted at rest.
 # It is created on first use; if it goes missing while keys exist, startup fails.
