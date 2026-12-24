@@ -134,6 +134,7 @@ fn llm_input_is_redacted_before_it_is_cut() {
             reply_to: "123456782@outside.test",
             subject: "TFN 123 456 782",
             body: &body,
+            cut: false,
         },
         &report,
     );
@@ -142,4 +143,14 @@ fn llm_input_is_redacted_before_it_is_cut() {
     assert_eq!(input.body.chars().count(), MAX_BODY_CHARS);
     assert_eq!(input.authentication, "spf=fail dkim=pass dmarc=fail");
     assert_eq!(input.signals, ["payment_change"]);
+    // A message cut inside a number leaves too few digits to recognise.
+    let cut = Extract {
+        body: "Please pay card 4111 11",
+        cut: true,
+        ..Extract::default()
+    };
+    assert_eq!(
+        ClassifierInput::redacted(&cut, &report).body,
+        "Please pay card"
+    );
 }

@@ -66,6 +66,7 @@ pub async fn deliver_encrypted(
                     // Header actions stay; our signatures are for the new body.
                     let mut extra = env.prepend_headers.clone();
                     extra.retain(|h| !h.to_ascii_lowercase().starts_with("dkim-signature:"));
+                    crate::state::record_copy(pipeline, &env, &id, &quarantine.hold, raw).await;
                     let copy = copy_of(
                         &env,
                         id,
@@ -142,6 +143,7 @@ pub async fn deliver_encrypted(
         let mut copy = copy_of(&env, id, vec![rcpt], Some(&from), Vec::new());
         copy.direction = Direction::Outbound;
         copy.prepend_headers = pipeline.dkim_headers(&copy, &body).await?;
+        crate::state::record_copy(pipeline, &env, &copy.id, &quarantine.hold, raw).await;
         spool
             .accept(copy, Cursor::new(body))
             .await

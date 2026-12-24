@@ -159,6 +159,7 @@ async fn llm_request_carries_no_tfn_medicare_or_card_number() {
             reply_to: &everywhere,
             subject: &everywhere,
             body: &everywhere,
+            cut: false,
         }))
         .await;
     assert!(sent.is_ok());

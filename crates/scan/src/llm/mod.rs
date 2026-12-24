@@ -62,6 +62,8 @@ pub struct Extract<'a> {
     pub reply_to: &'a str,
     pub subject: &'a str,
     pub body: &'a str,
+    /// The body was cut before it was read, perhaps inside a number.
+    pub cut: bool,
 }
 
 /// What is sent. The only way to make one is [`ClassifierInput::redacted`],
@@ -81,6 +83,12 @@ impl ClassifierInput {
     /// cut cannot leave half of itself behind.
     pub fn redacted(extract: &Extract<'_>, report: &ScanReport) -> Self {
         let cut = |text: &str, max: usize| redact::redact(text).chars().take(max).collect();
+        // What is left of a number at the cut may be too short to recognise.
+        let body = if extract.cut {
+            extract.body.trim_end_matches(|c: char| !c.is_alphabetic())
+        } else {
+            extract.body
+        };
         let authentication = report.auth.as_ref().map_or_else(String::new, |auth| {
             let dkim = if auth.dkim.iter().any(|d| d.result == "pass") {
                 "pass"
@@ -102,7 +110,7 @@ impl ClassifierInput {
                 .iter()
                 .flat_map(|bec| bec.reasons.iter().map(|reason| reason.as_str()))
                 .collect(),
-            body: cut(extract.body, MAX_BODY_CHARS),
+            body: cut(body, MAX_BODY_CHARS),
         }
     }
 }

@@ -38,6 +38,7 @@ pub(crate) async fn review(reviewer: &Reviewer, raw: Vec<u8>, report: &mut ScanR
                 reply_to: &first("Reply-To"),
                 subject: &first("Subject"),
                 body: &view.body,
+                cut: view.truncated,
             },
             &seen,
         )

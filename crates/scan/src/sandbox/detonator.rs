@@ -10,7 +10,7 @@ use currawong_core::{
     config::{SandboxConfig, SandboxMode, SandboxNoResult},
     PartInfo, VerdictChange, VerdictSink, SANDBOX_PENDING,
 };
-use currawong_store::{MessageLog, MessageQuery, Scope, State, StoreError};
+use currawong_store::{MessageLog, State, StoreError};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -448,19 +448,10 @@ impl Detonator {
     async fn report_late(&self, now: i64) -> Result<(), String> {
         for late in self.with_cache(SandboxCache::late).await? {
             let (log, id) = (self.messages.clone(), late.message.clone());
-            let rows = tokio::task::spawn_blocking(move || {
-                log.list(
-                    &Scope::All,
-                    &MessageQuery {
-                        id: Some(id),
-                        limit: Some(500),
-                        ..MessageQuery::default()
-                    },
-                )
-            })
-            .await
-            .map_err(|err| err.to_string())?
-            .map_err(|err| err.to_string())?;
+            let rows = tokio::task::spawn_blocking(move || log.of_message(&id))
+                .await
+                .map_err(|err| err.to_string())?
+                .map_err(|err| err.to_string())?;
             let recipients: Vec<String> = match late.reported_at {
                 None if rows.iter().any(|row| row.verdict == "deliver") => Vec::new(),
                 None => continue,

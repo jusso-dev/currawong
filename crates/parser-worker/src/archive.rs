@@ -291,6 +291,7 @@ fn unzip(
     if office::ooxml_macro(&names) {
         add(flags, PartFlag::HasMacro);
     }
+    let document = names.iter().any(|name| name == "[Content_Types].xml");
     for index in 0..archive.len() {
         if budget.hit {
             return;
@@ -327,7 +328,14 @@ fn unzip(
             }
         };
         match read {
-            Ok(buf) => child(&buf, &name, passwords, budget, parts),
+            Ok(buf) => {
+                child(&buf, &name, passwords, budget, parts);
+                if let Some(part) = parts.last_mut().filter(|_| document) {
+                    if office::ooxml_folder(&name) {
+                        add(&mut part.flags, PartFlag::Embedded);
+                    }
+                }
+            }
             Err(Stop::Limit) => return,
             Err(Stop::Corrupt) => add(flags, PartFlag::Unscannable),
         }
