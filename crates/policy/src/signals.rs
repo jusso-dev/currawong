@@ -18,7 +18,10 @@
 //!   Classify adds `lookalike` when a sender or link domain imitates a
 //!   protected one, and passes on report flags such as `classify_skipped`
 //!   and `link_scan_truncated`. Link rewriting adds `url_rewrite.skipped`
-//!   when some links were left without a click-time check.
+//!   when some links were left without a click-time check. The sandbox adds
+//!   `sandbox_pending` while a message is held for results, `sandbox.no_result`
+//!   when it is handled without one and `sandbox.skipped` when an attachment
+//!   was too large to submit.
 //! - marking: the PSPF classification (`PROTECTED`, `OFFICIAL:Sensitive`...),
 //!   for the `marking` and `marking_at_least` conditions.
 //! - counts: `parts`, `urls`, `yara` (matches), and distinct identifiers
@@ -26,8 +29,9 @@
 //!   `dlp.driver_licence`, `dlp.card` (present only when found).
 //! - scores: `spam` (the classify total: Bayes points plus rule scores) and
 //!   `lookalike` (the strongest finding, 0 to 1); `bec` (0 to 1, inbound only)
-//!   with flags `bec.<reason>` such as `bec.display_name_spoof` and
-//!   `bec.payment_change`.
+//!   with flags `bec.<reason>` such as `bec.display_name_spoof`,
+//!   `bec.payment_change` and `bec.language_model` (the optional `[llm]`
+//!   classifier agreed and raised the score).
 use currawong_core::{AuthResults, PartFlag, ScanReport, UrlSource};
 use std::collections::{BTreeMap, BTreeSet};
 
