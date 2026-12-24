@@ -40,6 +40,13 @@ pub fn ooxml_macro_bytes(bytes: &[u8]) -> bool {
     ooxml_macro(&names)
 }
 
+/// Where Word, Excel, PowerPoint and Visio keep the pieces of a document.
+pub fn ooxml_folder(name: &str) -> bool {
+    ["word/", "xl/", "ppt/", "visio/"]
+        .iter()
+        .any(|folder| name.starts_with(folder))
+}
+
 pub fn ooxml_macro(names: &[String]) -> bool {
     names.iter().any(|name| {
         let lower = name.replace('\\', "/").to_ascii_lowercase();

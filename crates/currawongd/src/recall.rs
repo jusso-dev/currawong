@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use currawong_quarantine::{Hold, QuarantineStore};
 use currawong_smtp::delivery::RecallCheck;
 use currawong_spool::Envelope;
-use currawong_store::{recipients::normalise, MessageLog, MessageQuery, MessageRow, Scope};
+use currawong_store::{recipients::normalise, MessageLog, MessageRow};
 use time::OffsetDateTime;
 
 /// Queue for recalled mail. End users cannot release from it unless an
@@ -25,13 +25,8 @@ pub(crate) fn condemned(row: &MessageRow) -> bool {
 }
 
 pub(crate) async fn rows(log: &MessageLog, id: &str) -> Result<Vec<MessageRow>, String> {
-    let log = log.clone();
-    let query = MessageQuery {
-        id: Some(id.to_string()),
-        limit: Some(500),
-        ..MessageQuery::default()
-    };
-    tokio::task::spawn_blocking(move || log.list(&Scope::All, &query))
+    let (log, id) = (log.clone(), id.to_string());
+    tokio::task::spawn_blocking(move || log.of_message(&id))
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())

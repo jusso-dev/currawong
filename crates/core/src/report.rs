@@ -51,6 +51,8 @@ pub enum PartFlag {
     /// An archive or document that could not be opened (unsupported format,
     /// corrupt, RAR). Treated as a fail-closed scan.
     Unscannable,
+    /// Stored inside an Office document that is listed as a part itself.
+    Embedded,
 }
 
 impl PartFlag {
@@ -66,6 +68,7 @@ impl PartFlag {
             Self::QrCode => "QrCode",
             Self::QrSkipped => "QrSkipped",
             Self::Unscannable => "Unscannable",
+            Self::Embedded => "Embedded",
         }
     }
 }
