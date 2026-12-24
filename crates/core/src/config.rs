@@ -12,6 +12,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod mailboxes;
+pub use mailboxes::*;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("failed to load configuration: {0}")]
@@ -47,6 +50,7 @@ pub struct Config {
     pub events: EventsConfig,
     pub state: StateConfig,
     pub recipients: RecipientsConfig,
+    pub mailboxes: MailboxesConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -821,7 +825,8 @@ pub struct ClassifyConfig {
     /// names resemble a tenant's.
     pub allowed_domains: Vec<String>,
     /// Staff directory CSV (`email,name[,vip]`) used to spot display-name
-    /// impersonation. Unset disables that check.
+    /// impersonation, added to the people directory sync finds. With neither,
+    /// only a tenant address written into the name is spotted.
     pub directory_csv: Option<PathBuf>,
     /// SQLite file recording who has had mail delivered to whom, for
     /// first-time sender checks.
@@ -1411,6 +1416,7 @@ impl Default for Config {
             events: EventsConfig::default(),
             state: StateConfig::default(),
             recipients: RecipientsConfig::default(),
+            mailboxes: MailboxesConfig::default(),
         }
     }
 }
@@ -1599,6 +1605,7 @@ impl Config {
                 "scanner.worker_uid and scanner.worker_gid must be set together".into(),
             ));
         }
+        self.mailboxes.validate(&self.relay.tenants)?;
         // Every destination for message content, including clamd, must pass
         // the residency guard before the daemon starts.
         ResidencyGuard::from_config(&self.residency)
