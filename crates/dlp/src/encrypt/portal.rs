@@ -164,6 +164,11 @@ impl PortalStore {
         Ok(record.recipient)
     }
 
+    /// The tenant whose mail is held under `token`, if there is any.
+    pub fn tenant(&self, token: &str) -> Option<String> {
+        self.load(token).ok()?.route.tenant_id
+    }
+
     /// A new six digit code for the message. The caller mails it to the
     /// returned recipient; it replaces any earlier code.
     pub fn issue_code(&self, token: &str, now: u64) -> Result<Issued, PortalError> {

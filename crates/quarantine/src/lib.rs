@@ -4,6 +4,7 @@
 //!
 //! Index calls are synchronous and short; blob and spool calls are async.
 mod audit;
+pub mod brand;
 pub mod digest;
 pub mod http;
 pub mod links;
@@ -322,6 +323,7 @@ pub struct QuarantineStore {
     cfg: Arc<QuarantineConfig>,
     /// One release or delete at a time, so a double click cannot inject twice.
     actions: Arc<tokio::sync::Mutex<()>>,
+    brands: brand::Brands,
 }
 
 impl std::fmt::Debug for QuarantineStore {
@@ -358,6 +360,7 @@ impl QuarantineStore {
             blobs: Arc::new(FsBlobStore::open(dir.join("blobs")).map_err(db)?),
             cfg: Arc::new(QuarantineConfig::default()),
             actions: Arc::new(tokio::sync::Mutex::new(())),
+            brands: brand::Brands::default(),
         })
     }
 
@@ -368,6 +371,12 @@ impl QuarantineStore {
 
     pub fn with_blobs(mut self, blobs: Arc<dyn BlobStore>) -> Self {
         self.blobs = blobs;
+        self
+    }
+
+    /// How each tenant's digests and link pages look.
+    pub fn with_brands(mut self, brands: brand::Brands) -> Self {
+        self.brands = brands;
         self
     }
 

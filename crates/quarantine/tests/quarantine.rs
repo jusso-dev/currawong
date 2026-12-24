@@ -1041,3 +1041,74 @@ fn old_rows_migrate_with_safe_defaults() {
     drop(store);
     QuarantineStore::open(dir.path()).unwrap();
 }
+
+#[tokio::test]
+async fn digests_and_link_pages_carry_the_tenants_brand() {
+    use currawong_store::{branding::check_logo, Branding, NewTenant, State, TenantKind};
+    use mail_parser::MimeHeaders;
+    let mut s = setup().await;
+    let state = State::in_memory().unwrap();
+    let new = NewTenant {
+        id: "t1".into(),
+        parent_id: None,
+        kind: TenantKind::Customer,
+        name: "T1".into(),
+        trusted_cidrs: Vec::new(),
+    };
+    state.tenants.create(&new).unwrap();
+    let brand = Branding {
+        display_name: "Banksia Shire".into(),
+        primary_colour: "#7a1f5c".into(),
+        support_email: "help@banksia.example".into(),
+        logo: Some(check_logo(b"\x89PNG\r\n\x1a\nrest".to_vec()).unwrap()),
+    };
+    state.branding.set("t1", &brand).unwrap();
+    s.store = s
+        .store
+        .with_brands(currawong_quarantine::brand::Brands::new(state.branding));
+    let app = router(HttpState {
+        store: s.store.clone(),
+        spool: Arc::clone(&s.spool),
+        links: s.links.clone(),
+    });
+    let now = OffsetDateTime::now_utc();
+    s.store
+        .hold(&hold(SPAM_ID, "spam", Some("t1")), RAW, now)
+        .await
+        .unwrap();
+    send_digests(&s.store, &s.spool, &s.links, &settings(), now)
+        .await
+        .unwrap();
+    let digest = s.spool.list(SpoolState::Incoming).await.unwrap().remove(0);
+    let body = s.spool.read_body(&digest.id).await.unwrap();
+    let mail = mail_parser::MessageParser::default()
+        .parse(&body[..])
+        .unwrap();
+    let from = mail.from().unwrap().first().unwrap();
+    assert_eq!(from.name(), Some("Banksia Shire"));
+    assert_eq!(from.address(), Some("quarantine@mx.example.test"));
+    let html = mail.body_html(0).unwrap().into_owned();
+    for part in [
+        "Banksia Shire",
+        "#7a1f5c",
+        "cid:logo",
+        "help@banksia.example",
+    ] {
+        assert!(html.contains(part), "{part}: {html}");
+    }
+    assert!(mail.body_text(0).unwrap().contains("Banksia Shire"));
+    let logo = mail.parts.iter().find(|p| p.content_id() == Some("logo"));
+    assert!(logo.is_some(), "the logo travels with the mail");
+
+    let link = html.split("/quarantine/link/").nth(1).unwrap();
+    let path = format!("/quarantine/link/{}", link.split('"').next().unwrap());
+    let get = Request::get(&path).body(Body::empty()).unwrap();
+    let (status, page) = send(&app, get).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("Banksia Shire") && page.contains("Release and deliver"));
+    let bad = Request::get("/quarantine/link/nonsense")
+        .body(Body::empty())
+        .unwrap();
+    let (_, page) = send(&app, bad).await;
+    assert!(page.contains("Currawong") && !page.contains("Banksia"));
+}

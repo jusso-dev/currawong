@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <title>Quarantine digest</title>
 </head>
-<body style="font-family: sans-serif; color: #1a1a1a;">
+<body style="font-family: Arial, sans-serif; font-size: 15px; line-height: 1.5; color: #15191b;">
+<p style="margin: 0 0 20px; padding: 12px 16px; background: {{ look.primary_colour }}; color: {{ look.text_colour() }}; font-weight: bold;">{% if look.logo.is_some() %}<img src="cid:logo" alt="" height="32" style="vertical-align: middle; margin-right: 10px;">{% endif %}{{ look.display_name }}</p>
 {% if outbound %}
 <p>These messages you sent ({{ recipient }}) were held in quarantine and have not been delivered. If one should be sent, ask your administrator to release it.</p>
 {% else %}
 <p>These messages to {{ recipient }} were held in quarantine. Release a message to have it delivered, or delete it. Each link works once.</p>
 {% endif %}
-<table cellpadding="6" cellspacing="0" border="1" style="border-collapse: collapse;">
+<table cellpadding="8" cellspacing="0" border="1" bordercolor="#dcdcd5" style="border-collapse: collapse;">
 <thead>
 <tr><th align="left">Received</th><th align="left">{% if outbound %}To{% else %}From{% endif %}</th><th align="left">Subject</th><th align="left">Queue</th>{% if !outbound %}<th></th>{% endif %}</tr>
 </thead>
@@ -36,5 +37,6 @@
 {% else %}
 <p>Messages you do not act on are removed automatically. Do not forward this email: anyone with these links can release the messages.</p>
 {% endif %}
-</body>
+{% if !look.support_email.is_empty() %}<p>Questions? Contact <a href="mailto:{{ look.support_email }}">{{ look.support_email }}</a>.</p>
+{% endif %}</body>
 </html>

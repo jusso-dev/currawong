@@ -40,6 +40,34 @@ impl Modify for Token {
     }
 }
 
+/// `get_messages_id` for `GET /api/v1/messages/{id}`. Clients are generated
+/// from these, and handler names such as `list` repeat.
+struct OperationIds;
+
+impl Modify for OperationIds {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        for (path, item) in &mut api.paths.paths {
+            let words: Vec<String> = path
+                .trim_start_matches("/api/v1")
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .map(|part| part.trim_matches(['{', '}']).replace('-', "_"))
+                .collect();
+            for (method, operation) in [
+                ("get", &mut item.get),
+                ("post", &mut item.post),
+                ("put", &mut item.put),
+                ("patch", &mut item.patch),
+                ("delete", &mut item.delete),
+            ] {
+                if let Some(operation) = operation {
+                    operation.operation_id = Some(format!("{method}_{}", words.join("_")));
+                }
+            }
+        }
+    }
+}
+
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -51,7 +79,8 @@ impl Modify for Token {
     ),
     servers((url = "/", description = "This gateway")),
     security(("token" = [])),
-    modifiers(&Token),
+    modifiers(&Token, &OperationIds),
+    components(schemas(ErrorBody)),
     tags(
         (name = "account", description = "The caller's own profile and API tokens"),
         (name = "messages", description = "Message tracking and removal"),
@@ -90,6 +119,39 @@ pub struct ApiDoc;
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    fn walk(value: &serde_json::Value, found: &mut Vec<(String, String)>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    if let ("$ref" | "operationId", Some(text)) = (key.as_str(), value.as_str()) {
+                        found.push((key.clone(), text.to_string()));
+                    }
+                    walk(value, found);
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| walk(item, found)),
+            _ => {}
+        }
+    }
+
+    /// What `npx @redocly/cli lint` found missing once.
+    #[test]
+    fn every_reference_resolves_and_every_operation_has_its_own_id() {
+        let json = serde_json::to_value(ApiDoc::openapi()).unwrap();
+        let mut found = Vec::new();
+        walk(&json, &mut found);
+        let mut ids = BTreeSet::new();
+        for (kind, text) in found {
+            if kind == "$ref" {
+                let target = json.pointer(text.trim_start_matches('#'));
+                assert!(target.is_some(), "{text} is not in the document");
+            } else {
+                assert!(ids.insert(text.clone()), "{text} is used twice");
+            }
+        }
+        assert!(ids.contains("get_messages_id"), "{ids:?}");
+    }
 
     /// Every API route is documented, and nothing else is.
     #[test]

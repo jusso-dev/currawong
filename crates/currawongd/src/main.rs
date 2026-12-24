@@ -4,6 +4,7 @@ use currawong_admin::{audit::QuarantineAudit, routes::portal::PortalState};
 use currawong_auth::{AuthChecker, DmarcEventStore};
 use currawong_core::residency::ResidencyGuard;
 use currawong_dlp::encrypt::PortalStore;
+use currawong_quarantine::brand::Brands;
 use currawong_smtp::{
     acme::Acme, checks::CheckStack, delivery::Deliverer, dns::HickoryDns, limits::ConnectionLimits,
     relay::Relay, server::SmtpServer, session::SessionContext, tls::TlsManager,
@@ -249,6 +250,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     } else if cfg.dkim.sign_outbound || cfg.dkim.seal_arc {
         tracing::warn!(database = %cfg.dkim.database.display(), "no DKIM key store; outbound mail is not signed");
     }
+    let brands = Brands::new(state.branding.clone());
     let portal = &cfg.encrypt.portal;
     if portal.enabled {
         let store = Arc::new(
@@ -271,7 +273,8 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             mailer,
             portal.requests_per_minute,
             proxies,
-        );
+        )
+        .with_brands(brands.clone());
         let listener = TcpListener::bind(&portal.listen)
             .await
             .map_err(|err| format!("encrypt.portal.listen {}: {err}", portal.listen))?;
@@ -297,6 +300,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         if let Some(intel) = &intel {
             clicks.reputation = intel.clone();
         }
+        let clicks = clicks.with_tenants(brands.clone(), currawongd::click_owner(&cfg, &state));
         pipeline = pipeline.with_url_rewriter(rewriter);
         let listener = TcpListener::bind(&cfg.url_rewrite.listen)
             .await
@@ -323,6 +327,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         .map_err(|err| err.to_string())?
         .with_config(&cfg.quarantine)
         .with_blobs(blobs)
+        .with_brands(brands)
         .with_audit(Arc::new(QuarantineAudit(state.audit.clone())));
     currawongd::admin::start(
         AdminParts {

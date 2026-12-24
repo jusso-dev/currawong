@@ -39,10 +39,11 @@ pub use sandbox::{attach_sandbox, detonator};
 pub use scheduler::{classify_pending, pending_scan, ready_to_deliver};
 pub use state::{purge_messages, DirectoryVerifier, LogDeliveries};
 
-use currawong_admin::routes::click::{ClickLimits, ClickLog, ClickState};
+use currawong_admin::routes::click::{ClickLimits, ClickLog, ClickState, OwnerOf};
 use currawong_core::{config::Config, residency::ResidencyGuard, Config as CoreConfig};
 use currawong_scan::engines::yara::{compile_dir, RuleSummary};
 use currawong_scan::urls::{LocalBlocklist, UrlReputation, UrlRewriter, UrlSigner};
+use currawong_store::State;
 use std::{path::Path, sync::Arc};
 
 /// Load and validate. Validation includes the residency check on clamd and
@@ -118,6 +119,23 @@ pub fn url_protection(cfg: &CoreConfig) -> Result<(UrlRewriter, ClickState), Str
         rewriter,
         ClickState::new(signer, reputation, log, click_limits(cfg)?),
     ))
+}
+
+/// Whose message a clicked link was in: from the message log, or from the
+/// recipients once the log has forgotten the message.
+pub fn click_owner(cfg: &CoreConfig, state: &State) -> OwnerOf {
+    let (cfg, log) = (cfg.clone(), state.messages.clone());
+    Arc::new(move |message, recipients| {
+        let logged = log.of_message(message).unwrap_or_else(|err| {
+            tracing::error!(%err, "message log not read for a click");
+            Vec::new()
+        });
+        if let Some(tenant) = logged.into_iter().find_map(|row| row.tenant_id) {
+            return Some(tenant);
+        }
+        let first = recipients.split(',').next()?;
+        cfg.live().owner(first.rsplit_once('@')?.1)
+    })
 }
 
 /// The operator's own list, `url_rewrite.blocklist`.
