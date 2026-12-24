@@ -102,7 +102,7 @@ fn onboarding_exchange_partner_matches_golden() {
     assert_no_placeholders(&scripts);
     check_golden("partner", &scripts);
     // The issue's cmdlets, with the tenant's values.
-    assert!(scripts.receive.contains("New-ReceiveConnector -Name \"Currawong Inbound\" -Server EXCH02 -TransportRole FrontendTransport -Usage Partner -Bindings 0.0.0.0:25 -RemoteIPRanges 203.0.113.10,203.0.113.11 -RequireTLS $true -AuthMechanism Tls -PermissionGroups Partners"));
+    assert!(scripts.receive.contains("New-ReceiveConnector -Name \"Currawong Inbound\" -Server EXCH02 -TransportRole FrontendTransport -Usage Partner -Bindings \"0.0.0.0:25\",\"[::]:25\" -RemoteIPRanges 203.0.113.10,203.0.113.11 -RequireTLS $true -AuthMechanism Tls -PermissionGroups Partners"));
     assert!(scripts.send.contains("-SourceTransportServers EXCH01,EXCH02 -SmartHosts gw.currawong.example -SmartHostAuthMechanism None"));
     assert!(scripts.send.contains("-Port 25"));
     assert!(scripts

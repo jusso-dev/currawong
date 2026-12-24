@@ -85,7 +85,8 @@ pub async fn probe_within(
         client::expect_2xx(&mail, "MAIL FROM")?;
         trace.stage = Stage::Rcpt;
         let rcpt = rcpt_to(&mut conn, &recipient).await?;
-        client::quit(&mut conn).await;
+        // The result is in, so a slow goodbye must not turn it into a timeout.
+        tokio::spawn(async move { client::quit(&mut conn).await });
         client::expect_2xx(&rcpt, "RCPT TO")
     };
     let failure = match tokio::time::timeout(limit, talk).await {

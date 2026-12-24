@@ -289,7 +289,6 @@ Other limits:
 - With an Edge route only the Edge servers are probed. The Mailbox servers behind them are not expected to be reachable.
 - Journaling is not part of the flow alert; only delivered inbound mail and relayed outbound mail are watched.
 - Health state is kept in memory: after a restart a server that is still failing raises its event again.
-- The gateway's rendered connectors bind IPv4 (`0.0.0.0:25`) only.
 
 ## Attachment sandbox and language model check (#28, #32)
 

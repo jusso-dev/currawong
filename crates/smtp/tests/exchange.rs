@@ -211,6 +211,28 @@ async fn new_messages_take_turns_and_a_failed_server_is_tried_last() {
 }
 
 #[tokio::test]
+async fn a_server_that_puts_messages_off_is_tried_last_but_not_for_one_recipient() {
+    let full = "452 4.3.1 Insufficient system resources";
+    let identity = Identity::self_signed(CERT_NAME);
+    let well = Script::new(identity.clone());
+    let (mut at_mail, mut at_data) = (well.clone(), well.clone());
+    at_mail.mail = full.into();
+    at_data.data = full.into();
+    // One mailbox is over its limit; the server is well, so it keeps its turn.
+    let one_mailbox = well.clone().rcpt("452 4.2.2 Mailbox full");
+    for (script, sessions) in [(at_mail, 1), (at_data, 1), (one_mailbox, 2)] {
+        let first = FakeExchange::start(script).await;
+        let second = FakeExchange::start(well.clone()).await;
+        let hosts = [&first, &second].map(|server| server.addr.to_string());
+        let gateway = gateway(route(&hosts, std::slice::from_ref(&identity.spki_pin))).await;
+        for _ in 0..4 {
+            assert_eq!(gateway.deliver().await, DeliveryOutcome::Delivered);
+        }
+        assert_eq!((first.sessions(), second.sessions()), (sessions, 4));
+    }
+}
+
+#[tokio::test]
 async fn every_server_is_tried_before_a_message_defers() {
     let identity = Identity::self_signed(CERT_NAME);
     let mut script = Script::new(identity.clone());
@@ -344,6 +366,44 @@ async fn callout_trouble_never_refuses_mail() {
 }
 
 #[tokio::test]
+async fn callout_does_not_take_a_busy_server_to_know_its_recipients() {
+    // It takes the real address, and is too busy to judge the made-up one.
+    let (server, route) = pinned(|mut s| {
+        s.rcpt = Arc::new(|address| {
+            if address.starts_with("currawong-check-") {
+                "452 4.3.1 Insufficient system resources".into()
+            } else {
+                "250 2.1.5 Recipient OK".into()
+            }
+        });
+        s
+    })
+    .await;
+    let verifier = callout(&route, |_| {});
+    for sessions in 1..=2 {
+        let verdict = verifier.verify("sam@agency.example").await;
+        assert_eq!(verdict, RecipientVerdict::NoOpinion);
+        assert_eq!(server.sessions(), sessions, "nothing was cached");
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_ignores_quit_costs_no_answer() {
+    let (server, route) = pinned(|mut s| {
+        s.ignores_quit = true;
+        s.knows(&["sam@agency.example", "postmaster@agency.example"])
+    })
+    .await;
+    let verifier = callout(&route, |_| {});
+    let soon = Duration::from_secs(3);
+    let verdict = tokio::time::timeout(soon, verifier.verify("sam@agency.example")).await;
+    assert_eq!(verdict.unwrap(), RecipientVerdict::Exists);
+    let host = server.addr.to_string();
+    let result = probe_within(&host, &route, &prober(), soon).await;
+    assert!(result.passed() && result.rcpt_ok, "{result:?}");
+}
+
+#[tokio::test]
 async fn callout_asks_the_next_server_when_one_is_down() {
     let identity = Identity::self_signed(CERT_NAME);
     let up = FakeExchange::start(Script::new(identity.clone()).knows(&[])).await;
@@ -423,7 +483,15 @@ async fn exchange_health_passes_a_server_that_takes_mail() {
     assert_eq!(result.warning, None);
     assert_eq!(server.count("MAIL FROM:<>"), 1);
     assert_eq!(server.count("RCPT TO:<postmaster@agency.example>"), 1);
-    assert_eq!(server.commands().last().unwrap(), "QUIT");
+    // It still says goodbye, after giving its answer.
+    let goodbye = async {
+        while server.count("QUIT") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), goodbye)
+        .await
+        .expect("QUIT");
 }
 
 #[tokio::test]
@@ -535,7 +603,8 @@ async fn exchange_health_explains_an_unreachable_or_silent_server() {
 #[tokio::test]
 async fn exchange_health_explains_each_certificate_failure() {
     let good = Identity::self_signed(CERT_NAME);
-    let expired = Identity::with_days(CERT_NAME, -3);
+    // Half way through a day, so a slow run counts the same number of them.
+    let expired = Identity::expiring_in(CERT_NAME, time::Duration::hours(-60));
     let wrong_name = Identity::self_signed("exch01.agency.local");
     for (served, pin, days, needles) in [
         (&expired, Some(&expired), -3, ["expired on", "Renew it"]),

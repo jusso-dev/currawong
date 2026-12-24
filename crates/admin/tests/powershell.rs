@@ -113,11 +113,10 @@ fn edge_scripts_run_and_roll_back() {
 fn pasted_commands_produce_what_the_parsers_read() {
     let home = tempfile::tempdir().unwrap();
     let stubs = tests_dir().join("powershell/stubs.ps1");
+    // How PowerShell writes an apostrophe inside single quotes.
+    let stubs = stubs.display().to_string().replace('\'', "''");
     let run = |command: &str| {
-        let script = format!(
-            "$ErrorActionPreference = 'Stop'; . '{}'; {command}",
-            stubs.display()
-        );
+        let script = format!("$ErrorActionPreference = 'Stop'; . '{stubs}'; {command}");
         let output = pwsh(home.path(), &["-Command", &script])?;
         assert!(
             output.status.success(),

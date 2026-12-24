@@ -5,6 +5,6 @@
 # ({{ c.remote_ips }}) may use the connector, over TLS.
 $name = "$env:COMPUTERNAME\Currawong Inbound"
 if (-not (Get-ReceiveConnector $name -ErrorAction SilentlyContinue)) {
-    New-ReceiveConnector -Name "Currawong Inbound" -Usage Custom -Bindings 0.0.0.0:25 -RemoteIPRanges {{ c.remote_ips }} -PermissionGroups AnonymousUsers,Partners -AuthMechanism Tls -RequireTLS $true -MaxMessageSize {{ c.size }}
+    New-ReceiveConnector -Name "Currawong Inbound" -Usage Custom -Bindings "0.0.0.0:25","[::]:25" -RemoteIPRanges {{ c.remote_ips }} -PermissionGroups AnonymousUsers,Partners -AuthMechanism Tls -RequireTLS $true -MaxMessageSize {{ c.size }}
 }
 Set-ReceiveConnector $name -RemoteIPRanges {{ c.remote_ips }} -MaxMessageSize {{ c.size }} -ProtocolLoggingLevel Verbose
