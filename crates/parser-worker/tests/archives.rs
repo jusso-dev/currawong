@@ -580,4 +580,5 @@ fn what_the_parser_skips_is_reported() {
     let raw = format!("From: a@x.example\r\n{padding}Content-Type: text/plain\r\n\r\nhello\r\n");
     let parsed = parse_bytes("m", raw.as_bytes(), &roomy());
     assert!(has(&parsed.parts, PartFlag::LimitExceeded));
+    assert!(parsed.dlp.incomplete);
 }

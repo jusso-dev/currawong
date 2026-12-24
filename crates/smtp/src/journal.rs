@@ -32,6 +32,8 @@ pub struct JournalItem {
 pub enum JournalError {
     #[error("the journal report is nested too deeply to read")]
     TooNested,
+    #[error("the journal report has more header text than can be read")]
+    TooManyHeaders,
     #[error("the journal report is not a MIME message")]
     NotMime,
     #[error("the journal report has no attached message")]
@@ -55,13 +57,21 @@ pub fn unwrap_envelope_journal(raw: &[u8]) -> Result<JournalItem, JournalError> 
         .max_depth(MAX_MESSAGES + MAX_MULTIPARTS)
         .parse(raw)
         .ok_or(JournalError::NotMime)?;
+    let has = |part: MessagePart, flag| part.flags().contains(flag);
     if report
         .parts()
-        .any(|part| part.flags().contains(PartFlags::LIMIT_REACHED))
+        .any(|part| has(part, PartFlags::LIMIT_REACHED))
     {
         return Err(JournalError::TooNested);
     }
     let report = report.root();
+    // A field left out may say how the original is encoded.
+    if report
+        .parts()
+        .any(|part| has(part, PartFlags::HEADER_LIMIT))
+    {
+        return Err(JournalError::TooManyHeaders);
+    }
     // The first attached message. With rights-managed mail Exchange attaches
     // a decrypted copy first and the protected original after it.
     let original = report
@@ -257,6 +267,23 @@ mod tests {
             unwrap_envelope_journal(whole),
             Err(JournalError::NoSender),
             "not a report, although it has an attached message"
+        );
+    }
+
+    #[test]
+    fn journal_original_is_not_taken_from_a_part_with_unread_headers() {
+        let padding = "X-Pad: ".to_string() + &"a".repeat(900) + "\r\n";
+        let raw = String::from_utf8(REPORT.to_vec()).unwrap().replacen(
+            "Content-Type: message/rfc822",
+            &format!(
+                "Content-Type: message/rfc822\r\n{}X-Last: x",
+                padding.repeat(1300)
+            ),
+            1,
+        );
+        assert_eq!(
+            unwrap_envelope_journal(raw.as_bytes()),
+            Err(JournalError::TooManyHeaders)
         );
     }
 

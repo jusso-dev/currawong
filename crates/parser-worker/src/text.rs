@@ -104,6 +104,7 @@ fn collect(message: MessageRef, documents: bool, out: &mut DlpText, depth: u32) 
     }
     // Closed before its first part, a multipart has its text outside any.
     for part in message.parts() {
+        out.incomplete |= crate::parse::unread(part);
         if part.is_multipart() && part.children().next().is_none() {
             out.push(&String::from_utf8_lossy(part.raw_body()));
         }

@@ -7,7 +7,7 @@
 //! (its recursion would overflow the stack and abort the process), and the
 //! parse runs on its own thread with a large stack so a panic or a deep but
 //! allowed message yields an empty view instead of taking down the pipeline.
-use mail_parser::{AddressList, HeaderForm, HeaderName, HeaderValue, MessageParser};
+use mail_parser::{AddressList, HeaderForm, HeaderName, HeaderValue, MessageParser, PartFlags};
 use regex::{bytes::Regex as BytesRegex, Regex};
 use std::{collections::HashSet, sync::OnceLock};
 
@@ -43,7 +43,8 @@ pub struct MessageView {
     pub urls: Vec<String>,
     /// Hosts of every link in the text and HTML bodies, first seen first.
     pub hosts: Vec<String>,
-    /// The message was longer than `MAX_RAW_BYTES`.
+    /// The message was longer than `MAX_RAW_BYTES`, or had more header fields
+    /// than the parser reads.
     pub truncated: bool,
     /// A link cap was reached, so some links were not checked.
     pub links_truncated: bool,
@@ -77,7 +78,7 @@ impl MessageView {
             failed: true,
             ..Self::default()
         });
-        view.truncated = truncated;
+        view.truncated |= truncated;
         view
     }
 
@@ -85,7 +86,11 @@ impl MessageView {
         let message = MessageParser::new()
             .max_depth(MAX_EMBEDDED_MESSAGES + MAX_MULTIPARTS + 2)
             .max_parts(usize::MAX)
+            .max_header_size(MAX_RAW_BYTES)
             .parse(raw)?;
+        let truncated = message
+            .parts()
+            .any(|part| part.flags().contains(PartFlags::HEADER_LIMIT));
         let headers = message
             .headers()
             .iter()
@@ -172,7 +177,7 @@ impl MessageView {
             body_tail,
             urls,
             hosts,
-            truncated: false,
+            truncated,
             links_truncated,
             skipped: false,
             failed: false,
@@ -332,6 +337,17 @@ mod tests {
             view.hosts
         );
         assert_eq!(view.hosts.len(), 2);
+    }
+
+    #[test]
+    fn long_headers_are_read_and_too_many_are_reported() {
+        let long = format!("X-Pad: {}\r\n", "a".repeat(900)).repeat(1300);
+        let raw = format!("{long}From: a@example.test\r\nSubject: late\r\n\r\nhi\r\n");
+        let view = MessageView::parse(raw.as_bytes());
+        assert_eq!(view.header("Subject").collect::<Vec<_>>(), ["late"]);
+        assert!(!view.truncated && view.from == ["a@example.test"]);
+        let raw = format!("{}Subject: late\r\n\r\nhi\r\n", "X:\r\n".repeat(70_000));
+        assert!(MessageView::parse(raw.as_bytes()).truncated);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use super::{
 };
 use encoding_rs::Encoding;
 use lol_html::{element, html_content::Element, AsciiCompatibleEncoding, HtmlRewriter};
-use mail_parser::{MessageParser, MessagePart, PartKind};
+use mail_parser::{MessageParser, MessagePart, PartFlags, PartKind};
 use std::cell::RefCell;
 use url::Url;
 
@@ -169,6 +169,14 @@ impl UrlRewriter {
                 PartKind::Text if subtype == "plain" => false,
                 _ => continue,
             };
+            // The parser left out header fields, such as the one that makes
+            // this an attachment or says how it is encoded.
+            if part.flags().contains(PartFlags::HEADER_LIMIT) {
+                out.skipped += 1;
+                out.notes
+                    .push("links in a part with too many headers not rewritten".into());
+                continue;
+            }
             if part
                 .content_disposition()
                 .is_some_and(|d| d.is_attachment())

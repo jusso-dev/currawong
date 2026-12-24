@@ -10,7 +10,7 @@ Fuzz entry points live in library code so the normal test suite does not need li
 
 ## Stable stand-in
 
-`cargo test -p currawong-fuzzstand` runs every target over the built-in seeds and every file in `testdata/`, then over 3000 deterministic mutations per target (bit flips, inserts, deletes, truncation, splices and CRLF, dot and NUL tokens). The mutation seed is fixed, so a failure repeats. For a longer run:
+`cargo test -p currawong-fuzzstand` runs every target over the built-in seeds and the files in `testdata/{corpus,fixtures,auth,journal,mime}`, then over 3000 deterministic mutations per target (bit flips, inserts, deletes, truncation, splices and CRLF, dot and NUL tokens). The mutation seed is fixed, so a failure repeats. For a longer run:
 
 ```bash
 FUZZSTAND_ROUNDS=200000 cargo test -p currawong-fuzzstand --release

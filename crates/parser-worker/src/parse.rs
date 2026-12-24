@@ -346,7 +346,7 @@ pub(crate) fn parser() -> MessageParser {
 }
 
 /// The parser stopped at a limit of its own: something was not read.
-fn unread(part: MessagePart<'_>) -> bool {
+pub(crate) fn unread(part: MessagePart<'_>) -> bool {
     part.flags()
         .intersects(PartFlags::LIMIT_REACHED | PartFlags::NESTING_LIMIT | PartFlags::HEADER_LIMIT)
 }

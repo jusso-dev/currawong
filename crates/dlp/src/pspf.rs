@@ -172,7 +172,14 @@ pub fn inspect(raw: &[u8]) -> MarkingReport {
         return report;
     }
     let head = &raw[..end.unwrap_or(raw.len())];
-    let Some(message) = MessageParser::new().parse_headers(head) else {
+    // `MAX_HEADER_BYTES` is the limit here, so no field may be left out: it
+    // could hold the marking.
+    let Some(message) = MessageParser::new()
+        .max_headers(usize::MAX)
+        .max_header_values(usize::MAX)
+        .max_header_size(usize::MAX)
+        .parse_headers(head)
+    else {
         return report;
     };
     let mut levels: Vec<Classification> = Vec::new();
@@ -586,6 +593,19 @@ X-Protective-Marking: VER=2018.6, NS=gov.au, SEC=PROTECTED\r\nSubject: hi\r\n\r\
         let report = inspect(raw);
         assert!(report.mismatch);
         assert_eq!(report.caveats, vec!["SH:CABINET"]);
+    }
+
+    /// Fields nobody needs must not push the higher marking out of view.
+    #[test]
+    fn pspf_marking_after_very_many_headers_is_read() {
+        let raw = format!(
+            "X-Protective-Marking: VER=2024.1, NS=gov.au, SEC=OFFICIAL, ORIGIN=a@agency.gov.au\n\
+             {}Subject: Brief [SEC=SECRET]\n\nhi\n",
+            "X:\n".repeat(70_000)
+        );
+        let report = inspect(raw.as_bytes());
+        assert_eq!(report.classification, Some(Classification::Secret));
+        assert!(report.mismatch, "{report:?}");
     }
 
     #[test]

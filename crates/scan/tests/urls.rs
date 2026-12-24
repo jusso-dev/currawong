@@ -167,6 +167,19 @@ fn urls_after_a_message_inside_a_message_are_rewritten() {
 }
 
 #[test]
+fn urls_in_a_part_with_unread_headers_are_counted_not_rewritten() {
+    let raw = format!(
+        "From: a@example.org\r\nContent-Type: text/plain\r\n{}Content-Disposition: attachment\r\n\r\nhttps://pay.example.net/x\r\n",
+        format!("X-Pad: {}\r\n", "a".repeat(900)).repeat(1300)
+    );
+    let out = rewriter()
+        .rewrite_message(raw.as_bytes(), &at("m", 0))
+        .unwrap();
+    assert_eq!((out.links, out.skipped), (0, 1));
+    assert_eq!(out.message, raw.as_bytes());
+}
+
+#[test]
 fn urls_rewrite_is_deterministic_and_idempotent() {
     let raw = fixture();
     let rewriter = rewriter();
