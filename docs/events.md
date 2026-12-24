@@ -167,5 +167,5 @@ token_file = "/etc/currawong/wedgetail.token"
 | --- | --- |
 | `message_verdict` | The scheduler, after each verdict is applied (deliver, quarantine hold, reject, discard, defer). Split messages emit one per recipient group |
 | `admin_action` | `policy.reload` when the policy files or database change. Actor is `policy-store` until the admin API exists |
-| `verdict_changed` | `crates/currawongd/src/verdicts.rs`, when a sandbox result (`docs/sandbox.md`) changes the verdict on delivered mail. `changed_by` is `sandbox` |
+| `verdict_changed` | `crates/currawongd/src/verdicts.rs`, when a sandbox result (`docs/sandbox.md`) changes the verdict on mail that was passed for delivery. The message may still be queued, so the event does not prove that anyone received it. `changed_by` is `sandbox` |
 | `quarantine_release`, `url_click`, other admin actions | Not yet: release, click-time protection and the admin API are not built. TODO hooks are in `crates/quarantine`, `crates/scan/src/url_rewrite.rs` and `crates/admin` |

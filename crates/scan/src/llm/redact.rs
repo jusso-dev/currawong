@@ -9,7 +9,8 @@ use currawong_dlp::{detectors, DlpKind, Match};
 
 /// Digits from which an unrecognised number is removed.
 const MIN_NUMBER_DIGITS: usize = 8;
-/// Characters other than letters allowed between two digits of one number.
+/// Characters other than letters and spaces allowed between two digits of one
+/// number. Any amount of space may separate them.
 const MAX_GAP_CHARS: usize = 5;
 
 pub(super) fn redact(text: &str) -> String {
@@ -87,7 +88,7 @@ fn remove_long_numbers(text: &str) -> String {
             });
             gap = 0;
         } else if run.is_some() {
-            gap += 1;
+            gap += usize::from(!c.is_whitespace());
             if c.is_alphabetic() || gap > MAX_GAP_CHARS {
                 close(run.take(), &mut out);
             }
@@ -121,6 +122,11 @@ mod tests {
             ("4111(1111)*1111*1111", "4111111111111111"),
             ("4111\r\n1111\r\n1111\r\n1111", "4111111111111111"),
             ("ref123456782x", "123456782"),
+            ("TFN 123      456      782", "123456782"),
+            (
+                "4111\n        1111\n        1111\n\t\t1111",
+                "4111111111111111",
+            ),
         ] {
             let out = redact(text);
             let left: String = out.chars().filter(char::is_ascii_digit).collect();

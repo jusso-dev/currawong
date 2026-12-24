@@ -118,8 +118,8 @@ fn file_type(part: &PartInfo, head: &[u8]) -> Option<SandboxFileType> {
     }
     let ole = head.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
     // `vbaProject.bin` and embedded objects are pieces of a document that is
-    // submitted whole.
-    if ole && ext == "bin" {
+    // submitted whole. The name alone is the sender's to choose.
+    if ole && part.flags.contains(&PartFlag::Embedded) {
         return None;
     }
     if ole
@@ -215,7 +215,8 @@ mod tests {
                 Some(Office),
             ),
             (Some("notes.txt"), "text/plain", OLE, Some(Office)),
-            (Some("word/vbaProject.bin"), "", OLE, None),
+            (Some("word/vbaProject.bin"), "", OLE, Some(Office)),
+            (Some("invoice.bin"), "", OLE, Some(Office)),
             (Some("a.txt"), "text/plain", b"junk\n%PDF-1.7", Some(Pdf)),
             (None, "image/png", b"MZ\x90", Some(Executable)),
             (Some("run.JS."), "text/plain", b"x", Some(Script)),
@@ -226,6 +227,9 @@ mod tests {
         ] {
             assert_eq!(kind(name, declared, bytes), expected, "{name:?} {declared}");
         }
+        let name = Some("word/vbaProject.bin");
+        let piece = part(dir.path(), name, "", OLE, &[PartFlag::Embedded]);
+        assert_eq!(file_type(&piece, OLE), None);
     }
 
     #[test]

@@ -126,9 +126,10 @@ impl SandboxConfig {
 
 /// A base URL for a service that receives mail content: `https`, or plain
 /// `http` to a loopback address, which never leaves the machine. Residency is
-/// checked separately.
+/// checked separately. The error leaves the URL out: one that is refused may
+/// be refused for the password in it.
 pub(super) fn check_endpoint(name: &str, url: &str) -> Result<(), ConfigError> {
-    let invalid = |text: &str| Err(ConfigError::Invalid(format!("{name} '{url}' {text}")));
+    let invalid = |text: &str| Err(ConfigError::Invalid(format!("{name} {text}")));
     let Ok(parsed) = url::Url::parse(url) else {
         return invalid("is not a URL");
     };
@@ -176,6 +177,7 @@ mod tests {
             cfg.sandbox.url = url.into();
             let err = cfg.validate().unwrap_err().to_string();
             assert!(err.contains(needle), "{url}: {err}");
+            assert!(!err.contains("pass@") && !err.contains("token=x"), "{err}");
         }
         let mut cfg = enabled();
         cfg.sandbox.url = "http://127.0.0.1:8000".into();

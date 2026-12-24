@@ -8,8 +8,10 @@ use currawong_core::{
 use currawong_dlp::encrypt::{PortalStore, Route};
 use currawong_policy::{default_pack, Action, Condition, Policy, PolicySet, Scope};
 use currawong_quarantine::{EncryptMode, LinkAction, Principal, QuarantineStore, Role};
+use currawong_smtp::delivery::DeliveryObserver;
 use currawong_spool::{Envelope, Spool, SpoolState};
-use currawongd::{classify_pending, Pipeline, SpoolMailer};
+use currawong_store::State;
+use currawongd::{classify_pending, LogDeliveries, Pipeline, SpoolMailer};
 use std::{io::Cursor, sync::Arc};
 use time::OffsetDateTime;
 
@@ -70,6 +72,7 @@ struct Harness {
     spool: Spool,
     pipeline: Pipeline,
     quarantine: QuarantineStore,
+    state: State,
 }
 
 impl Harness {
@@ -93,7 +96,10 @@ impl Harness {
             .await
             .unwrap();
         let auth = AuthChecker::offline("currawong.example.test").unwrap();
-        let mut pipeline = Pipeline::new(Arc::new(cfg.clone()), auth).with_policies(pack(actions));
+        let state = State::in_memory().unwrap();
+        let mut pipeline = Pipeline::new(Arc::new(cfg.clone()), auth)
+            .with_policies(pack(actions))
+            .with_state(state.clone());
         if cfg.encrypt.portal.enabled {
             let portal = &cfg.encrypt.portal;
             let store = PortalStore::open(&portal.dir, &portal.key_path, 30).unwrap();
@@ -106,6 +112,7 @@ impl Harness {
             spool,
             pipeline,
             quarantine,
+            state,
         }
     }
 
@@ -284,6 +291,13 @@ async fn encrypt_sends_smime_when_the_recipient_certificate_is_known() {
     assert!(text.contains("Subject: Payroll\r\n"));
     assert!(text.contains("application/pkcs7-mime; smime-type=enveloped-data"));
     assert!(!text.contains("Payroll run attached"));
+    // Tracking follows the encrypted copy to its recipient.
+    let log = h.state.messages.clone();
+    LogDeliveries(log.clone()).delivery(env, "ops@partner.test", "delivered", "250 ok");
+    let rows = log.of_message(ID).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].verdict, "deliver");
+    assert_eq!(rows[0].delivery.as_deref(), Some("delivered"));
 }
 
 impl Harness {
