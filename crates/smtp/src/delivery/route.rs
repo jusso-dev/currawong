@@ -180,6 +180,24 @@ pub async fn resolve_route(
     })
 }
 
+/// The Exchange Online half of a hybrid route.
+pub async fn resolve_online_route(
+    domain: &str,
+    cfg: &Config,
+    dns: &dyn DnsLookup,
+) -> Result<Route, RouteError> {
+    let route = cfg.domains.route_for(domain);
+    let host = route
+        .and_then(|route| route.exchange_online())
+        .ok_or_else(|| RouteError::Temp(format!("4.3.5 {domain} is not a hybrid route")))?;
+    Ok(Route {
+        hops: vec![resolve_hop(host, dns).await?],
+        via_mx: false,
+        mx_secure: false,
+        platform: Some(MailboxPlatform::M365),
+    })
+}
+
 /// Addresses an MX answer may point at. Loopback, private, link-local and
 /// other special ranges are refused so DNS cannot aim delivery inward.
 pub fn is_public(ip: &IpAddr) -> bool {

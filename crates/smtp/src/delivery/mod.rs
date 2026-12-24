@@ -4,6 +4,7 @@ pub mod client;
 pub mod dane;
 mod dsn;
 mod exchange;
+mod hybrid;
 pub mod mta_sts;
 pub mod outbound_tls;
 pub mod route;
@@ -11,6 +12,7 @@ pub mod route;
 use crate::{dns::DnsLookup, tlsrpt::TlsRpt};
 pub use dsn::{build_dsn, status_code};
 pub use exchange::check_exchange_tls;
+pub use hybrid::MailboxLocator;
 pub use outbound_tls::OutboundTls;
 pub use route::{resolve_route, RouteError};
 
@@ -109,6 +111,8 @@ pub struct Deliverer<D: DnsLookup> {
     dsn_counts: Mutex<HashMap<String, (Instant, u32)>>,
     exchange_tls: exchange::ExchangeTlsCache,
     observer: Option<Arc<dyn DeliveryObserver>>,
+    /// For hybrid routes. Without one, every recipient goes on-premises.
+    locator: Option<Arc<dyn MailboxLocator>>,
 }
 
 /// The TLS rule for one MX host, chosen in RFC 7672 / RFC 8461 order.
@@ -172,7 +176,13 @@ impl<D: DnsLookup> Deliverer<D> {
             dsn_counts: Mutex::new(HashMap::new()),
             exchange_tls: exchange::ExchangeTlsCache::default(),
             observer: None,
+            locator: None,
         }
+    }
+
+    pub fn with_locator(mut self, locator: Arc<dyn MailboxLocator>) -> Self {
+        self.locator = Some(locator);
+        self
     }
 
     pub fn with_observer(mut self, observer: Arc<dyn DeliveryObserver>) -> Self {
@@ -252,8 +262,14 @@ impl<D: DnsLookup> Deliverer<D> {
         } else if !pending.is_empty() {
             let message = outbound(&env, &body, &self.cfg.gateway.hostname);
             let deadline = Instant::now() + DELIVER_TIMEOUT;
+            let mut groups = Vec::new();
             for (domain, rcpts) in group_by_domain(&pending) {
-                let attempt = self.deliver_domain(&env, &message, &domain, &rcpts);
+                for (online, rcpts) in self.halves(&env, &body, &domain, rcpts).await {
+                    groups.push((domain.clone(), online, rcpts));
+                }
+            }
+            for (domain, online, rcpts) in groups {
+                let attempt = self.deliver_domain(&env, &message, &domain, online, &rcpts);
                 let results = match tokio::time::timeout_at(deadline, attempt).await {
                     Ok(results) => results,
                     Err(_) => rcpts
@@ -439,6 +455,7 @@ impl<D: DnsLookup> Deliverer<D> {
         env: &Envelope,
         message: &Outbound,
         domain: &str,
+        online: bool,
         rcpts: &[String],
     ) -> Vec<(String, DeliveryOutcome)> {
         let all = |outcome: DeliveryOutcome| {
@@ -464,7 +481,19 @@ impl<D: DnsLookup> Deliverer<D> {
                 "4.3.0 delivery shutting down".into(),
             ));
         };
-        let route = match resolve_route(domain, &self.cfg, self.dns.as_ref()).await {
+        let route = if online {
+            route::resolve_online_route(domain, &self.cfg, self.dns.as_ref()).await
+        } else {
+            resolve_route(domain, &self.cfg, self.dns.as_ref()).await
+        };
+        // Exchange Online always offers TLS with a public certificate, so
+        // anything less there is not Exchange Online.
+        let wanted = if online {
+            env.tls.max(TlsRequirement::Required)
+        } else {
+            env.tls
+        };
+        let route = match route {
             Ok(mut route) => {
                 if route.via_mx {
                     for addr in route.hops.iter_mut().flat_map(|hop| hop.addrs.iter_mut()) {
@@ -495,7 +524,7 @@ impl<D: DnsLookup> Deliverer<D> {
         let mut last = HostFailure::temp(format!("4.4.1 no host accepted mail for {domain}"));
         let mut all_permanent = true;
         'hosts: for hop in &route.hops {
-            let plan = match self.plan(domain, &route, hop, &sts, env.tls, report).await {
+            let plan = match self.plan(domain, &route, hop, &sts, wanted, report).await {
                 Ok(plan) => plan,
                 Err(failure) => {
                     tracing::info!(host = %hop.host, detail = %failure.detail, "MX host ruled out");
@@ -514,7 +543,7 @@ impl<D: DnsLookup> Deliverer<D> {
                     message: &message.rest,
                 };
                 match self
-                    .attempt(domain, hop, *addr, &plan, env.tls, &tx, report)
+                    .attempt(domain, hop, *addr, &plan, wanted, &tx, report)
                     .await
                 {
                     Ok(results) => {

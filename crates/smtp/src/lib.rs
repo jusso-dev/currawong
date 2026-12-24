@@ -7,6 +7,8 @@ pub mod data;
 pub mod delivery;
 pub mod dns;
 pub mod fuzz;
+pub mod hops;
+pub mod journal;
 pub mod limits;
 pub mod line;
 pub mod relay;

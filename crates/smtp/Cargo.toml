@@ -8,6 +8,7 @@ license.workspace = true
 currawong-core = { path = "../core" }
 currawong-spool = { path = "../spool" }
 currawong-auth = { path = "../auth" }
+currawong-integrations = { path = "../integrations" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -31,6 +32,7 @@ hex = { workspace = true }
 base64 = { workspace = true }
 time = { workspace = true }
 mail-builder = { workspace = true }
+mail-parser = { workspace = true }
 flate2 = { workspace = true }
 hickory-resolver = { workspace = true, features = ["tokio", "system-config", "dnssec-aws-lc-rs"] }
 mail-auth = { workspace = true }
