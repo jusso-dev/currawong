@@ -23,7 +23,7 @@ Every event is a JSON object with these common fields and a `type` tag.
 | `verdict_changed` | `message_id`, `from`, `to`, `changed_by` |
 | `message_remediated` | `message_id`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
 | `routing_loop` | `mail_from`, `rcpt_to` (array), `remote_ip`, `own_hops`, `total_hops` |
-| `exchange_health_changed` | `host`, `healthy` (boolean), `detail` |
+| `exchange_health_changed` | `host` (the server as configured, or `inbound-flow` or `outbound-flow` when a tenant's mail stops), `healthy` (boolean; false also when the certificate expires within 30 or 7 days), `detail` |
 
 Example:
 
@@ -165,5 +165,6 @@ token_file = "/etc/currawong/wedgetail.token"
 | Event | Emitted by |
 | --- | --- |
 | `message_verdict` | The scheduler, after each verdict is applied (deliver, quarantine hold, reject, discard, defer). Split messages emit one per recipient group |
+| `exchange_health_changed` | The Exchange health monitor (`exchange.health`), when a server's state or a tenant's mail flow changes |
 | `admin_action` | `policy.reload` when the policy files or database change. Actor is `policy-store` until the admin API exists |
 | `quarantine_release`, `url_click`, `verdict_changed`, other admin actions | Not yet: release, click-time protection and the admin API are not built. TODO hooks are in `crates/quarantine`, `crates/scan/src/url_rewrite.rs` and `crates/admin` |
