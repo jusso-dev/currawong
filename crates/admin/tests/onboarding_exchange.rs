@@ -219,6 +219,8 @@ fn onboarding_exchange_wizard_defaults_come_from_config() {
             ca_file: None,
             client_cert: None,
             client_key: None,
+            exchange_edge: None,
+            tls_pins: Vec::new(),
         }),
     });
     let mut wizard = ExchangeOnboarding::from_config(&cfg, "agency.example").unwrap();

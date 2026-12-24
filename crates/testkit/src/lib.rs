@@ -125,6 +125,7 @@ pub async fn spawn_gateway(overrides: impl FnOnce(&mut Config)) -> TestGateway {
     if let Some(intel) = &threat_intel {
         checks = checks.with_check(intel.clone());
     }
+    let checks = currawongd::exchange::with_callout(checks, &cfg, Arc::new(MapDns::new()));
     let relay = Relay::open(&cfg.relay.database, &cfg.relay.tenants).expect("relay");
     let quarantine = QuarantineStore::open(cfg.spool.dir.join("quarantine")).expect("quarantine");
     let cfg = Arc::new(cfg);

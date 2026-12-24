@@ -1348,6 +1348,7 @@ dependencies = [
  "currawong-dlp",
  "currawong-integrations",
  "currawong-scan",
+ "currawong-store",
  "governor",
  "ipnet",
  "mail-parser",
@@ -1481,6 +1482,8 @@ version = "0.0.1"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "aws-lc-rs",
+ "base64 0.22.1",
  "currawong-core",
  "currawong-store",
  "hex",
@@ -1488,6 +1491,7 @@ dependencies = [
  "ipnet",
  "metrics",
  "psl",
+ "quick-xml 0.42.0",
  "rand 0.8.8",
  "rcgen 0.13.2",
  "reqwest",
@@ -1502,11 +1506,13 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "toml",
  "tracing",
  "ulid",
  "url",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -1598,10 +1604,13 @@ version = "0.0.1"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "axum",
  "base64 0.22.1",
  "bytes",
  "currawong-core",
+ "currawong-dlp",
  "currawong-parser-worker",
+ "currawong-store",
  "encoding_rs",
  "flate2",
  "futures",
@@ -1609,17 +1618,27 @@ dependencies = [
  "libc",
  "lol_html",
  "mail-parser",
+ "metrics",
  "notify",
+ "rand 0.8.8",
+ "rcgen 0.13.2",
+ "reqwest",
+ "rusqlite",
+ "rustls",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
  "url",
+ "webpki-roots",
  "yara-x",
  "zip",
 ]
@@ -1729,9 +1748,11 @@ dependencies = [
 name = "currawong-testkit"
 version = "0.0.1"
 dependencies = [
+ "async-trait",
  "axum",
  "currawong-auth",
  "currawong-core",
+ "currawong-integrations",
  "currawong-quarantine",
  "currawong-scan",
  "currawong-smtp",
@@ -1739,11 +1760,17 @@ dependencies = [
  "currawong-store",
  "currawongd",
  "mail-send",
+ "rcgen 0.13.2",
  "rustls",
+ "serde_json",
  "tempfile",
+ "time",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "toml",
+ "ulid",
+ "url",
 ]
 
 [[package]]
@@ -3853,6 +3880,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
+name = "mime_guess"
+version = "2.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
+dependencies = [
+ "mime",
+ "unicase",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5121,6 +5158,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -6412,6 +6450,12 @@ checksum = "e1b88fcfe09e89d3866a5c11019378088af2d24c3fbd4f0543f96b479ec90697"
 dependencies = [
  "version_check",
 ]
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-bidi"

@@ -18,7 +18,10 @@
 //!   Classify adds `lookalike` when a sender or link domain imitates a
 //!   protected one, and passes on report flags such as `classify_skipped`
 //!   and `link_scan_truncated`. Link rewriting adds `url_rewrite.skipped`
-//!   when some links were left without a click-time check.
+//!   when some links were left without a click-time check. The sandbox adds
+//!   `sandbox_pending` while a message is held for results, `sandbox.no_result`
+//!   when it is handled without one and `sandbox.skipped` when an attachment
+//!   was too large to submit.
 //!   Threat feeds add `threat_intel` with `threat_intel.url` (a link, by its
 //!   URL, domain or address), `threat_intel.attachment` (by SHA-256) or
 //!   `threat_intel.connection` (the sending address, listed too weakly to be
@@ -31,8 +34,9 @@
 //! - scores: `spam` (the classify total: Bayes points plus rule scores) and
 //!   `lookalike` (the strongest finding, 0 to 1); `threat_intel` (the highest
 //!   confidence of a match, 0 to 100); `bec` (0 to 1, inbound only)
-//!   with flags `bec.<reason>` such as `bec.display_name_spoof` and
-//!   `bec.payment_change`.
+//!   with flags `bec.<reason>` such as `bec.display_name_spoof`,
+//!   `bec.payment_change` and `bec.language_model` (the optional `[llm]`
+//!   classifier agreed and raised the score).
 use currawong_core::{AuthResults, PartFlag, ScanReport, UrlSource};
 use std::collections::{BTreeMap, BTreeSet};
 
