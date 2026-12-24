@@ -597,6 +597,7 @@ async fn submission_trusted_cidr_spoof_and_plaintext_auth() {
                 id: "ten".into(),
                 domains: vec!["example.test".into()],
                 trusted_cidrs: vec!["10.0.0.0/8".into()],
+                ..Default::default()
             }],
         )
         .unwrap(),

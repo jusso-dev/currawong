@@ -47,7 +47,8 @@ pub struct NewMessage<'a> {
     pub subject: &'a str,
     /// The `Message-ID` header, with its angle brackets.
     pub internet_message_id: &'a str,
-    /// `deliver`, `quarantine`, `reject`, `discard` or `defer`.
+    /// `deliver`, `quarantine`, `reject`, `discard` or `defer`, or
+    /// `unreadable` for a journal report whose original could not be read.
     pub verdict: &'a str,
     pub reason: &'a str,
     /// The tenant is in monitor mode: the verdict was recorded, not applied.

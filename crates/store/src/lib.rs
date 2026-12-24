@@ -8,11 +8,13 @@ pub mod audit;
 pub mod messages;
 pub mod recipients;
 pub mod seal;
+pub mod trial;
 
 pub use audit::{AuditEntry, AuditLog, AuditQuery, AuditRow, ChainError};
 pub use messages::{MessageLog, MessageQuery, MessageRow, NewMessage};
 pub use recipients::{Lookup, Recipient, RecipientDirectory, RecipientLocation};
 pub use seal::{Sealer, SecretStore};
+pub use trial::{trial_report, TrialReport};
 
 use currawong_core::config::StateConfig;
 use rusqlite::Connection;

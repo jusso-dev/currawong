@@ -76,11 +76,16 @@ pub fn ocsf(event: &Event) -> Value {
             mail_from,
             rcpt_to,
             verdict,
+            monitor,
             ..
         } => (
             EMAIL_ACTIVITY,
             3, // Scan
-            verdict_disposition(verdict),
+            if *monitor {
+                17 // Logged: recorded, not applied
+            } else {
+                verdict_disposition(verdict)
+            },
             json!({
                 "direction_id": if direction == "outbound" { 2 } else { 1 },
                 "email": { "uid": message_id, "from": mail_from, "to": rcpt_to },
@@ -220,6 +225,9 @@ mod tests {
         assert_eq!(value["email"]["from"], "billing@example.net");
         assert_eq!(value["metadata"]["version"], OCSF_VERSION);
         assert_eq!(value["unmapped"]["currawong"]["type"], "message_verdict");
+        let watched = ocsf(&samples().remove(0).with_monitor(true));
+        assert_eq!(watched["disposition_id"], 17);
+        assert_eq!(watched["unmapped"]["currawong"]["verdict"], "quarantine");
     }
 
     #[tokio::test]

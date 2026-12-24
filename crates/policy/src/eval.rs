@@ -8,6 +8,8 @@
 //!    sets the verdict; non-terminal actions from matching policies up to then
 //!    are kept, and mandatory policies add theirs afterwards too.
 //! 3. Dry-run policies are explained only.
+//! 4. For a tenant in monitor mode the caller then turns the decision into a
+//!    record of what would have happened ([`Decision::into_monitor`]).
 use crate::model::{
     canonical_address, canonical_domain, canonical_pattern, Action, Condition, Flow, Policy,
     PolicySet, Scope,
@@ -41,6 +43,8 @@ pub struct Matched {
 pub struct Decision {
     pub recipient: String,
     pub tenant_id: Option<String>,
+    /// What policy decided. With `monitor` set this is what would have
+    /// happened; [`Self::applied`] is what does.
     pub verdict: Verdict,
     /// Every action that took effect, terminal one included, in order.
     pub actions: Vec<Action>,
@@ -49,9 +53,39 @@ pub struct Decision {
     pub enforced: Vec<bool>,
     pub matched: Vec<Matched>,
     pub explanation: Vec<String>,
+    /// The tenant is in monitor mode: record the verdict, act on nothing.
+    #[serde(default)]
+    pub monitor: bool,
 }
 
+static DELIVER: Verdict = Verdict::Deliver;
+
 impl Decision {
+    /// Monitor mode: the would-be verdict stays and every action becomes
+    /// [`Action::LogOnly`], so nothing that carries out actions finds one.
+    pub fn into_monitor(mut self) -> Self {
+        if !self.monitor {
+            self.monitor = true;
+            self.actions = self
+                .actions
+                .into_iter()
+                .map(|action| Action::LogOnly(Box::new(action)))
+                .collect();
+            self.explanation
+                .push("monitor mode: recorded, not applied".into());
+        }
+        self
+    }
+
+    /// The verdict to act on. Monitored mail is always delivered.
+    pub fn applied(&self) -> &Verdict {
+        if self.monitor {
+            &DELIVER
+        } else {
+            &self.verdict
+        }
+    }
+
     /// Quarantine queue named by the terminal action, if any.
     pub fn queue(&self) -> Option<&str> {
         self.actions.iter().find_map(|action| match action {
@@ -198,6 +232,7 @@ fn evaluate_ordered(
         enforced,
         matched,
         explanation,
+        monitor: false,
     }
 }
 
@@ -230,13 +265,14 @@ pub fn evaluate_signals(
 }
 
 impl MessageDecision {
-    /// Recipients grouped by identical tenant, verdict and actions. More than
+    /// Recipients grouped by identical tenant, mode, verdict and actions. More than
     /// one group means the message has to be split.
     pub fn split(&self) -> Vec<Vec<&Decision>> {
         let mut groups: Vec<Vec<&Decision>> = Vec::new();
         for decision in &self.decisions {
             match groups.iter_mut().find(|group| {
                 group[0].tenant_id == decision.tenant_id
+                    && group[0].monitor == decision.monitor
                     && group[0].verdict == decision.verdict
                     && group[0].actions == decision.actions
                     && group[0].enforced == decision.enforced
@@ -400,5 +436,6 @@ fn describe(action: &Action) -> String {
         Action::EncryptPortal => "encrypt to the portal".into(),
         Action::RequireTls => "require TLS".into(),
         Action::RequireDane => "require DANE".into(),
+        Action::LogOnly(action) => format!("only log: {}", describe(action)),
     }
 }

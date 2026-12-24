@@ -621,6 +621,7 @@ async fn classify_uses_the_recipient_tenant_for_bayes_and_protected_domains() {
                 id: id.into(),
                 domains: vec![domain.into()],
                 trusted_cidrs: Vec::new(),
+                ..Default::default()
             });
     }
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
@@ -1118,6 +1119,7 @@ async fn outbound_user_policy_matches_only_the_logged_in_user() {
         id: "t1".into(),
         domains: vec!["acme.test".into()],
         trusted_cidrs: Vec::new(),
+        ..Default::default()
     }];
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
     let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
@@ -1312,6 +1314,7 @@ async fn bec_inbound_spoof_is_quarantined_and_a_weak_one_marked_through_the_pipe
             id: "acme".into(),
             domains: vec!["acme.test".into()],
             trusted_cidrs: Vec::new(),
+            ..Default::default()
         });
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
     let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
