@@ -6,9 +6,7 @@ mod fake_exchange;
 
 use currawong_core::config::{CertPin, Config, DomainRoute, EdgeConfig, MailboxPlatform};
 use currawong_smtp::{
-    checks::{
-        CalloutVerifier, CheckResult, CheckStack, RcptCtx, RecipientVerdict, RecipientVerifier,
-    },
+    checks::{CalloutVerifier, CheckResult, CheckStack, RecipientVerdict, RecipientVerifier},
     delivery::{Deliverer, DeliveryOutcome},
     dns::MapDns,
     exchange_health::{probe, probe_within, verify_domain, ProbeResult},
@@ -272,23 +270,18 @@ fn callout(route: &DomainRoute, change: impl FnOnce(&mut Config)) -> Arc<Callout
 async fn callout_refuses_unknown_recipients_and_never_sends_a_message() {
     let (edge, route) = pinned(|s| s.knows(&["sam@agency.example"])).await;
     let stack = CheckStack::disabled().with_recipient_verifier(callout(&route, |_| {}));
-    let rcpt = |recipient: &str| RcptCtx {
-        ip: "203.0.113.8".parse().unwrap(),
-        mail_from: "sender@outside.example".into(),
-        recipient: recipient.into(),
-    };
     assert_eq!(
-        stack.on_rcpt(&rcpt("nobody@agency.example")).await,
+        stack.on_recipient("nobody@agency.example").await,
         CheckResult::Reject("550 5.1.1 no such mailbox here".into())
     );
     assert_eq!(
-        stack.on_rcpt(&rcpt("Sam@Agency.example")).await,
+        stack.on_recipient("Sam@Agency.example").await,
         CheckResult::Pass
     );
     // Other domains and postmaster are not asked about.
     let sessions = edge.sessions();
     for address in ["postmaster@agency.example", "x@other.example"] {
-        assert_eq!(stack.on_rcpt(&rcpt(address)).await, CheckResult::Pass);
+        assert_eq!(stack.on_recipient(address).await, CheckResult::Pass);
     }
     assert_eq!(edge.sessions(), sessions);
     assert_eq!(edge.count("MAIL FROM:<>"), sessions);

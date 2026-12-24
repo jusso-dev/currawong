@@ -117,10 +117,15 @@ pub fn ocsf(event: &Event) -> Value {
             API_ACTIVITY,
             99,
             0,
-            json!({ "actor": { "user": { "name": actor } }, "api": { "operation": action } }),
+            json!({
+                "actor": { "user": { "name": actor } },
+                "api": { "operation": action },
+                "src_endpoint": gateway_endpoint(),
+            }),
         ),
         EventKind::MessageRemediated {
             message_id,
+            mail_from,
             recipient,
             outcome,
             ..
@@ -128,7 +133,10 @@ pub fn ocsf(event: &Event) -> Value {
             EMAIL_ACTIVITY,
             99,
             if outcome == "removed" { 5 } else { 0 }, // Deleted
-            json!({ "email": { "uid": message_id, "to": [recipient] } }),
+            json!({
+                "direction_id": 1,
+                "email": { "uid": message_id, "from": mail_from, "to": [recipient] },
+            }),
         ),
         EventKind::RoutingLoop {
             mail_from, rcpt_to, ..
@@ -145,6 +153,7 @@ pub fn ocsf(event: &Event) -> Value {
             json!({
                 "actor": { "user": { "name": "currawong" } },
                 "api": { "operation": "exchange.probe" },
+                "src_endpoint": gateway_endpoint(),
                 "dst_endpoint": { "hostname": host },
                 "status_id": if *healthy { 1 } else { 2 },
             }),
@@ -175,6 +184,11 @@ pub fn ocsf(event: &Event) -> Value {
         out.extend(extra.clone());
     }
     out
+}
+
+/// API Activity requires a source endpoint: the daemon itself.
+fn gateway_endpoint() -> Value {
+    json!({ "svc_name": "currawongd" })
 }
 
 fn verdict_disposition(verdict: &str) -> u32 {
@@ -220,6 +234,28 @@ mod tests {
         assert_eq!(value["email"]["from"], "billing@example.net");
         assert_eq!(value["metadata"]["version"], OCSF_VERSION);
         assert_eq!(value["unmapped"]["currawong"]["type"], "message_verdict");
+    }
+
+    #[test]
+    fn export_ocsf_classes_carry_their_required_fields() {
+        for event in samples() {
+            let value = ocsf(&event);
+            let required: &[&str] = match (value["class_uid"].as_u64(), &event.kind) {
+                (Some(6003), _) => &["/actor", "/api", "/src_endpoint"],
+                (
+                    Some(4009),
+                    EventKind::MessageRemediated { .. } | EventKind::RoutingLoop { .. },
+                ) => &["/direction_id", "/email/from", "/email/to"],
+                _ => &[],
+            };
+            for field in required {
+                assert!(
+                    value.pointer(field).is_some(),
+                    "{} {field}",
+                    event.type_name()
+                );
+            }
+        }
     }
 
     #[tokio::test]

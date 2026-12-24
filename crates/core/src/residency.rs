@@ -627,11 +627,19 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-/// `residency.content_endpoints` plus the S3 quarantine blob endpoint, if any.
-fn content_endpoints(cfg: &Config) -> Vec<String> {
+/// Every configured HTTP destination for message content:
+/// `residency.content_endpoints`, the S3 quarantine blob endpoint, the
+/// sandbox and the LLM endpoint.
+pub fn content_endpoints(cfg: &Config) -> Vec<String> {
     let mut endpoints = cfg.residency.content_endpoints.clone();
     if cfg.quarantine.blob_store.kind == "s3" {
         endpoints.push(cfg.quarantine.blob_store.endpoint.clone());
+    }
+    if cfg.sandbox.enabled {
+        endpoints.push(cfg.sandbox.url.clone());
+    }
+    if cfg.llm.enabled {
+        endpoints.push(cfg.llm.url.clone());
     }
     endpoints
 }

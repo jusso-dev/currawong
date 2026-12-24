@@ -552,3 +552,57 @@ overflow_max_files = 100000
 # [events.wedgetail]
 # url = "https://wedgetail.corp.example/api/ingest/ocsf"
 # token_file = "/etc/currawong/wedgetail.token"
+
+# sandbox: send suspicious attachments to a CAPE v2 sandbox (docs/sandbox.md). Off by default.
+# The files are customer content, so url must pass the residency rules.
+# sandbox.url: root of the CAPE web interface, without /apiv2. https, or http to loopback.
+# sandbox.token_file: CAPE API token. Its user must be allowed to download reports.
+# sandbox.ca_file: PEM file with a private CA, if CAPE's certificate needs one.
+# sandbox.mode: "hold" keeps a message until its results are in; "async" delivers it and
+#   changes the verdict later if a result is malicious.
+# sandbox.max_wait_secs: longest a held message waits (1 to 86400).
+# sandbox.on_no_result: "quarantine" or "deliver" for held mail the sandbox gave no result
+#   for: too slow, down, or unable to run the file.
+# sandbox.poll_secs: seconds between passes that submit files and collect results.
+# sandbox.malicious_score: CAPE malscore (0 to 10) from which a file is malware. A file CAPE
+#   recognises as a malware family always is.
+# sandbox.file_types: any of office, pdf, executable, script and archive.
+# sandbox.max_file_bytes: larger files are not sent (policy flag sandbox.skipped).
+# sandbox.max_files_per_message: a message with more is handled as on_no_result says.
+# sandbox.max_queue_bytes: disk space for files not submitted yet, in <spool.dir>/sandbox.
+# sandbox.cache_hours: how long a clean result is reused for the same file (1 to 720).
+[sandbox]
+enabled = false
+# url = "https://cape.corp.example"
+# token_file = "/etc/currawong/cape.token"
+# ca_file = "/etc/currawong/internal-ca.pem"
+mode = "hold"
+max_wait_secs = 900
+on_no_result = "quarantine"
+poll_secs = 15
+malicious_score = 7.0
+file_types = ["office", "pdf", "executable", "script", "archive"]
+max_file_bytes = 33554432
+max_files_per_message = 10
+max_queue_bytes = 1073741824
+cache_hours = 168
+
+# llm: ask a language model about inbound mail that already looks like business email
+# compromise (docs/llm.md). Off by default. A redacted extract leaves the gateway, so url must
+# pass the residency rules. The answer can only raise the BEC score.
+# llm.url: base URL of an OpenAI-compatible API. https, or http to loopback.
+# llm.api_key_file: leave out for a server that needs no key.
+# llm.min_score: only mail with at least this BEC score is sent.
+# llm.weight: added to the BEC score when the model says BEC.
+# llm.min_confidence: less certain answers are ignored.
+# llm.timeout_secs: 1 to 30. After that the message goes on without an answer.
+[llm]
+enabled = false
+# url = "https://llm.corp.example/v1"
+# model = "your-model"
+# api_key_file = "/etc/currawong/llm.key"
+# ca_file = "/etc/currawong/internal-ca.pem"
+min_score = 0.3
+weight = 0.3
+min_confidence = 0.7
+timeout_secs = 5

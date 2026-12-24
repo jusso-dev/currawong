@@ -230,10 +230,11 @@ Official ClamAV signatures are the baseline only. See `docs/adr/0005-malware-eng
 `cargo test -p currawong-store`, `cargo test -p currawong-testkit --test state` and `cargo test -p currawong-smtp --test delivery observer` cover it.
 
 - One SQLite file (`state.database`, WAL, mode 0600) holds the message log, the recipient directory, the audit log and sealed secrets. `currawong-core` and the parser worker do not link SQLite.
-- The message log has one row per recipient: envelope sender, subject, `Message-ID`, verdict, reason and delivery result, never content. Rows are written after the verdict is applied, and a failed write is logged and does not hold up mail. S/MIME and portal copies are delivered under derived ids, so the original's row shows the verdict but no delivery result.
+- The message log has one row per recipient: envelope sender, subject, `Message-ID`, verdict, reason and delivery result, never content. Rows are written before a message is handed to the delivery loop, so its result always has a row to land on, and a failed write is logged and does not hold up mail. An address a redirect or bcc policy added gets its own row (`added by policy`). S/MIME and portal copies are delivered under derived ids, so the original's row shows the verdict but no delivery result.
 - The verdict event now carries the recipient's tenant for inbound mail (it was empty before), reports the verdict that was applied when a message was held after too many deferrals, and is emitted for encrypted mail too.
 - The audit log is a chain of HMAC-SHA256 values keyed from `state.key_path`, with a MACed head record. Tests change every field, delete rows from the middle and the end, and move the head. Someone who holds the key, or who restores a complete older copy of the file, is not detected; export `admin_action` events to a SIEM for that.
-- `recipients.validate` refuses unknown addresses at `RCPT TO` only for domains the directory covers. A directory that cannot be read refuses nothing.
+- `recipients.validate` refuses unknown local addresses at `RCPT TO`, from outside senders and authenticated ones alike, only for domains the directory covers. A directory that cannot be read refuses nothing.
+- On a Mac with Microsoft Defender, tests that write the EICAR string to disk (`extracted_parts_are_sent_to_clamd`, and the two `yara_matches_*` pipeline tests) fail with "Operation not permitted", because Defender blocks the file. They pass in CI on Linux.
 
 ## Exchange round robin, pins, Edge Transport and health checks (#47, #49, #52)
 
@@ -259,3 +260,32 @@ Other limits:
 - Journaling is not part of the flow alert; only delivered inbound mail and relayed outbound mail are watched.
 - Health state is kept in memory: after a restart a server that is still failing raises its event again.
 - The gateway's rendered connectors bind IPv4 (`0.0.0.0:25`) only.
+
+## Attachment sandbox and language model check (#28, #32)
+
+`cargo test -p currawong-scan sandbox`, `cargo test -p currawong-scan llm`, `cargo test -p currawongd --test sandbox --test llm` and `cargo test -p currawong-core sandbox llm` cover them. The daemon tests need the parser worker built first, like the other pipeline tests.
+
+Tested:
+
+- Hold: a scripted sandbox that answers "malicious" on the second poll. The message defers with reason `sandbox_pending`, its deferral count does not move (it starts at `scanner.max_scan_deferrals`), it is not scanned again while waiting, and it ends in the `malware` queue. A clean result delivers it. The bounded wait ends in quarantine, or delivery when configured.
+- The cache: one submission for a hash seen while queued, while running and when finished, and a new one after `cache_hours`.
+- Async: after rebuilding the detonator on the same database (a restart), a malicious result changes the log verdict and exports `verdict_changed` for both halves of a split message and for a copy released from quarantine; a copy delivered after the report is reported again.
+- Failure paths: sandbox down (held, file kept), rate limited, an error for one file (the others still go through), failed analysis, too many attachments, full queue, damaged queue file, and a broken state database (held mail defers).
+- The CAPE client, over HTTP to an in-process server that returns the shapes found in CAPE's `web/apiv2/views.py`: the multipart body and token header, refusals with status 200, 401, 413, 429 and 502, each task state, reports for executables and documents, and an HTML page in place of a report.
+- The model client, over HTTP to an in-process server: the request schema, an email that tries to close its delimiter, and 17 unusable replies including a redirect, which is not followed. A server that does not answer times out.
+- Redaction: the published TFN, a Medicare specimen and a card test number, bare, spaced and hyphenated, in every field, are absent from the bytes on the wire, including when the number lies across the 2,000 character cut.
+- TLS for both clients: a private CA is accepted, an unknown certificate is refused, and a name that resolves outside the allowed ranges is refused.
+
+Not run, and why:
+
+- A real CAPE. None was available. The client was written from the upstream source as of December 2026, because CAPE's published API page describes an API it has retired. Before relying on it, submit a harmless document and an EICAR file and check that `currawong_sandbox_results_total` moves.
+- A real model, so the prompt's accuracy and its resistance to instructions inside a message are not measured. The tests prove what an answer can do to a score, not that the answers are good. `response_format` support differs between servers; one that ignores it is likely to give replies that are rejected.
+- `wiremock`, which issue #32 suggests: the tests use `axum`, already in the tree, and bind port 0.
+
+Known limits:
+
+- A malicious result changes the verdict and exports the event. Nothing removes the message from the mailbox until post-delivery remediation (#41) extends `VerdictChanges`.
+- Mail still in the delivery queue when a late malicious result arrives is delivered and then reported, not stopped: the deliverer has no way to give a message up.
+- `async` mode loses the analysis, with an error in the log, of a file that could not be queued.
+- Held mail is delivered or quarantined on the next pipeline pass after its result, so up to `delivery.poll_secs` later.
+- Redaction finds identifiers, not names or addresses.

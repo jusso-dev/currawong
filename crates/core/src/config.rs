@@ -3,6 +3,11 @@
 mod exchange;
 
 pub use exchange::*;
+mod llm;
+mod sandbox;
+
+pub use llm::*;
+pub use sandbox::*;
 
 use crate::{residency::ResidencyGuard, secret::Secret};
 use figment::{
@@ -52,6 +57,8 @@ pub struct Config {
     pub state: StateConfig,
     pub recipients: RecipientsConfig,
     pub exchange: ExchangeConfig,
+    pub sandbox: SandboxConfig,
+    pub llm: LlmConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1468,6 +1475,8 @@ impl Default for Config {
             state: StateConfig::default(),
             recipients: RecipientsConfig::default(),
             exchange: ExchangeConfig::default(),
+            sandbox: SandboxConfig::default(),
+            llm: LlmConfig::default(),
         }
     }
 }
@@ -1656,6 +1665,8 @@ impl Config {
                 "scanner.worker_uid and scanner.worker_gid must be set together".into(),
             ));
         }
+        self.sandbox.validate(self.scanner.enabled)?;
+        self.llm.validate(self.classify.enabled)?;
         // Every destination for message content, including clamd, must pass
         // the residency guard before the daemon starts.
         ResidencyGuard::from_config(&self.residency)

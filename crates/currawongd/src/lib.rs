@@ -5,10 +5,13 @@ mod dmarc;
 mod encrypt;
 pub mod exchange;
 mod health;
+mod llm;
 mod periodic;
 mod pipeline;
+mod sandbox;
 mod scheduler;
 mod state;
+mod verdicts;
 
 pub use dmarc::{is_public, send_dmarc_reports, supervise, BimiJob, BimiWorker, BIMI_QUEUE};
 pub use encrypt::SpoolMailer;
@@ -16,13 +19,16 @@ pub use encrypt::SpoolMailer;
 pub use health::{
     checks_for, reload_certificates, ClamdReady, SignaturesReady, SpoolWritable, WorkerReady,
 };
+pub use llm::attach_llm;
 pub use periodic::{
     config_digest, prune_reports, record_spool_depth, report_due, report_signing_key, report_tick,
     residency_reports, spool_depth, write_report, LastReport, ReportHealth, REPORT_CHECK,
 };
 pub use pipeline::{worker_binary, worker_pool, Pipeline};
+pub use sandbox::{attach_sandbox, detonator};
 pub use scheduler::{classify_pending, pending_scan, ready_to_deliver};
 pub use state::{purge_messages, DirectoryVerifier, LogDeliveries};
+pub use verdicts::VerdictChanges;
 
 use currawong_admin::routes::click::{ClickLimits, ClickLog, ClickState};
 use currawong_core::{config::Config, residency::ResidencyGuard, Config as CoreConfig};
@@ -57,11 +63,25 @@ pub fn check_config(path: &Path) -> Result<CoreConfig, String> {
         .enforce_startup(&sinks)
         .map_err(|err| format!("events: {err}"))?;
     yara_summary(&cfg)?;
+    check_scan_services(&cfg, guard)?;
     if cfg.url_rewrite.enabled {
         url_rewriter(&cfg)?;
         click_limits(&cfg)?;
     }
     Ok(cfg)
+}
+
+/// The sandbox and language model clients build: their token, key and CA
+/// files are readable.
+fn check_scan_services(cfg: &CoreConfig, guard: ResidencyGuard) -> Result<(), String> {
+    let guard = Arc::new(guard);
+    if cfg.sandbox.enabled {
+        currawong_scan::sandbox::cape::CapeClient::new(&cfg.sandbox, Arc::clone(&guard))?;
+    }
+    if cfg.llm.enabled {
+        currawong_scan::llm::OpenAiCompat::new(&cfg.llm, guard)?;
+    }
+    Ok(())
 }
 
 fn url_rewriter(cfg: &CoreConfig) -> Result<UrlRewriter, String> {

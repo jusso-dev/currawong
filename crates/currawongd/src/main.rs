@@ -204,6 +204,8 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let mut pipeline = Pipeline::new(Arc::clone(&cfg), auth)
         .with_checks(Arc::clone(&checks))
         .with_state(state.clone());
+    pipeline = currawongd::attach_sandbox(pipeline, &cfg, &guard, &state, &shutdown)?;
+    pipeline = currawongd::attach_llm(pipeline, &cfg, &guard)?;
     if let Some(pool) = &pipeline.pool {
         pool.self_test()
             .await
