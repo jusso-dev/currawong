@@ -7,9 +7,10 @@ use rusqlite::{params, types::Value as Sql};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-const MIGRATIONS: Migrations = &[(
-    "messages/1",
-    "CREATE TABLE messages (
+const MIGRATIONS: Migrations = &[
+    (
+        "messages/1",
+        "CREATE TABLE messages (
         id TEXT NOT NULL,
         recipient TEXT NOT NULL,
         tenant_id TEXT,
@@ -32,7 +33,16 @@ const MIGRATIONS: Migrations = &[(
     CREATE INDEX messages_tenant ON messages (tenant_id, received_at);
     CREATE INDEX messages_received ON messages (received_at);
     CREATE INDEX messages_internet_id ON messages (internet_message_id);",
-)];
+    ),
+    (
+        "messages/2",
+        "CREATE TABLE message_copies (
+            copy TEXT PRIMARY KEY,
+            id TEXT NOT NULL,
+            made_at INTEGER NOT NULL
+        ) WITHOUT ROWID;",
+    ),
+];
 
 /// Header text kept per row.
 const MAX_TEXT: usize = 512;
@@ -171,23 +181,47 @@ impl MessageLog {
         })
     }
 
+    /// `copy` is the form in which message `id` is delivered, such as its
+    /// encrypted version. What happens to the copy is logged for the message.
+    pub fn copied(&self, id: &str, copy: &str) -> Result<()> {
+        self.db.with(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO message_copies (copy, id, made_at) VALUES (?1, ?2, ?3)",
+                params![copy, id, crate::now()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Every row of a message, however many recipients it has. `id` may be
+    /// that of a copy.
+    pub fn of_message(&self, id: &str) -> Result<Vec<MessageRow>> {
+        self.db.with(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM messages WHERE id = {ORIGINAL} ORDER BY recipient"
+            ))?;
+            let rows = stmt.query_map([id], row_from)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// The delivery result for one recipient. An address a policy added (a
     /// redirect or a bcc) had no verdict of its own, so it gets a row copied
     /// from the message's, with the reason `added by policy`.
     pub fn delivery(&self, id: &str, recipient: &str, status: &str, detail: &str) -> Result<()> {
         let delivered = (status == "delivered").then(crate::now);
         self.db.with(|conn| {
-            conn.prepare_cached(
+            conn.prepare_cached(&format!(
                 "INSERT INTO messages (id, recipient, tenant_id, direction, mail_from, subject,
                     internet_message_id, verdict, reason, monitor, score, received_at, decided_at,
                     delivery, delivery_detail, delivered_at)
                  SELECT id, ?2, tenant_id, direction, mail_from, subject, internet_message_id,
                     'deliver', 'added by policy', monitor, score, received_at, decided_at, ?3, ?4, ?5
-                 FROM messages WHERE id = ?1 LIMIT 1
+                 FROM messages WHERE id = {ORIGINAL} LIMIT 1
                  ON CONFLICT (id, recipient) DO UPDATE SET
                     delivery = ?3, delivery_detail = ?4,
                     delivered_at = COALESCE(delivered_at, ?5)",
-            )?
+            ))?
             .execute(params![
                 id,
                 normalise(recipient),
@@ -340,10 +374,15 @@ impl MessageLog {
     }
 
     pub fn purge(&self, before: i64) -> Result<usize> {
-        self.db
-            .with(|conn| Ok(conn.execute("DELETE FROM messages WHERE received_at < ?1", [before])?))
+        self.db.with(|conn| {
+            conn.execute("DELETE FROM message_copies WHERE made_at < ?1", [before])?;
+            Ok(conn.execute("DELETE FROM messages WHERE received_at < ?1", [before])?)
+        })
     }
 }
+
+/// The message `?1` stands for: itself, unless it is a copy.
+const ORIGINAL: &str = "COALESCE((SELECT id FROM message_copies WHERE copy = ?1), ?1)";
 
 const COLUMNS: &str = "id, recipient, tenant_id, direction, mail_from, subject, \
      internet_message_id, verdict, reason, monitor, score, received_at, decided_at, delivery, \
@@ -484,6 +523,31 @@ mod tests {
                 ("kim@a.example", "added by policy", Some("delivered")),
             ]
         );
+    }
+
+    #[test]
+    fn a_copy_is_logged_as_the_message_it_stands_for() {
+        let log = log();
+        let many: Vec<String> = (0..600).map(|n| format!("p{n}@a.example")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        put(&log, "M1", Some("a"), &many, 100);
+        log.copied("M1", "C1").unwrap();
+        log.copied("M1", "C1").unwrap();
+        log.delivery("C1", "p7@a.example", "delivered", "250")
+            .unwrap();
+        for id in ["M1", "C1"] {
+            let rows = log.of_message(id).unwrap();
+            assert_eq!(rows.len(), 600);
+            let done: Vec<&str> = rows
+                .iter()
+                .filter(|row| row.delivered_at.is_some())
+                .map(|row| row.recipient.as_str())
+                .collect();
+            assert_eq!(done, ["p7@a.example"]);
+        }
+        assert!(log.of_message("M2").unwrap().is_empty());
+        log.purge(i64::MAX).unwrap();
+        assert!(log.of_message("C1").unwrap().is_empty());
     }
 
     #[test]

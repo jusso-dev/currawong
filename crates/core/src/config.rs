@@ -1235,7 +1235,7 @@ impl EventsConfig {
                 Ok(parsed) if parsed.scheme() == "https" && parsed.host_str().is_some() => {}
                 _ => {
                     return Err(ConfigError::Invalid(format!(
-                        "events.{name}.url '{url}' must be an https URL"
+                        "events.{name}.url must be an https URL"
                     )))
                 }
             }
