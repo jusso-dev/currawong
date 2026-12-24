@@ -544,7 +544,12 @@ async fn journal_sender_checks_use_the_host_exchange_took_the_mail_from() {
         let mut gw = gateway(|_, _| {}).await;
         let cache = gw.pipeline.auth.cache();
         seed_txt(cache, "supplier.example", spf).unwrap();
-        seed_txt(cache, "_dmarc.supplier.example", "v=DMARC1; p=reject").unwrap();
+        seed_txt(
+            cache,
+            "_dmarc.supplier.example",
+            "v=DMARC1; p=reject; rua=mailto:agg@supplier.example",
+        )
+        .unwrap();
         let mut reports = Config::default().auth.dmarc_reports;
         reports.database = gw._dir.path().join("dmarc.sqlite");
         let store = DmarcEventStore::open(&reports).unwrap();
@@ -559,10 +564,16 @@ async fn journal_sender_checks_use_the_host_exchange_took_the_mail_from() {
         );
         assert!(rows.iter().all(|r| r.direction == "inbound"));
         // The MX in front of Exchange reports to the domain owner, not us.
-        let today = OffsetDateTime::now_utc().unix_timestamp() as u64 / 86_400;
-        for day in [today, today * 86_400] {
-            assert!(store.domains(day).unwrap().is_empty());
-        }
+        let tomorrow = OffsetDateTime::now_utc().unix_timestamp() as u64 + 2 * 86_400;
+        assert!(store.pending_days(tomorrow).unwrap().is_empty());
+        // Mail that did come here is ours to report.
+        let direct = Envelope {
+            mail_from: "accounts@supplier.example".into(),
+            ..envelope(&["pat@globex.example"])
+        };
+        let raw = b"From: accounts@supplier.example\r\nSubject: hi\r\n\r\nhello\r\n";
+        gw.send(direct, raw).await;
+        assert_eq!(store.pending_days(tomorrow).unwrap().len(), 1);
     }
 }
 

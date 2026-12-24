@@ -13,6 +13,7 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("smtp_command", currawong_smtp::fuzz::command),
     ("smtp_data", currawong_smtp::fuzz::data),
     ("smtp_sasl", currawong_smtp::fuzz::sasl),
+    ("journal_unwrap", currawong_smtp::fuzz::journal),
     ("mime_parse", currawong_parser::fuzz::mime),
     ("archive_extract", archive_extract),
     ("office_detect", office_detect),
@@ -154,7 +155,12 @@ mod tests {
             b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1".to_vec(),
             vec![0, 1, 2, 255, 10, 13],
         ];
-        for dir in ["testdata/corpus", "testdata/fixtures", "testdata/auth"] {
+        for dir in [
+            "testdata/corpus",
+            "testdata/fixtures",
+            "testdata/auth",
+            "testdata/journal",
+        ] {
             // read_dir order is not stable; sort so the mutation stream repeats.
             let mut paths: Vec<PathBuf> = std::fs::read_dir(root().join(dir))
                 .unwrap()

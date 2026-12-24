@@ -1113,6 +1113,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "currawong-integrations"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "currawong-core",
+ "hex",
+ "hmac 0.12.1",
+ "metrics",
+ "reqwest",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "ulid",
+ "url",
+ "webpki-roots",
+]
+
+[[package]]
 name = "currawong-parser-worker"
 version = "0.0.1"
 dependencies = [
@@ -1186,6 +1211,7 @@ dependencies = [
  "bytes",
  "currawong-auth",
  "currawong-core",
+ "currawong-integrations",
  "currawong-spool",
  "dashmap",
  "flate2",
@@ -1199,6 +1225,7 @@ dependencies = [
  "libc",
  "mail-auth",
  "mail-builder 0.4.4",
+ "mail-parser",
  "metrics",
  "pin-project-lite",
  "rand 0.8.8",
