@@ -61,6 +61,8 @@ pub struct Pipeline {
     /// Secure portal for `encrypt` and `encrypt_portal`. `None` when
     /// `encrypt.portal.enabled` is off: such mail is quarantined instead.
     pub portal: Option<Arc<PortalStore>>,
+    /// Threat intelligence from `[[feeds]]`. `None` when there are none.
+    pub threat_intel: Option<Arc<crate::ThreatIntel>>,
     /// Message log and the rest of the state database. `None` in tests that
     /// do not look at it.
     pub state: Option<State>,
@@ -119,12 +121,18 @@ impl Pipeline {
             classifier,
             classify_error,
             portal: None,
+            threat_intel: None,
             state: None,
         }
     }
 
     pub fn with_state(mut self, state: State) -> Self {
         self.state = Some(state);
+        self
+    }
+
+    pub fn with_threat_intel(mut self, intel: Option<Arc<crate::ThreatIntel>>) -> Self {
+        self.threat_intel = intel;
         self
     }
 
@@ -511,6 +519,9 @@ impl Pipeline {
             };
             self.scan_dlp(env, &text, &mut report);
             self.classify(env, raw, &mut report).await;
+            if let Some(intel) = &self.threat_intel {
+                intel.check_message(env, &mut report).await;
+            }
             let rewritten = self.rewrite_urls(env, raw, &mut report).await;
             let decision = self.decide(env, &report);
             self.feedback(env, &report, &decision.verdict());
@@ -601,6 +612,9 @@ impl Pipeline {
             });
         }
         self.classify(env, raw, &mut report).await;
+        if let Some(intel) = &self.threat_intel {
+            intel.check_message(env, &mut report).await;
+        }
         let rewritten = self.rewrite_urls(env, raw, &mut report).await;
         let decision = self.decide(env, &report);
         self.feedback(env, &report, &decision.verdict());

@@ -1728,6 +1728,7 @@ dependencies = [
 name = "currawong-testkit"
 version = "0.0.1"
 dependencies = [
+ "axum",
  "currawong-auth",
  "currawong-core",
  "currawong-quarantine",
