@@ -115,7 +115,7 @@ pub async fn send<S>(
     stream: S,
     tx: &Transaction<'_>,
     tls: Option<&Starttls>,
-) -> Result<Vec<(String, DeliveryOutcome)>, HostFailure>
+) -> Result<Sent, HostFailure>
 where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -129,7 +129,7 @@ async fn send_inner<S>(
     mut conn: BufReader<S>,
     tx: &Transaction<'_>,
     tls: Option<&Starttls>,
-) -> Result<Vec<(String, DeliveryOutcome)>, HostFailure>
+) -> Result<Sent, HostFailure>
 where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -260,7 +260,7 @@ pub(crate) async fn finish<S>(
     mut conn: BufReader<S>,
     tx: &Transaction<'_>,
     tls: bool,
-) -> Result<Vec<(String, DeliveryOutcome)>, HostFailure>
+) -> Result<Sent, HostFailure>
 where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -270,12 +270,12 @@ where
         format!("<{}>", tx.mail_from)
     } else {
         let detail = "550 5.1.7 bad sender address syntax".to_string();
-        return Ok(all(tx.rcpts, DeliveryOutcome::PermFail(detail)));
+        return Ok(Sent::all(tx.rcpts, DeliveryOutcome::PermFail(detail)));
     };
     let mail = command(&mut conn, &format!("MAIL FROM:{from}\r\n")).await?;
     if mail.code >= 300 {
         quit(&mut conn).await;
-        return Ok(all(tx.rcpts, mail.outcome()));
+        return Ok(Sent::all(tx.rcpts, mail.outcome()));
     }
     let mut results = Vec::with_capacity(tx.rcpts.len());
     let mut accepted = Vec::new();
@@ -295,7 +295,10 @@ where
     }
     if accepted.is_empty() {
         quit(&mut conn).await;
-        return Ok(results);
+        return Ok(Sent {
+            results,
+            put_off: false,
+        });
     }
     let data = command(&mut conn, "DATA\r\n").await?;
     let end = if data.code == 354 {
@@ -318,18 +321,37 @@ where
     } else {
         data
     };
+    let end = end.outcome();
     for index in accepted {
-        results[index].1 = end.outcome();
+        results[index].1 = end.clone();
     }
     quit(&mut conn).await;
-    Ok(results)
+    Ok(Sent {
+        results,
+        put_off: matches!(end, DeliveryOutcome::TempFail(_)),
+    })
 }
 
-fn all(rcpts: &[String], outcome: DeliveryOutcome) -> Vec<(String, DeliveryOutcome)> {
-    rcpts
-        .iter()
-        .map(|rcpt| (rcpt.clone(), outcome.clone()))
-        .collect()
+/// What a server said about each recipient.
+#[derive(Debug)]
+pub struct Sent {
+    pub results: Vec<(String, DeliveryOutcome)>,
+    /// The server put the message itself off, at `MAIL` or `DATA`. It would
+    /// say the same whoever the recipients were, as under back pressure.
+    pub put_off: bool,
+}
+
+impl Sent {
+    /// The server refused the message before any recipient.
+    fn all(rcpts: &[String], outcome: DeliveryOutcome) -> Self {
+        Self {
+            put_off: matches!(outcome, DeliveryOutcome::TempFail(_)),
+            results: rcpts
+                .iter()
+                .map(|rcpt| (rcpt.clone(), outcome.clone()))
+                .collect(),
+        }
+    }
 }
 
 pub(crate) fn expect_2xx(reply: &Reply, stage: &str) -> Result<(), HostFailure> {

@@ -50,7 +50,7 @@ fn onboarding_exchange_edge_matches_golden() {
         assert_eq!(text, want, "{name} differs from its golden file");
     }
     // The issue's cmdlets, with the tenant's values.
-    assert!(scripts.receive.contains("New-ReceiveConnector -Name \"Currawong Inbound\" -Usage Custom -Bindings 0.0.0.0:25 -RemoteIPRanges 203.0.113.10,203.0.113.11 -PermissionGroups AnonymousUsers,Partners -AuthMechanism Tls -RequireTLS $true"));
+    assert!(scripts.receive.contains("New-ReceiveConnector -Name \"Currawong Inbound\" -Usage Custom -Bindings \"0.0.0.0:25\",\"[::]:25\" -RemoteIPRanges 203.0.113.10,203.0.113.11 -PermissionGroups AnonymousUsers,Partners -AuthMechanism Tls -RequireTLS $true"));
     assert!(scripts
         .send
         .contains("$name = \"EdgeSync - Default-First-Site-Name to Internet\""));

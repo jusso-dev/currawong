@@ -41,6 +41,16 @@ const MIGRATIONS: Migrations = &[
             made_at INTEGER NOT NULL
         ) WITHOUT ROWID;",
     ),
+    // When mail last flowed, from rows since purged.
+    (
+        "messages/3",
+        "CREATE TABLE message_flow (
+            tenant_id TEXT NOT NULL,
+            direction TEXT NOT NULL,
+            last INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, direction)
+        ) WITHOUT ROWID;",
+    ),
 ];
 
 /// Header text kept per row.
@@ -297,7 +307,8 @@ impl MessageLog {
     }
 
     /// Unix time mail last flowed for the tenant in this direction: inbound
-    /// delivered to its servers, or outbound accepted from them.
+    /// delivered to its servers, or outbound accepted from them. Purging the
+    /// log does not forget it.
     pub fn last_flow(&self, tenant: &str, flow: Direction) -> Result<Option<i64>> {
         let column = match flow {
             Direction::Inbound => "delivered_at",
@@ -306,7 +317,11 @@ impl MessageLog {
         self.db.with(|conn| {
             Ok(conn.query_row(
                 &format!(
-                    "SELECT MAX({column}) FROM messages WHERE tenant_id = ?1 AND direction = ?2"
+                    "SELECT MAX(last) FROM (
+                        SELECT MAX({column}) AS last FROM messages
+                        WHERE tenant_id = ?1 AND direction = ?2
+                        UNION ALL
+                        SELECT last FROM message_flow WHERE tenant_id = ?1 AND direction = ?2)"
                 ),
                 [tenant, direction(flow)],
                 |row| row.get(0),
@@ -316,8 +331,20 @@ impl MessageLog {
 
     pub fn purge(&self, before: i64) -> Result<usize> {
         self.db.with(|conn| {
-            conn.execute("DELETE FROM message_copies WHERE made_at < ?1", [before])?;
-            Ok(conn.execute("DELETE FROM messages WHERE received_at < ?1", [before])?)
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO message_flow (tenant_id, direction, last)
+                 SELECT tenant_id, direction,
+                    MAX(CASE direction WHEN 'inbound' THEN delivered_at ELSE received_at END) AS at
+                 FROM messages WHERE received_at < ?1 AND tenant_id IS NOT NULL
+                 GROUP BY tenant_id, direction HAVING at IS NOT NULL
+                 ON CONFLICT DO UPDATE SET last = MAX(last, excluded.last)",
+                [before],
+            )?;
+            tx.execute("DELETE FROM message_copies WHERE made_at < ?1", [before])?;
+            let purged = tx.execute("DELETE FROM messages WHERE received_at < ?1", [before])?;
+            tx.commit()?;
+            Ok(purged)
         })
     }
 }
@@ -432,6 +459,24 @@ mod tests {
             rows[0].delivered_at
         );
         assert_eq!(log.last_flow("a", Direction::Outbound).unwrap(), None);
+    }
+
+    #[test]
+    fn a_purge_keeps_when_mail_last_flowed() {
+        let log = log();
+        put(&log, "M1", Some("a"), &["sam@a.example"], 100);
+        put(&log, "M2", Some("b"), &["sam@b.example"], 100);
+        log.delivery("M1", "sam@a.example", "delivered", "250")
+            .unwrap();
+        let last = log.last_flow("a", Direction::Inbound).unwrap();
+        assert!(last.is_some());
+        for _ in 0..2 {
+            log.purge(200).unwrap();
+            assert_eq!(log.last_flow("a", Direction::Inbound).unwrap(), last);
+        }
+        assert!(log.of_message("M1").unwrap().is_empty());
+        // Nothing reached the other tenant, and it still says so.
+        assert_eq!(log.last_flow("b", Direction::Inbound).unwrap(), None);
     }
 
     #[test]
