@@ -51,8 +51,8 @@ async fn every_recipient_gets_a_message_log_row_with_its_verdict() {
             id: "tenant-a".into(),
             domains: vec!["example.test".into()],
             trusted_cidrs: Vec::new(),
-..Default::default()
-}];
+            ..Default::default()
+        }];
     })
     .await;
     let to = ["sam@example.test", "Kim@example.test"];

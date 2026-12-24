@@ -65,6 +65,14 @@ pub fn sasl(data: &[u8]) {
     }
 }
 
+/// An Exchange journal report, up to the size cap.
+pub fn journal(data: &[u8]) {
+    if let Ok(item) = crate::journal::unwrap_envelope_journal(cap(data)) {
+        assert!(!item.original.is_empty());
+        assert!((1..=crate::journal::MAX_RECIPIENTS).contains(&item.recipients.len()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -91,13 +99,5 @@ mod tests {
         super::sasl(b"LOGIN\r\ndXNlcg==\r\ncGFzcw==\r\n");
         super::sasl(b"PLAIN AHVzZXIAcGFzcw==");
         super::sasl(b"PLAIN\n!!!");
-    }
-}
-
-/// An Exchange journal report, up to the size cap.
-pub fn journal(data: &[u8]) {
-    if let Ok(item) = crate::journal::unwrap_envelope_journal(cap(data)) {
-        assert!(!item.original.is_empty());
-        assert!((1..=crate::journal::MAX_RECIPIENTS).contains(&item.recipients.len()));
     }
 }
