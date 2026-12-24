@@ -162,6 +162,10 @@ impl FeedConfig {
         if self.confidence > 100 || self.min_confidence > 100 {
             return Err("confidence and min_confidence must be 0 to 100".into());
         }
+        // Entries in a list have no confidence of their own.
+        if self.kind != FeedKind::Taxii && self.confidence < self.min_confidence {
+            return Err("confidence is below min_confidence, so nothing would be used".into());
+        }
         if !(1..=100).contains(&self.reject_confidence) {
             return Err("reject_confidence must be 1 to 100".into());
         }
@@ -299,6 +303,7 @@ mod tests {
             (format!("{list}interval_minutes = 1"), "interval_minutes"),
             (format!("{list}lifetime_days = 0"), "lifetime_days"),
             (format!("{list}confidence = 101"), "confidence"),
+            (format!("{list}confidence = 29"), "min_confidence"),
             (format!("{list}reject_confidence = 0"), "reject_confidence"),
             (format!("{list}max_entries = 0"), "max_entries"),
             (

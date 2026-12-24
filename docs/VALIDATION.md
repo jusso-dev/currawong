@@ -249,3 +249,4 @@ Official ClamAV signatures are the baseline only. See `docs/adr/0005-malware-eng
 - Documentation addresses (`203.0.113.0/24` and the like) are accepted as indicators, unlike other reserved ranges. No real host uses them, and the tests do.
 - The list of very common hosts is short and hand picked. It does not replace `allow` lines for the sites your organisation depends on.
 - Import speed and memory at `max_entries` were not measured.
+- Fuzzing: the stable stand-in runs both new targets. On macOS (arm64) no libFuzzer target in `fuzz/` links at present, old or new: `ld` rejects `yara-x` built with AddressSanitizer ("initializer pointer has no target"). The two new entry points were run there from a temporary package that depends on `currawong-integrations` only, 60 seconds each (about 179,000 and 150,000 runs), without a crash. `fuzz.yml` on Linux was not run.
