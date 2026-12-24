@@ -1478,13 +1478,19 @@ dependencies = [
 name = "currawong-integrations"
 version = "0.0.1"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "currawong-core",
+ "currawong-store",
  "hex",
  "hmac 0.12.1",
+ "ipnet",
  "metrics",
+ "psl",
+ "rand 0.8.8",
  "rcgen 0.13.2",
  "reqwest",
+ "rusqlite",
  "rustls",
  "rustls-pemfile",
  "serde",
