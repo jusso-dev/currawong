@@ -7,4 +7,4 @@ $name = "$env:COMPUTERNAME\Currawong Inbound"
 if (-not (Get-ReceiveConnector $name -ErrorAction SilentlyContinue)) {
     New-ReceiveConnector -Name "Currawong Inbound" -Usage Custom -Bindings "0.0.0.0:25","[::]:25" -RemoteIPRanges {{ c.remote_ips }} -PermissionGroups AnonymousUsers,Partners -AuthMechanism Tls -RequireTLS $true -MaxMessageSize {{ c.size }}
 }
-Set-ReceiveConnector $name -RemoteIPRanges {{ c.remote_ips }} -MaxMessageSize {{ c.size }} -ProtocolLoggingLevel Verbose
+Set-ReceiveConnector $name -Bindings "0.0.0.0:25","[::]:25" -RequireTLS $true -AuthMechanism Tls -PermissionGroups AnonymousUsers,Partners -RemoteIPRanges {{ c.remote_ips }} -MaxMessageSize {{ c.size }} -ProtocolLoggingLevel Verbose

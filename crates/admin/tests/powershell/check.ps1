@@ -63,8 +63,13 @@ $before = State
 Run ($Apply -split ',')
 $applied = State
 if ($applied -eq $before) { throw 'the scripts changed nothing' }
+# Someone loosens the connector; a second run puts it right.
+foreach ($name in @($global:Receive.Keys) -like '*\Currawong Inbound') {
+    $global:Receive[$name].RequireTLS = $false
+    $global:Receive[$name].PermissionGroups = @('AnonymousUsers', 'ExchangeServers')
+}
 Run ($Apply -split ',')
-Assert-Same $applied (State) 'a second run changed something'
+Assert-Same $applied (State) 'a second run left a difference'
 Run ($Rollback -split ',')
 Assert-Same $before (State) 'rollback left a difference'
 'ok'

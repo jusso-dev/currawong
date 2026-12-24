@@ -374,7 +374,12 @@ the other trusts.
 1. Point the MX records back at the previous host and wait for the old TTL.
 2. Run `rollback.ps1` in the Exchange Management Shell, or the two Edge
    rollback scripts.
-3. Remove the `exchange_onprem` route and the tenant's trusted CIDRs from
+3. With Edge servers, run `Test-EdgeSynchronization` on the Mailbox server until
+   it shows every Edge server up to date. One that is not may still send through
+   Currawong.
+4. If you added Currawong's addresses to `InternalSMTPServers`, remove them:
+   `Set-TransportConfig -InternalSMTPServers @{Remove="203.0.113.10"}`.
+5. Remove the `exchange_onprem` route and the tenant's trusted CIDRs from
    Currawong.
 
 ## Not verified
