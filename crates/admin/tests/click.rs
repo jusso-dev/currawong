@@ -135,11 +135,7 @@ fn decoded(message: &[u8]) -> String {
     let parsed = mail_parser::MessageParser::default()
         .parse(message)
         .unwrap();
-    parsed
-        .parts
-        .iter()
-        .filter_map(|part| part.text_contents())
-        .collect()
+    parsed.parts().filter_map(|part| part.text()).collect()
 }
 
 fn fixture() -> Vec<u8> {

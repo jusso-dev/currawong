@@ -11,7 +11,7 @@ use super::{
 };
 use encoding_rs::Encoding;
 use lol_html::{element, html_content::Element, AsciiCompatibleEncoding, HtmlRewriter};
-use mail_parser::{MessageParser, MessagePart, MimeHeaders, PartType};
+use mail_parser::{MessageParser, MessagePart, PartKind};
 use std::cell::RefCell;
 use url::Url;
 
@@ -137,6 +137,8 @@ impl UrlRewriter {
             return Err(RewriteError::TooNested);
         }
         let message = MessageParser::default()
+            .max_depth(MAX_EMBEDDED_MESSAGES + MAX_MULTIPARTS + 2)
+            .max_parts(usize::MAX)
             .parse(raw)
             .ok_or(RewriteError::Unparsable)?;
         let mut ctx = Ctx {
@@ -149,30 +151,22 @@ impl UrlRewriter {
         };
         let mut out = Rewritten::default();
         let mut edits: Vec<(usize, usize, Vec<u8>)> = Vec::new();
-        let parts = &message.parts;
-        let mut seen = vec![false; parts.len()];
-        let mut stack = vec![(0usize, false)];
-        while let Some((idx, signed)) = stack.pop() {
-            let Some(part) = parts.get(idx) else {
-                continue;
-            };
-            if std::mem::replace(&mut seen[idx], true) {
-                continue;
-            }
+        let mut stack = vec![(message.root().root_part(), false)];
+        while let Some((part, signed)) = stack.pop() {
             let subtype = part
                 .content_type()
                 .and_then(|ct| ct.subtype())
                 .unwrap_or("plain")
                 .to_ascii_lowercase();
-            let html = match &part.body {
-                PartType::Multipart(children) => {
-                    let protected = is_signed(part, children, parts, raw);
-                    stack.extend(children.iter().map(|&c| (c as usize, signed || protected)));
+            let html = match part.kind() {
+                PartKind::Multipart => {
+                    let protected = is_signed(part, raw);
+                    stack.extend(part.children().map(|child| (child, signed || protected)));
                     continue;
                 }
-                PartType::Html(_) => true,
-                PartType::Text(_) if subtype == "x-amp-html" => true,
-                PartType::Text(_) if subtype == "plain" => false,
+                PartKind::Html => true,
+                PartKind::Text if subtype == "x-amp-html" => true,
+                PartKind::Text if subtype == "plain" => false,
                 _ => continue,
             };
             if part
@@ -182,9 +176,9 @@ impl UrlRewriter {
                 continue;
             }
             let (header, body, end) = (
-                part.offset_header as usize,
-                part.offset_body as usize,
-                part.offset_end as usize,
+                part.offset_header() as usize,
+                part.offset_body() as usize,
+                part.offset_end() as usize,
             );
             if !(header <= body && body <= end && end <= raw.len()) {
                 continue;
@@ -492,7 +486,7 @@ fn is_relative(href: &str) -> bool {
 /// structure for S/MIME, an OpenPGP signature packet for PGP. The signature
 /// itself is not verified. A wrapper with junk in the signature part does not
 /// exempt its links.
-fn is_signed(part: &MessagePart, children: &[u32], parts: &[MessagePart], raw: &[u8]) -> bool {
+fn is_signed(part: MessagePart, raw: &[u8]) -> bool {
     let Some(ct) = part.content_type() else {
         return false;
     };
@@ -505,16 +499,17 @@ fn is_signed(part: &MessagePart, children: &[u32], parts: &[MessagePart], raw: &
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if !signed || !SIGNATURE_PROTOCOLS.contains(&protocol.as_str()) || children.len() != 2 {
-        return false;
-    }
-    let Some(sig) = parts.get(children[1] as usize) else {
+    let children: Vec<MessagePart> = part.children().take(3).collect();
+    let [_, sig] = children.as_slice() else {
         return false;
     };
+    if !signed || !SIGNATURE_PROTOCOLS.contains(&protocol.as_str()) {
+        return false;
+    }
     let matches = sig.content_type().is_some_and(|ct| {
         format!("{}/{}", ct.ctype(), ct.subtype().unwrap_or("")).eq_ignore_ascii_case(&protocol)
     });
-    let (body, end) = (sig.offset_body as usize, sig.offset_end as usize);
+    let (body, end) = (sig.offset_body() as usize, sig.offset_end() as usize);
     if !matches || body > end || end > raw.len() {
         return false;
     }

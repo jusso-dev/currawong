@@ -204,6 +204,14 @@ Known limits, not done:
 
 ADR 0002 says the supervisor talks to parser workers over a Unix socket. Issue #23 specifies length-prefixed JSON on stdin and stdout. M1 follows the issue: `LengthDelimitedCodec` on the worker's standard streams. The ADR decision is unchanged. The transport should be reconciled in a later ADR update rather than silently rewritten.
 
+## MIME structure
+
+`mail-parser` 0.11 stopped reading where a multipart ended in an attached message that was itself only an attached message. Later parts, attachments included, reached no scanner. Fuzzing the journal parser found it on 2026-12-25; version 1.0.6 reads such mail correctly.
+
+- `cargo test -p currawong-parser-worker --test archives`: the attachment, link and text after such a message (`testdata/mime/after_nested_message.eml`) reach the file checks, link list and DLP text. So does text in a multipart that has no parts. A part of which the parser skipped something, such as a header block over 1 MiB, is flagged `LimitExceeded`.
+- `cargo test -p currawong-scan --test urls`: the link after it is rewritten.
+- `mail-auth` still uses `mail-parser` 0.11 internally.
+
 ## Malware accuracy
 
 Official ClamAV signatures are the baseline only. See `docs/adr/0005-malware-engines.md`. Do not treat a clean clamd result, on the official set alone, as proof that a message is safe. File-type and macro findings are part of the M1 decision.

@@ -177,9 +177,14 @@ pub fn inspect(raw: &[u8]) -> MarkingReport {
     };
     let mut levels: Vec<Classification> = Vec::new();
     let headers: Vec<String> = message
-        .headers_raw()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("X-Protective-Marking"))
-        .map(|(_, value)| unfold(value))
+        .headers()
+        .iter()
+        .filter(|field| {
+            field
+                .raw_name()
+                .eq_ignore_ascii_case("X-Protective-Marking")
+        })
+        .map(|field| unfold(&String::from_utf8_lossy(field.raw_value())))
         .collect();
     let mut header_marking = None;
     for value in &headers {
@@ -204,9 +209,10 @@ pub fn inspect(raw: &[u8]) -> MarkingReport {
     // Every Subject header, raw, plus the decoded one, so encoded words and
     // a second Subject header are both seen.
     let mut subjects: Vec<String> = message
-        .headers_raw()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("Subject"))
-        .map(|(_, value)| unfold(value))
+        .headers()
+        .iter()
+        .filter(|field| field.raw_name().eq_ignore_ascii_case("Subject"))
+        .map(|field| unfold(&String::from_utf8_lossy(field.raw_value())))
         .collect();
     if subjects.len() > 1 {
         report.invalid = true;

@@ -1,5 +1,5 @@
 use currawong_scan::urls::{Claims, Delivery, UrlRewriter, UrlSigner};
-use mail_parser::{MessageParser, MimeHeaders};
+use mail_parser::{MessageParser, PartKind};
 use std::collections::BTreeSet;
 
 const BASE: &str = "https://links.example.com.au";
@@ -52,14 +52,12 @@ const KEPT: &[&str] = &[
 fn bodies(raw: &[u8]) -> Vec<Vec<u8>> {
     let message = MessageParser::default().parse(raw).unwrap();
     message
-        .parts
-        .iter()
+        .root()
+        .parts()
         .filter(|part| !part.is_multipart())
-        .map(|part| match &part.body {
-            mail_parser::PartType::Text(text) | mail_parser::PartType::Html(text) => {
-                text.as_bytes().to_vec()
-            }
-            _ => part.contents().to_vec(),
+        .map(|part| match part.text() {
+            Some(text) => text.into_owned().into_bytes(),
+            None => part.decoded().into_owned(),
         })
         .collect()
 }
@@ -120,9 +118,9 @@ fn urls_rewrite_keeps_mime_structure_encodings_and_charsets() {
         .message;
     let before = MessageParser::default().parse(&raw).unwrap();
     let after = MessageParser::default().parse(&out).unwrap();
-    assert_eq!(before.parts.len(), after.parts.len());
-    for (a, b) in before.parts.iter().zip(&after.parts) {
-        let describe = |p: &mail_parser::MessagePart| {
+    assert_eq!(before.parts().len(), after.parts().len());
+    for (a, b) in before.parts().zip(after.parts()) {
+        let describe = |p: mail_parser::MessagePart| {
             let ct = p.content_type().unwrap();
             (
                 ct.ctype().to_string(),
@@ -151,9 +149,21 @@ fn urls_rewrite_keeps_mime_structure_encodings_and_charsets() {
     // The ISO-8859-1 byte in the base64 HTML part is untouched.
     let html = &bodies(&out)[1];
     assert!(String::from_utf8_lossy(html).contains("Caf\u{e9}"));
-    let html_part = after.parts.iter().find(|p| p.is_text_html()).unwrap();
-    let raw_html = &out[html_part.offset_body as usize..html_part.offset_end as usize];
+    let html_part = after
+        .parts()
+        .find(|p| matches!(p.kind(), PartKind::Html))
+        .unwrap();
+    let raw_html = html_part.raw_body();
     assert!(raw_html.split(|b| *b == b'\n').all(|line| line.len() <= 78));
+}
+
+#[test]
+fn urls_after_a_message_inside_a_message_are_rewritten() {
+    let raw = include_bytes!("../../../testdata/mime/after_nested_message.eml");
+    let out = rewriter().rewrite_message(raw, &at("m", 0)).unwrap();
+    assert_eq!((out.links, out.skipped), (1, 0));
+    let text = String::from_utf8(out.message).unwrap();
+    assert!(!text.contains("https://after.example.net/pay"));
 }
 
 #[test]

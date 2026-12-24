@@ -5,7 +5,7 @@
 //! push them out of the budget. Anything that could not be read in full
 //! (budget reached, a document that failed to parse, or documents skipped
 //! because this is not a sandboxed worker) sets `incomplete`.
-use mail_parser::{Message, MimeHeaders, PartType};
+use mail_parser::{MessagePart, MessageRef, PartKind};
 use serde::{Deserialize, Serialize};
 use std::io::{Cursor, Read};
 
@@ -53,7 +53,7 @@ impl DlpText {
 
 /// `documents` is true only in the sandboxed worker. PDF and Office parsing
 /// never runs in the supervisor; skipped documents mark the text incomplete.
-pub fn message_text(message: &Message, documents: bool) -> DlpText {
+pub fn message_text(message: MessageRef, documents: bool) -> DlpText {
     let mut out = DlpText::default();
     collect(message, documents, &mut out, 0);
     out
@@ -62,8 +62,8 @@ pub fn message_text(message: &Message, documents: bool) -> DlpText {
 /// Text bodies only, for when no parser worker runs. Attachments that are
 /// documents mark the result incomplete.
 pub fn body_text(raw: &[u8]) -> DlpText {
-    match mail_parser::MessageParser::default().parse(raw) {
-        Some(message) => message_text(&message, false),
+    match crate::parse::parser().parse(raw) {
+        Some(message) => message_text(message.root(), false),
         None => DlpText {
             text: String::from_utf8_lossy(raw).into_owned(),
             incomplete: false,
@@ -71,26 +71,22 @@ pub fn body_text(raw: &[u8]) -> DlpText {
     }
 }
 
-fn collect(message: &Message, documents: bool, out: &mut DlpText, depth: u32) {
+fn collect(message: MessageRef, documents: bool, out: &mut DlpText, depth: u32) {
     if let Some(subject) = message.subject() {
         out.push(subject);
     }
-    for part in message.text_bodies().chain(message.html_bodies()) {
-        match &part.body {
-            PartType::Text(text) => out.push(text),
-            PartType::Html(html) => out.push(&strip_markup(html, Markup::Html)),
-            _ => {}
-        }
+    for part in message.text_body().chain(message.html_body()) {
+        push_text(part, out);
     }
-    for part in message.attachments() {
+    // `other_parts` are those a mail client shows nowhere.
+    for part in message.attachments().chain(message.other_parts()) {
         if let Some(name) = part.attachment_name() {
             out.push(name);
         }
-        match &part.body {
-            PartType::Text(text) => out.push(text),
-            PartType::Html(html) => out.push(&strip_markup(html, Markup::Html)),
-            PartType::Binary(bytes) | PartType::InlineBinary(bytes) => {
-                match document_text(bytes, documents) {
+        match part.kind() {
+            PartKind::Text | PartKind::Html => push_text(part, out),
+            PartKind::Binary | PartKind::InlineBinary => {
+                match document_text(&part.decoded(), documents) {
                     Document::NotDocument => {}
                     Document::Text(text) => {
                         out.incomplete |= text.incomplete;
@@ -99,12 +95,27 @@ fn collect(message: &Message, documents: bool, out: &mut DlpText, depth: u32) {
                     Document::Unread => out.incomplete = true,
                 }
             }
-            PartType::Message(nested) if depth < MAX_NESTED => {
+            PartKind::Message(nested) if depth < MAX_NESTED => {
                 collect(nested, documents, out, depth + 1)
             }
-            PartType::Message(_) => out.incomplete = true,
-            _ => {}
+            PartKind::Message(_) => out.incomplete = true,
+            PartKind::Multipart => {}
         }
+    }
+    // Closed before its first part, a multipart has its text outside any.
+    for part in message.parts() {
+        if part.is_multipart() && part.children().next().is_none() {
+            out.push(&String::from_utf8_lossy(part.raw_body()));
+        }
+    }
+}
+
+fn push_text(part: MessagePart, out: &mut DlpText) {
+    let Some(text) = part.text() else { return };
+    if matches!(part.kind(), PartKind::Html) {
+        out.push(&strip_markup(&text, Markup::Html));
+    } else {
+        out.push(&text);
     }
 }
 
