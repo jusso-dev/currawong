@@ -2,6 +2,7 @@
 use currawong_core::{
     config::Config, Direction, MessageId, ScanReport, TlsRequirement, Verdict, SANDBOX_PENDING,
 };
+use currawong_integrations::export::{self, Event};
 use currawong_policy::{canonical_domain, Action, Decision};
 use currawong_quarantine::{Hold, QuarantineStore, RELEASE_HAM_PIPELINE, RELEASE_PIPELINE};
 use currawong_smtp::delivery::{build_dsn, is_null_sender};
@@ -153,8 +154,18 @@ async fn deliver_released(
         // Released mail is not rewritten (#29): recipients get the held bytes.
         encrypt::deliver_encrypted(spool, &fallback, pipeline, env, &raw, &raw, mode).await?;
         let held = spool.load(&id).await.map_err(|err| err.to_string())?;
-        if held.pipeline == "quarantine" {
-            let reason = quarantine.reason(id.as_str()).unwrap_or_default();
+        let applied = applied_verdict(quarantine, &held);
+        let tenant = item.tenant_id.as_deref();
+        let event = Event::message_verdict(
+            tenant,
+            &id,
+            held.direction,
+            &held.mail_from,
+            &held.rcpt_to,
+            &applied,
+        );
+        crate::state::record_verdict(pipeline, &event, &held, &raw, item.score).await;
+        if let Verdict::Quarantine { reason } = applied {
             let now = OffsetDateTime::now_utc();
             if let Err(err) = quarantine.release_failed(&item, &reason, &id, now) {
                 tracing::error!(%id, item = %item.id, %err, "release_failed audit row not written");
@@ -167,9 +178,9 @@ async fn deliver_released(
         env.prepend_headers = pipeline.delivery_headers(&env, &raw, &report).await?;
     }
     env.pipeline = "deliver".into();
-    spool.update(&env).await.map_err(|err| err.to_string())?;
-    // A release has its own message id, so it gets its own log rows.
-    let event = currawong_integrations::export::Event::message_verdict(
+    // A release has its own message id, so it gets its own log rows, written
+    // before the delivery loop can see the message.
+    let event = Event::message_verdict(
         item.tenant_id.as_deref(),
         &env.id,
         env.direction,
@@ -178,6 +189,7 @@ async fn deliver_released(
         &Verdict::Deliver,
     );
     crate::state::record_verdict(pipeline, &event, &env, &raw, item.score).await;
+    spool.update(&env).await.map_err(|err| err.to_string())?;
     tracing::info!(id = %env.id, "released from quarantine, policy skipped");
     Ok(())
 }
@@ -436,28 +448,14 @@ async fn act(
                 let original = env.clone();
                 encrypt::deliver_encrypted(spool, &fallback, pipeline, env, raw, sent, mode)
                     .await?;
-                // Mail that could not be encrypted was held instead.
                 let done = spool
                     .load(&original.id)
                     .await
                     .map_err(|err| err.to_string())?;
-                let applied = if done.pipeline == "quarantine" {
-                    Verdict::Quarantine {
-                        reason: quarantine.reason(done.id.as_str()).unwrap_or_default(),
-                    }
-                } else {
-                    Verdict::Deliver
-                };
-                report(
-                    pipeline,
-                    &original,
-                    decision,
-                    &recipients,
-                    &applied,
-                    raw,
-                    plan.score,
-                )
-                .await;
+                let applied = applied_verdict(quarantine, &done);
+                let event = verdict_event(&original, decision, &recipients, &applied);
+                crate::state::record_verdict(pipeline, &event, &original, raw, plan.score).await;
+                export::emit(event);
                 return Ok(());
             }
             let original = original_path(spool, &env.id);
@@ -470,6 +468,10 @@ async fn act(
             }
             apply_actions(&mut env, decision, cfg, raw);
             env.pipeline = "deliver".into();
+            // Logged before the envelope says `deliver`: from then on the
+            // delivery loop may finish it, and its result needs these rows.
+            let event = verdict_event(&env, decision, &recipients, verdict);
+            crate::state::record_verdict(pipeline, &event, &env, raw, plan.score).await;
             spool.update(&env).await.map_err(|err| err.to_string())?;
             if rewritten.is_some() {
                 let _ = tokio::fs::remove_file(&original).await;
@@ -554,16 +556,11 @@ async fn act(
             tracing::info!(id = %env.id, "discarded");
         }
     }
-    report(
-        pipeline,
-        &env,
-        decision,
-        &recipients,
-        verdict,
-        raw,
-        plan.score,
-    )
-    .await;
+    let event = verdict_event(&env, decision, &recipients, verdict);
+    if !matches!(verdict, Verdict::Deliver) {
+        crate::state::record_verdict(pipeline, &event, &env, raw, plan.score).await;
+    }
+    export::emit(event);
     Ok(())
 }
 
@@ -575,26 +572,33 @@ fn waits_for_sandbox(decision: &Decision) -> bool {
     decision.matched.iter().any(|matched| matched.id == rule)
 }
 
-/// Log and export the verdict that was applied to `recipients`.
-async fn report(
-    pipeline: &Pipeline,
+/// The event for a verdict applied to `recipients`.
+fn verdict_event(
     env: &Envelope,
     decision: &Decision,
     recipients: &[String],
     verdict: &Verdict,
-    raw: &[u8],
-    score: Option<f64>,
-) {
-    let event = currawong_integrations::export::Event::message_verdict(
+) -> Event {
+    Event::message_verdict(
         decision.tenant_id.as_deref().or(env.tenant_id.as_deref()),
         &env.id,
         env.direction,
         &env.mail_from,
         recipients,
         verdict,
-    );
-    crate::state::record_verdict(pipeline, &event, env, raw, score).await;
-    currawong_integrations::export::emit(event);
+    )
+}
+
+/// What became of a message the encrypt step finished: mail that could not
+/// be encrypted was held.
+fn applied_verdict(quarantine: &QuarantineStore, done: &Envelope) -> Verdict {
+    if done.pipeline == "quarantine" {
+        Verdict::Quarantine {
+            reason: quarantine.reason(done.id.as_str()).unwrap_or_default(),
+        }
+    } else {
+        Verdict::Deliver
+    }
 }
 
 /// Bounce only to senders we can stand behind: our own authenticated users,

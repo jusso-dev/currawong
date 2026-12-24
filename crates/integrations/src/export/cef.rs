@@ -111,6 +111,7 @@ fn extension(event: &Event) -> (&'static str, Vec<(&'static str, String)>) {
         }
         EventKind::MessageRemediated {
             message_id,
+            mail_from,
             recipient,
             provider,
             outcome,
@@ -120,10 +121,12 @@ fn extension(event: &Event) -> (&'static str, Vec<(&'static str, String)>) {
             message(&mut ext, message_id);
             ext.push(("act", "remediate".into()));
             ext.push(("outcome", outcome.clone()));
-            ext.push(("suser", requested_by.clone()));
+            ext.push(("suser", mail_from.clone()));
             ext.push(("duser", recipient.clone()));
             ext.push(("cs3Label", "provider".into()));
             ext.push(("cs3", provider.clone()));
+            ext.push(("cs5Label", "requestedBy".into()));
+            ext.push(("cs5", requested_by.clone()));
             if let Some(reason) = reason {
                 ext.push(("reason", reason.clone()));
             }

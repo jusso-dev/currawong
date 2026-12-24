@@ -230,10 +230,11 @@ Official ClamAV signatures are the baseline only. See `docs/adr/0005-malware-eng
 `cargo test -p currawong-store`, `cargo test -p currawong-testkit --test state` and `cargo test -p currawong-smtp --test delivery observer` cover it.
 
 - One SQLite file (`state.database`, WAL, mode 0600) holds the message log, the recipient directory, the audit log and sealed secrets. `currawong-core` and the parser worker do not link SQLite.
-- The message log has one row per recipient: envelope sender, subject, `Message-ID`, verdict, reason and delivery result, never content. Rows are written after the verdict is applied, and a failed write is logged and does not hold up mail. S/MIME and portal copies are delivered under derived ids, so the original's row shows the verdict but no delivery result.
+- The message log has one row per recipient: envelope sender, subject, `Message-ID`, verdict, reason and delivery result, never content. Rows are written before a message is handed to the delivery loop, so its result always has a row to land on, and a failed write is logged and does not hold up mail. An address a redirect or bcc policy added gets its own row (`added by policy`). S/MIME and portal copies are delivered under derived ids, so the original's row shows the verdict but no delivery result.
 - The verdict event now carries the recipient's tenant for inbound mail (it was empty before), reports the verdict that was applied when a message was held after too many deferrals, and is emitted for encrypted mail too.
 - The audit log is a chain of HMAC-SHA256 values keyed from `state.key_path`, with a MACed head record. Tests change every field, delete rows from the middle and the end, and move the head. Someone who holds the key, or who restores a complete older copy of the file, is not detected; export `admin_action` events to a SIEM for that.
-- `recipients.validate` refuses unknown addresses at `RCPT TO` only for domains the directory covers. A directory that cannot be read refuses nothing.
+- `recipients.validate` refuses unknown local addresses at `RCPT TO`, from outside senders and authenticated ones alike, only for domains the directory covers. A directory that cannot be read refuses nothing.
+- On a Mac with Microsoft Defender, tests that write the EICAR string to disk (`extracted_parts_are_sent_to_clamd`, and the two `yara_matches_*` pipeline tests) fail with "Operation not permitted", because Defender blocks the file. They pass in CI on Linux.
 
 ## Attachment sandbox and language model check (#28, #32)
 
@@ -255,11 +256,6 @@ Not run, and why:
 - A real CAPE. None was available. The client was written from the upstream source as of December 2026, because CAPE's published API page describes an API it has retired. Before relying on it, submit a harmless document and an EICAR file and check that `currawong_sandbox_results_total` moves.
 - A real model, so the prompt's accuracy and its resistance to instructions inside a message are not measured. The tests prove what an answer can do to a score, not that the answers are good. `response_format` support differs between servers; one that ignores it is likely to give replies that are rejected.
 - `wiremock`, which issue #32 suggests: the tests use `axum`, already in the tree, and bind port 0.
-
-The full `cargo test --workspace` run for this change had four failures on the development Mac, none caused by it:
-
-- `extracted_parts_are_sent_to_clamd`, `yara_matches_through_the_isolated_worker` and `yara_matches_reach_the_report_and_policy`: Microsoft Defender blocks and deletes files that hold the EICAR string, so the daemon cannot open the extracted part. The first was also run from a binary built before the change and fails the same way.
-- `sighup_swaps_the_certificate_without_dropping_the_listener`: its configuration has no `[state]` section, so the daemon tries to create `/var/lib/currawong`. It passes with `CURRAWONG_STATE__DATABASE` and `CURRAWONG_STATE__KEY_PATH` pointing at a writable directory.
 
 Known limits:
 

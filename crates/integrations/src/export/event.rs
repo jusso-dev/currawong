@@ -59,6 +59,8 @@ pub enum EventKind {
     /// A delivered copy was removed from a mailbox, or could not be.
     MessageRemediated {
         message_id: String,
+        /// The envelope sender.
+        mail_from: String,
         recipient: String,
         /// `m365`, `google_workspace` or `exchange_ews`.
         provider: String,
@@ -245,6 +247,7 @@ pub(crate) mod tests {
                 1_792_195_500,
                 EventKind::MessageRemediated {
                     message_id: "01JA00000000000000000000M1".into(),
+                    mail_from: "billing@example.net".into(),
                     recipient: "ap@example.com.au".into(),
                     provider: "m365".into(),
                     outcome: "removed".into(),
