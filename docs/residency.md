@@ -17,6 +17,8 @@ The default CIDRs are loopback plus every RFC 1918 range (`10.0.0.0/8`, `172.16.
 - `scanner.clamd.address`. clamd receives whole messages. It must be `unix:/path` or `tcp:<ip>:<port>`; a TCP address must be loopback or inside an allowed CIDR, so `tcp:8.8.8.8:3310` fails even when set through `CURRAWONG_SCANNER__CLAMD__ADDRESS`.
 - `residency.content_endpoints`: sandbox, LLM, object store and webhook URLs. A `us-east-1` bucket fails.
 
+- `[mailboxes]`: the base URL of every Microsoft 365, Google Workspace and Exchange Server connection. Graph and Google are global services, so each needs an override, and the error prints the one to add.
+
 ## Resolving and pinning
 
 `ResidencyGuard::resolve(&url)` checks the URL, resolves it and returns the one `SocketAddr` to connect to. `ResidencyGuard::pin(&url, &resolved)` does the same for addresses a caller resolved itself.

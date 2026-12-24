@@ -21,7 +21,7 @@ Every event is a JSON object with these common fields and a `type` tag.
 | `quarantine_release` | `message_id`, `released_by`, `rcpt_to` (array) |
 | `admin_action` | `actor`, `action`, `target` |
 | `verdict_changed` | `message_id`, `from`, `to`, `changed_by` |
-| `message_remediated` | `message_id`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
+| `message_remediated` | `message_id`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`; `none` when the job failed before one was chosen), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
 | `routing_loop` | `mail_from`, `rcpt_to` (array), `remote_ip`, `own_hops`, `total_hops` |
 | `exchange_health_changed` | `host`, `healthy` (boolean), `detail` |
 
@@ -166,4 +166,6 @@ token_file = "/etc/currawong/wedgetail.token"
 | --- | --- |
 | `message_verdict` | The scheduler, after each verdict is applied (deliver, quarantine hold, reject, discard, defer). Split messages emit one per recipient group |
 | `admin_action` | `policy.reload` when the policy files or database change. Actor is `policy-store` until the admin API exists |
-| `quarantine_release`, `url_click`, `verdict_changed`, other admin actions | Not yet: release, click-time protection and the admin API are not built. TODO hooks are in `crates/quarantine`, `crates/scan/src/url_rewrite.rs` and `crates/admin` |
+| `verdict_changed` | `currawong_integrations::remediation`, when a verdict changes after delivery or an administrator removes delivered mail. One per tenant |
+| `message_remediated` | The same, once per recipient when a removal is finished: `removed`, `not_found` or `failed` |
+| `quarantine_release`, `url_click`, other admin actions | Not yet: release, click-time protection and the admin API are not built. TODO hooks are in `crates/quarantine`, `crates/scan/src/url_rewrite.rs` and `crates/admin` |

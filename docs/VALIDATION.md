@@ -234,3 +234,33 @@ Official ClamAV signatures are the baseline only. See `docs/adr/0005-malware-eng
 - The verdict event now carries the recipient's tenant for inbound mail (it was empty before), reports the verdict that was applied when a message was held after too many deferrals, and is emitted for encrypted mail too.
 - The audit log is a chain of HMAC-SHA256 values keyed from `state.key_path`, with a MACed head record. Tests change every field, delete rows from the middle and the end, and move the head. Someone who holds the key, or who restores a complete older copy of the file, is not detected; export `admin_action` events to a SIEM for that.
 - `recipients.validate` refuses unknown addresses at `RCPT TO` only for domains the directory covers. A directory that cannot be read refuses nothing.
+
+## Mailbox platforms and post-delivery removal (#41, #51)
+
+Covered by `cargo test -p currawong-integrations --features ews`, `cargo test -p currawong-testkit --test remediation`, `cargo test -p currawongd --test remediation`, `cargo test -p currawong-core mailboxes`, `cargo test -p currawong-classify --test bec` and `pwsh -NoProfile -File scripts/m365/test-connectors.ps1`.
+
+**Not run against a real service.** No Microsoft 365 tenant, Google Workspace or Exchange Server was available. Every provider test talks HTTPS to an in-process server written from the vendors' documentation, so the tests prove what the gateway sends and how it treats each reply, not that the vendor accepts it. Check these on a live system first:
+
+- Graph matches `proxyAddresses/any(p:p eq 'smtp:...')` without regard to case, so that a primary address (stored as `SMTP:`) is found. The fake assumes it does. The fallback is a lookup by sign-in name.
+- Whether Graph's `/messages` covers hidden folders is not documented. The provider handles both, and the fake takes the harder case.
+- Exchange Server accepts `MoveItem` into `recoverableitemsdeletions`, and `CreateFolder` with `PidTagAttributeHidden`. The replies in `testdata/ews/` were written from Microsoft's EWS reference, not captured.
+- What an on-premises server answers when asked to act as a mailbox that has moved to Exchange Online. `ErrorNonExistentMailbox` is assumed. Any other answer means the job is retried and ends as `failed`, not that Graph is asked.
+
+What the tests show:
+
+- Clawback through the fake Graph moves the message out of all three recipients' mailboxes, updates the message log, and writes one audit row and one `message_remediated` event each. A second change asks nothing of the platform. The EWS equivalent finds the message by `PidTagInternetMessageId` in a nested folder and moves it for each of two recipients.
+- Jobs survive a restart: the state file is closed after a failed attempt and reopened with a new engine, which finishes the removal. A crash was not simulated. A crash between the platform's move and our write repeats the attempt, which finds the copy already in quarantine; in `recoverable_items` mode it reports `not_found` and says an earlier attempt may have removed it.
+- One platform being down costs a tenant at most four attempts per round, and another tenant's removal finishes in the same pass.
+- Only items whose Message-ID is exactly the one asked for are removed, checked again after the platform's own search. A copy that arrived more than an hour before the gateway took the message in is left alone. Within that hour, a sender who reuses the Message-ID of a message they know about can still have that message moved to quarantine too.
+- A directory sync that fails on any page, cannot see aliases, or finds nobody in the tenant's domains leaves the previous list. A guest from another tenant's domain does not make the directory answer for that domain.
+- With `ews` off, `strings` finds no `ExchangeImpersonation` in the `currawongd` binary, and it does with the feature on (debug builds, macOS). A configuration with `mailboxes.exchange_ews` is then refused. The release image was not built, so its size with the feature is not measured.
+- Secrets, tokens and passwords do not appear in the errors and `Debug` output the tests provoke.
+- The connector script was parsed and run with stand-in cmdlets, and the rendered impersonation script was parsed. Neither was run against Exchange.
+
+Known limits:
+
+- A verdict that changes while the message is still in the spool does not stop its delivery, and it is not removed afterwards.
+- Nothing in the daemon reports a changed verdict yet. The sandbox, click-time checks and admin pages call `Remediator` through `currawong_core::VerdictSink`.
+- S/MIME and portal copies are delivered under derived ids, so removal does not find them from the original's id.
+- Mail from Microsoft 365 out through the gateway is not safe to turn on: the gateway cannot tell one Microsoft 365 customer from another. The script leaves that connector disabled (`docs/integrations/m365.md`).
+- No restore: putting a message back is done by hand.
