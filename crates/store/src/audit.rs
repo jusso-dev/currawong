@@ -8,6 +8,7 @@ use rusqlite::{params, types::Value as Sql, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::sync::Arc;
+use utoipa::ToSchema;
 use zeroize::Zeroizing;
 
 const MIGRATIONS: Migrations = &[(
@@ -39,7 +40,7 @@ const MIGRATIONS: Migrations = &[(
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// Something that happened. Never put a secret or message content in `details`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AuditEntry {
     /// A user's address or account name, or `system`.
     pub actor: String,
@@ -48,6 +49,7 @@ pub struct AuditEntry {
     pub action: String,
     pub target: String,
     #[serde(default)]
+    #[schema(value_type = Object)]
     pub details: serde_json::Value,
 }
 
@@ -68,7 +70,7 @@ impl AuditEntry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct AuditRow {
     pub id: i64,
     /// Unix seconds.

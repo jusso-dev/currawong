@@ -1,0 +1,838 @@
+//! Policies, domains and tenants.
+use super::{back_to, link, page, segment, tenant_choices, text, when, Ctx, For, Page, When};
+use crate::{
+    auth::Actor,
+    error::ApiError,
+    rbac::Permission,
+    routes::{domains, policies, tenants},
+    state::AppState,
+};
+use askama::Template;
+use axum::{
+    extract::{Multipart, Path, Query, State},
+    http::header,
+    response::IntoResponse,
+    Form,
+};
+use currawong_core::config::{DomainRoute, ExchangeVersion, MailboxPlatform};
+use currawong_policy::{Policy, PolicySet};
+use currawong_quarantine::Role;
+use currawong_store::{Tenant, TenantKind};
+use serde::Deserialize;
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct At {
+    pub tenant: String,
+    pub done: Option<String>,
+}
+
+impl At {
+    fn owner(&self) -> policies::Owner {
+        policies::Owner {
+            tenant: text(&Some(self.tenant.clone())),
+        }
+    }
+
+    fn tenant(&self) -> domains::Tenant {
+        domains::Tenant {
+            tenant: text(&Some(self.tenant.clone())),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- policies
+
+struct PolicyLine {
+    id: String,
+    href: String,
+    scope: String,
+    priority: i64,
+    enabled: bool,
+    dry_run: bool,
+    actions: String,
+}
+
+/// An action or scope as its TOML value reads.
+fn words(value: &impl serde::Serialize) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(text)) => text.replace('_', " "),
+        Ok(serde_json::Value::Object(map)) => map
+            .iter()
+            .map(|(name, value)| match value {
+                serde_json::Value::String(text) => format!("{} {text}", name.replace('_', " ")),
+                serde_json::Value::Object(inner) => {
+                    let inner: Vec<String> = inner
+                        .values()
+                        .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                        .collect();
+                    format!("{} {}", name.replace('_', " "), inner.join(" "))
+                }
+                other => format!("{} {other}", name.replace('_', " ")),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => String::new(),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "ui/policies.html")]
+struct PoliciesPage {
+    ctx: Ctx,
+    tenant: String,
+    tenants: Vec<Tenant>,
+    /// Platform policies are being shown.
+    platform: bool,
+    can_choose_platform: bool,
+    rows: Vec<PolicyLine>,
+    editable: bool,
+    can_write: bool,
+    new_href: String,
+}
+
+pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Query<At>) -> Page {
+    let owner = at.owner();
+    let found = policies::all(&state, &actor, &owner).await.on(&actor)?;
+    let shown = owner.tenant.clone().or(actor.tenant_id.clone());
+    let editable = policies::editable(&state);
+    Ok(page(&PoliciesPage {
+        ctx: Ctx::new(&actor, "Policies", "/policies").done(at.done.as_deref()),
+        tenants: tenant_choices(&state, &actor).await.on(&actor)?,
+        platform: shown.is_none(),
+        can_choose_platform: actor.tenant_id.is_none(),
+        rows: found
+            .iter()
+            .map(|policy| PolicyLine {
+                id: policy.id.clone(),
+                href: link(
+                    "/policies/edit",
+                    &[("id", &policy.id), ("tenant", &at.tenant)],
+                ),
+                scope: words(&policy.scope),
+                priority: policy.priority,
+                enabled: policy.enabled,
+                dry_run: policy.dry_run,
+                actions: policy
+                    .actions
+                    .iter()
+                    .map(words)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            })
+            .collect(),
+        editable,
+        can_write: editable && actor.can(Permission::PoliciesWrite),
+        new_href: link("/policies/edit", &[("tenant", &at.tenant)]),
+        tenant: at.tenant,
+    }))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct EditQuery {
+    pub id: String,
+    pub tenant: String,
+}
+
+#[derive(Template)]
+#[template(path = "ui/policy.html")]
+struct PolicyPage {
+    ctx: Ctx,
+    id: String,
+    tenant: String,
+    toml: String,
+    new: bool,
+    can_write: bool,
+    error: Option<String>,
+}
+
+const NEW_POLICY: &str = r#"id = "hold-large-outbound"
+scope = "tenant"
+priority = 100
+# Try it first: matches are explained but nothing changes.
+dry_run = true
+
+conditions = [
+  { direction = "outbound" },
+  { sender = "*" },
+]
+actions = [
+  { quarantine = "policy" },
+]
+"#;
+
+fn one_policy(toml: &str) -> Result<Policy, ApiError> {
+    // As a pack with one entry, so the errors name the field and line.
+    let pack = format!("[[policy]]\n{toml}");
+    let mut set: PolicySet =
+        toml::from_str(&pack).map_err(|err| ApiError::Invalid(err.to_string()))?;
+    if set.policies.len() != 1 {
+        return Err(ApiError::Invalid("enter one policy at a time".into()));
+    }
+    Ok(set.policies.remove(0))
+}
+
+pub async fn edit_policy(
+    State(state): State<AppState>,
+    actor: Actor,
+    Query(query): Query<EditQuery>,
+) -> Page {
+    let owner = policies::Owner {
+        tenant: text(&Some(query.tenant.clone())),
+    };
+    let new = query.id.is_empty();
+    let toml = if new {
+        match owner.tenant.is_none() && actor.tenant_id.is_none() {
+            true => NEW_POLICY.replace("scope = \"tenant\"", "scope = \"global\""),
+            false => NEW_POLICY.to_string(),
+        }
+    } else {
+        let mut policy = policies::one(&state, &actor, &owner, &query.id)
+            .await
+            .on(&actor)?;
+        // Implied by whose policy it is.
+        policy.tenant_id = None;
+        let text = toml::to_string_pretty(&policy).map_err(ApiError::internal);
+        text.on(&actor)?
+    };
+    Ok(page(&PolicyPage {
+        ctx: Ctx::new(
+            &actor,
+            if new { "New policy" } else { "Policy" },
+            "/policies",
+        ),
+        id: query.id,
+        tenant: query.tenant,
+        toml,
+        new,
+        can_write: policies::editable(&state) && actor.can(Permission::PoliciesWrite),
+        error: None,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct PolicyForm {
+    toml: String,
+    /// The policy being edited; empty for a new one.
+    #[serde(default)]
+    was: String,
+    #[serde(default)]
+    tenant: String,
+}
+
+pub async fn save_policy(
+    State(state): State<AppState>,
+    actor: Actor,
+    Form(form): Form<PolicyForm>,
+) -> Page {
+    let owner = policies::Owner {
+        tenant: text(&Some(form.tenant.clone())),
+    };
+    let saved = async {
+        let policy = one_policy(&form.toml)?;
+        let exists = policies::all(&state, &actor, &owner)
+            .await?
+            .iter()
+            .any(|other| other.id == policy.id);
+        if exists && form.was != policy.id {
+            return Err(ApiError::Conflict(format!(
+                "a policy called {} already exists",
+                policy.id
+            )));
+        }
+        let id = policy.id.clone();
+        policies::save(&state, &actor, &owner, policy).await?;
+        // A changed id is a rename: the old one goes once the new is saved.
+        if !form.was.is_empty() && form.was != id {
+            policies::erase(&state, &actor, &owner, form.was.clone()).await?;
+        }
+        Ok(())
+    }
+    .await;
+    match saved {
+        Ok(()) => Ok(back_to(
+            &link("/policies", &[("tenant", &form.tenant)]),
+            "saved",
+        )),
+        // Keep what was typed.
+        Err(err @ (ApiError::Invalid(_) | ApiError::Conflict(_))) => Ok(super::with_status(
+            err.status(),
+            &PolicyPage {
+                ctx: Ctx::new(&actor, "Policy", "/policies"),
+                new: form.was.is_empty(),
+                id: form.was,
+                tenant: form.tenant,
+                toml: form.toml,
+                can_write: true,
+                error: Some(err.message()),
+            },
+        )),
+        Err(err) => Err(err).on(&actor),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DeletePolicy {
+    id: String,
+    #[serde(default)]
+    tenant: String,
+}
+
+pub async fn delete_policy(
+    State(state): State<AppState>,
+    actor: Actor,
+    Form(form): Form<DeletePolicy>,
+) -> Page {
+    let owner = policies::Owner {
+        tenant: text(&Some(form.tenant.clone())),
+    };
+    policies::erase(&state, &actor, &owner, form.id)
+        .await
+        .on(&actor)?;
+    Ok(back_to(
+        &link("/policies", &[("tenant", &form.tenant)]),
+        "deleted",
+    ))
+}
+
+// ----------------------------------------------------------------- domains
+
+struct DomainLine {
+    domain: String,
+    href: String,
+    tenant: String,
+    state: &'static str,
+    kind: &'static str,
+    route: String,
+}
+
+fn route_text(route: &DomainRoute) -> String {
+    match &route.platform {
+        Some(MailboxPlatform::ExchangeOnPrem {
+            version,
+            mailbox_hosts,
+            ..
+        }) => format!("{}: {}", version.label(), mailbox_hosts.join(", ")),
+        Some(MailboxPlatform::M365) => format!("Microsoft 365: {}", route.next_hop),
+        Some(MailboxPlatform::GoogleWorkspace) => format!("Google Workspace: {}", route.next_hop),
+        None => route.next_hop.clone(),
+    }
+}
+
+fn domain_state(info: &domains::DomainInfo) -> (&'static str, &'static str) {
+    if info.active {
+        ("Active", "good")
+    } else if info.source == "file" {
+        ("Suspended", "bad")
+    } else if info.verified_at.is_none() {
+        ("Unverified", "wait")
+    } else if info.route.is_none() {
+        ("Needs a mail server", "wait")
+    } else {
+        ("Ready to activate", "wait")
+    }
+}
+
+#[derive(Template)]
+#[template(path = "ui/domains.html")]
+struct DomainsPage {
+    ctx: Ctx,
+    tenants: Vec<Tenant>,
+    rows: Vec<DomainLine>,
+    can_write: bool,
+}
+
+pub async fn domains(State(state): State<AppState>, actor: Actor, Query(at): Query<At>) -> Page {
+    let scope = actor.narrow(at.owner().tenant.as_deref()).on(&actor)?;
+    let rows = domains::all(&state, scope).await.on(&actor)?;
+    Ok(page(&DomainsPage {
+        ctx: Ctx::new(&actor, "Domains", "/domains").done(at.done.as_deref()),
+        tenants: tenant_choices(&state, &actor).await.on(&actor)?,
+        rows: rows
+            .into_iter()
+            .map(|info| {
+                let (state, kind) = domain_state(&info);
+                let tenant = info.tenant_id.unwrap_or_default();
+                DomainLine {
+                    href: link(
+                        &format!("/domains/{}", segment(&info.domain)),
+                        &[("tenant", &tenant)],
+                    ),
+                    domain: info.domain,
+                    tenant,
+                    state,
+                    kind,
+                    route: info.route.as_ref().map(route_text).unwrap_or_default(),
+                }
+            })
+            .collect(),
+        can_write: actor.can(Permission::DomainsWrite),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct AddDomain {
+    domain: String,
+    #[serde(default)]
+    tenant: String,
+}
+
+fn domain_path(domain: &str, tenant: &str) -> String {
+    link(
+        &format!("/domains/{}", segment(domain)),
+        &[("tenant", tenant)],
+    )
+}
+
+pub async fn add_domain(
+    State(state): State<AppState>,
+    actor: Actor,
+    Form(form): Form<AddDomain>,
+) -> Page {
+    let new = domains::NewDomain {
+        domain: form.domain,
+        tenant: text(&Some(form.tenant)),
+    };
+    let made = domains::claim(&state, &actor, new).await.on(&actor)?;
+    let tenant = made.tenant_id.unwrap_or_default();
+    Ok(back_to(&domain_path(&made.domain, &tenant), "added"))
+}
+
+/// The route form, filled in from the current route.
+#[derive(Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct RouteForm {
+    pub tenant: String,
+    /// `smtp`, `m365`, `google_workspace` or `exchange_onprem`.
+    pub platform: String,
+    pub next_hop: String,
+    pub exchange_version: String,
+    /// One host per line.
+    pub mailbox_hosts: String,
+    pub tls_cert_name: String,
+}
+
+impl RouteForm {
+    fn from_route(route: Option<&DomainRoute>, tenant: &str) -> Self {
+        let mut form = Self {
+            tenant: tenant.into(),
+            platform: "m365".into(),
+            exchange_version: "2019".into(),
+            ..Self::default()
+        };
+        let Some(route) = route else {
+            return form;
+        };
+        form.next_hop = route.next_hop.clone();
+        form.platform = match &route.platform {
+            None => "smtp",
+            Some(MailboxPlatform::M365) => "m365",
+            Some(MailboxPlatform::GoogleWorkspace) => "google_workspace",
+            Some(MailboxPlatform::ExchangeOnPrem { .. }) => "exchange_onprem",
+        }
+        .into();
+        if let Some(MailboxPlatform::ExchangeOnPrem {
+            version,
+            mailbox_hosts,
+            tls_cert_name,
+            ..
+        }) = &route.platform
+        {
+            form.exchange_version = match version {
+                ExchangeVersion::Ex2016 => "2016",
+                ExchangeVersion::Ex2019 => "2019",
+                ExchangeVersion::Se => "se",
+            }
+            .into();
+            form.mailbox_hosts = mailbox_hosts.join("\n");
+            form.tls_cert_name = tls_cert_name.clone();
+        }
+        form
+    }
+
+    /// The fields of `[[domains.routes]]`, keeping what this form does not
+    /// show (certificate files, for example) from the current route.
+    fn fields(&self, current: Option<&DomainRoute>) -> serde_json::Map<String, serde_json::Value> {
+        let mut fields = current
+            .filter(|_| self.platform == "exchange_onprem")
+            .and_then(|route| serde_json::to_value(route).ok())
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default();
+        if self.platform != "smtp" {
+            fields.insert("mailbox_platform".into(), self.platform.clone().into());
+        }
+        if self.platform == "exchange_onprem" {
+            let hosts: Vec<&str> = self
+                .mailbox_hosts
+                .split(['\n', ',', ' '])
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .collect();
+            fields.insert(
+                "exchange_version".into(),
+                self.exchange_version.clone().into(),
+            );
+            fields.insert("mailbox_hosts".into(), hosts.into());
+            fields.insert("tls_cert_name".into(), self.tls_cert_name.trim().into());
+        } else {
+            fields.insert("next_hop".into(), self.next_hop.trim().into());
+        }
+        fields
+    }
+}
+
+#[derive(Template)]
+#[template(path = "ui/domain.html")]
+struct DomainPage {
+    ctx: Ctx,
+    domain: String,
+    tenant: String,
+    state: &'static str,
+    kind: &'static str,
+    managed: bool,
+    txt_name: String,
+    txt_value: String,
+    verified: Option<When>,
+    active: bool,
+    route: Option<String>,
+    form: RouteForm,
+    can_write: bool,
+    path: String,
+    gateway: String,
+}
+
+pub async fn domain(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(domain): Path<String>,
+    Query(at): Query<At>,
+) -> Page {
+    let info = domains::one(&state, &actor, &at.tenant(), &domain)
+        .await
+        .on(&actor)?;
+    let (label, kind) = domain_state(&info);
+    let tenant = info.tenant_id.clone().unwrap_or_default();
+    Ok(page(&DomainPage {
+        ctx: Ctx::new(&actor, info.domain.clone(), "/domains").done(at.done.as_deref()),
+        state: label,
+        kind,
+        managed: info.source == "file",
+        txt_name: info.txt_name.unwrap_or_default(),
+        txt_value: info.txt_value.unwrap_or_default(),
+        verified: info.verified_at.map(when),
+        active: info.active,
+        route: info.route.as_ref().map(route_text),
+        form: RouteForm::from_route(info.route.as_ref(), &tenant),
+        can_write: actor.can(Permission::DomainsWrite) && info.source == "admin",
+        path: format!("/domains/{}", segment(&info.domain)),
+        gateway: state.cfg.gateway.hostname.clone(),
+        domain: info.domain,
+        tenant,
+    }))
+}
+
+pub async fn verify_domain(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(domain): Path<String>,
+    Form(at): Form<At>,
+) -> Page {
+    domains::prove(&state, &actor, &at.tenant(), &domain)
+        .await
+        .on(&actor)?;
+    Ok(back_to(&domain_path(&domain, &at.tenant), "verified"))
+}
+
+pub async fn route_domain(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(domain): Path<String>,
+    Form(form): Form<RouteForm>,
+) -> Page {
+    let at = At {
+        tenant: form.tenant.clone(),
+        done: None,
+    };
+    let current = domains::one(&state, &actor, &at.tenant(), &domain)
+        .await
+        .on(&actor)?;
+    let fields = form.fields(current.route.as_ref());
+    domains::route_to(&state, &actor, &at.tenant(), &domain, fields)
+        .await
+        .on(&actor)?;
+    Ok(back_to(&domain_path(&domain, &form.tenant), "routed"))
+}
+
+pub async fn activate_domain(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(domain): Path<String>,
+    Form(at): Form<At>,
+) -> Page {
+    domains::switch(&state, &actor, &at.tenant(), &domain, true)
+        .await
+        .on(&actor)?;
+    Ok(back_to(&domain_path(&domain, &at.tenant), "active"))
+}
+
+pub async fn deactivate_domain(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(domain): Path<String>,
+    Form(at): Form<At>,
+) -> Page {
+    domains::switch(&state, &actor, &at.tenant(), &domain, false)
+        .await
+        .on(&actor)?;
+    Ok(back_to(&domain_path(&domain, &at.tenant), "inactive"))
+}
+
+pub async fn remove_domain(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(domain): Path<String>,
+    Form(at): Form<At>,
+) -> Page {
+    domains::drop_claim(&state, &actor, &at.tenant(), &domain)
+        .await
+        .on(&actor)?;
+    Ok(back_to("/domains", "removed"))
+}
+
+// ----------------------------------------------------------------- tenants
+
+struct TenantLine {
+    tenant: Tenant,
+    href: String,
+}
+
+#[derive(Template)]
+#[template(path = "ui/tenants.html")]
+struct TenantsPage {
+    ctx: Ctx,
+    rows: Vec<TenantLine>,
+    msps: Vec<Tenant>,
+    can_write: bool,
+    platform: bool,
+}
+
+pub async fn tenants(State(state): State<AppState>, actor: Actor, Query(at): Query<At>) -> Page {
+    let rows = tenants::all(&state, actor.scope.clone()).await.on(&actor)?;
+    let msps = rows
+        .iter()
+        .filter(|tenant| tenant.kind == TenantKind::Msp)
+        .cloned()
+        .collect();
+    Ok(page(&TenantsPage {
+        ctx: Ctx::new(&actor, "Tenants", "/tenants").done(at.done.as_deref()),
+        rows: rows
+            .into_iter()
+            .map(|tenant| TenantLine {
+                href: format!("/tenants/{}", segment(&tenant.id)),
+                tenant,
+            })
+            .collect(),
+        msps,
+        can_write: actor.can(Permission::TenantsWrite),
+        platform: actor.role == Role::PlatformAdmin,
+    }))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct TenantForm {
+    id: String,
+    name: String,
+    kind: String,
+    parent_id: String,
+    /// One network per line.
+    networks: String,
+    suspended: Option<String>,
+}
+
+impl TenantForm {
+    fn networks(&self) -> Vec<String> {
+        self.networks
+            .split(['\n', ',', ' '])
+            .map(str::trim)
+            .filter(|net| !net.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+pub async fn add_tenant(
+    State(state): State<AppState>,
+    actor: Actor,
+    Form(form): Form<TenantForm>,
+) -> Page {
+    let new = tenants::CreateTenant {
+        trusted_cidrs: form.networks(),
+        kind: Some(match form.kind.as_str() {
+            "msp" => TenantKind::Msp,
+            _ => TenantKind::Customer,
+        }),
+        parent_id: text(&Some(form.parent_id)),
+        id: form.id,
+        name: form.name,
+    };
+    let made = tenants::add(&state, &actor, new).await.on(&actor)?;
+    Ok(back_to(&format!("/tenants/{}", segment(&made.id)), "added"))
+}
+
+#[derive(Template)]
+#[template(path = "ui/tenant.html")]
+struct TenantPage {
+    ctx: Ctx,
+    tenant: Tenant,
+    networks: String,
+    branding: currawong_store::Branding,
+    text_colour: &'static str,
+    inherited: bool,
+    has_logo: bool,
+    can_write: bool,
+    can_brand: bool,
+    platform: bool,
+    own: bool,
+    created: When,
+}
+
+pub async fn tenant(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Query(at): Query<At>,
+) -> Page {
+    let tenant = tenants::one(&state, &actor, &id).await.on(&actor)?;
+    let look = tenants::look(&state, &actor, &id).await.on(&actor)?;
+    Ok(page(&TenantPage {
+        ctx: Ctx::new(&actor, tenant.name.clone(), "/tenants").done(at.done.as_deref()),
+        networks: tenant.trusted_cidrs.join("\n"),
+        text_colour: look.branding.text_colour(),
+        has_logo: look.branding.logo.is_some(),
+        branding: look.branding,
+        inherited: look.inherited,
+        can_write: actor.can(Permission::TenantsWrite),
+        can_brand: actor.can(Permission::TenantSettings),
+        platform: actor.role == Role::PlatformAdmin,
+        own: actor.tenant_id.as_deref() == Some(tenant.id.as_str()),
+        created: when(tenant.created_at),
+        tenant,
+    }))
+}
+
+pub async fn save_tenant(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<TenantForm>,
+) -> Page {
+    let update = tenants::UpdateTenant {
+        // Only the platform's form shows networks.
+        trusted_cidrs: (actor.role == Role::PlatformAdmin).then(|| form.networks()),
+        suspended: Some(form.suspended.is_some()),
+        name: Some(form.name),
+    };
+    tenants::change(&state, &actor, &id, update)
+        .await
+        .on(&actor)?;
+    Ok(back_to(&format!("/tenants/{}", segment(&id)), "saved"))
+}
+
+pub async fn delete_tenant(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+) -> Page {
+    tenants::erase(&state, &actor, &id).await.on(&actor)?;
+    Ok(back_to("/tenants", "deleted"))
+}
+
+/// Colours, support address and an optional logo file in one form.
+pub async fn save_branding(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    mut form: Multipart,
+) -> Page {
+    let mut body = tenants::BrandingBody {
+        display_name: String::new(),
+        primary_colour: String::new(),
+        support_email: String::new(),
+        remove_logo: false,
+    };
+    let mut logo = Vec::new();
+    let read = async {
+        let bad = |_| ApiError::Invalid("the form could not be read".into());
+        while let Some(field) = form.next_field().await.map_err(bad)? {
+            match field.name().unwrap_or_default() {
+                "logo" => logo = field.bytes().await.map_err(bad)?.to_vec(),
+                "display_name" => body.display_name = field.text().await.map_err(bad)?,
+                "primary_colour" => body.primary_colour = field.text().await.map_err(bad)?,
+                "support_email" => body.support_email = field.text().await.map_err(bad)?,
+                "remove_logo" => body.remove_logo = true,
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    read.await.on(&actor)?;
+    tenants::brand(&state, &actor, &id, body).await.on(&actor)?;
+    if !logo.is_empty() {
+        tenants::brand_logo(&state, &actor, &id, logo)
+            .await
+            .on(&actor)?;
+    }
+    Ok(back_to(&format!("/tenants/{}", segment(&id)), "saved"))
+}
+
+pub async fn logo(State(state): State<AppState>, actor: Actor, Path(id): Path<String>) -> Page {
+    let look = tenants::look(&state, &actor, &id).await.on(&actor)?;
+    let Some(logo) = look.branding.logo else {
+        return Err(super::Failed(actor, ApiError::NotFound));
+    };
+    Ok(([(header::CONTENT_TYPE, logo.media_type)], logo.bytes).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_policy_is_edited_as_toml_and_errors_say_what_is_wrong() {
+        let policy = one_policy(&NEW_POLICY.replace("\"tenant\"", "\"global\"")).unwrap();
+        assert_eq!(policy.id, "hold-large-outbound");
+        assert!(policy.dry_run);
+        let err = one_policy("id = \"x\"\nactions = [\"explode\"]").unwrap_err();
+        assert!(err.message().contains("explode"), "{}", err.message());
+        assert!(one_policy("id = \"x\"\n[[policy]]\nid = \"y\"").is_err());
+        assert_eq!(words(&policy.actions[0]), "quarantine policy");
+    }
+
+    #[test]
+    fn the_route_form_round_trips_and_keeps_fields_it_does_not_show() {
+        let json = serde_json::json!({
+            "domain": "a.example", "mailbox_platform": "exchange_onprem",
+            "exchange_version": "se", "mailbox_hosts": ["ex1.a.example", "ex2.a.example"],
+            "tls_cert_name": "mail.a.example", "ca_file": "/etc/currawong/ca.pem",
+        });
+        let route: DomainRoute = serde_json::from_value(json).unwrap();
+        let form = RouteForm::from_route(Some(&route), "a");
+        assert_eq!(form.mailbox_hosts, "ex1.a.example\nex2.a.example");
+        let mut fields = form.fields(Some(&route));
+        assert_eq!(fields["ca_file"], "/etc/currawong/ca.pem");
+        fields.insert("domain".into(), "a.example".into());
+        let again: DomainRoute = serde_json::from_value(fields.into()).unwrap();
+        assert_eq!(again.platform, route.platform);
+
+        let cloud = RouteForm {
+            platform: "m365".into(),
+            next_hop: " a-example.mail.protection.outlook.com ".into(),
+            ..RouteForm::default()
+        };
+        let fields = cloud.fields(Some(&route));
+        assert_eq!(fields.len(), 2, "{fields:?}");
+        assert_eq!(fields["next_hop"], "a-example.mail.protection.outlook.com");
+    }
+}

@@ -1,0 +1,375 @@
+//! The web UI: server-rendered pages over the same functions the API uses.
+//! It works without JavaScript; htmx only updates lists while you type.
+pub mod access;
+pub mod mail;
+pub mod manage;
+pub mod sign_in;
+
+use super::{Method, Route};
+use crate::{
+    auth::Actor,
+    error::ApiError,
+    rbac::{self, Permission, Permission::*},
+    state::AppState,
+};
+use askama::Template;
+use axum::{
+    extract::Path,
+    http::{header, HeaderValue, StatusCode},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use time::{macros::format_description, OffsetDateTime};
+
+pub fn table() -> Vec<Route> {
+    table! {
+        get "/" OwnAccount mail::home;
+
+        get "/messages" MessagesRead mail::messages;
+        get "/messages/{id}" MessagesRead mail::message;
+        post "/messages/{id}/remove" MessagesRemove mail::remove_message;
+        get "/quarantine" QuarantineRead mail::quarantine;
+        get "/quarantine/{id}" QuarantineRead mail::held;
+        post "/quarantine/{id}/release" QuarantineAct mail::release;
+        post "/quarantine/{id}/delete" QuarantineAct mail::delete_held;
+        get "/reports" ReportsRead mail::reports;
+
+        get "/policies" PoliciesRead manage::policies;
+        get "/policies/edit" PoliciesRead manage::edit_policy;
+        post "/policies/edit" PoliciesWrite manage::save_policy;
+        post "/policies/delete" PoliciesWrite manage::delete_policy;
+        get "/domains" DomainsRead manage::domains;
+        post "/domains" DomainsWrite manage::add_domain;
+        get "/domains/{domain}" DomainsRead manage::domain;
+        post "/domains/{domain}/verify" DomainsWrite manage::verify_domain;
+        post "/domains/{domain}/route" DomainsWrite manage::route_domain;
+        post "/domains/{domain}/activate" DomainsWrite manage::activate_domain;
+        post "/domains/{domain}/deactivate" DomainsWrite manage::deactivate_domain;
+        post "/domains/{domain}/remove" DomainsWrite manage::remove_domain;
+        get "/tenants" TenantsRead manage::tenants;
+        post "/tenants" TenantsWrite manage::add_tenant;
+        get "/tenants/{id}" TenantsRead manage::tenant;
+        post "/tenants/{id}" TenantsWrite manage::save_tenant;
+        post "/tenants/{id}/delete" TenantsWrite manage::delete_tenant;
+        post "/tenants/{id}/branding" TenantSettings manage::save_branding;
+        get "/tenants/{id}/logo" TenantsRead manage::logo;
+
+        get "/users" UsersRead access::users;
+        post "/users" UsersWrite access::add_user;
+        get "/users/{id}" UsersRead access::user;
+        post "/users/{id}" UsersWrite access::save_user;
+        post "/users/{id}/reset" UsersWrite access::reset_user;
+        post "/users/{id}/delete" UsersWrite access::delete_user;
+        get "/audit" AuditRead access::audit;
+        get "/settings" PlatformRead access::settings;
+        get "/account" OwnAccount access::account;
+        post "/account/password" OwnAccount access::change_password;
+        post "/account/tokens" OwnAccount access::add_token;
+        post "/account/tokens/{id}/revoke" OwnAccount access::revoke_token;
+    }
+}
+
+// ------------------------------------------------------------------ layout
+
+pub struct NavItem {
+    pub href: &'static str,
+    pub label: &'static str,
+    pub current: bool,
+}
+
+/// What every signed-in page needs.
+pub struct Ctx {
+    pub title: String,
+    pub nav: Vec<NavItem>,
+    pub csrf: String,
+    pub email: String,
+    pub role: &'static str,
+    pub done: Option<&'static str>,
+}
+
+const NAV: [(&str, &str, Permission); 10] = [
+    ("/messages", "Messages", MessagesRead),
+    ("/quarantine", "Quarantine", QuarantineRead),
+    ("/policies", "Policies", PoliciesRead),
+    ("/domains", "Domains", DomainsRead),
+    ("/users", "Users", UsersRead),
+    ("/tenants", "Tenants", TenantsRead),
+    ("/reports", "Reports", ReportsRead),
+    ("/audit", "Audit log", AuditRead),
+    ("/settings", "Settings", PlatformRead),
+    ("/account", "Account", OwnAccount),
+];
+
+impl Ctx {
+    /// `here` is the navigation entry this page belongs to.
+    pub fn new(actor: &Actor, title: impl Into<String>, here: &str) -> Self {
+        let mut nav = Vec::new();
+        if actor.can(MessagesRead) {
+            nav.push(NavItem {
+                href: "/",
+                label: "Overview",
+                current: here == "/",
+            });
+        }
+        nav.extend(
+            NAV.into_iter()
+                .filter(|(_, _, permission)| actor.can(*permission))
+                .map(|(href, label, _)| NavItem {
+                    href,
+                    label,
+                    current: here == href,
+                }),
+        );
+        Self {
+            title: title.into(),
+            nav,
+            csrf: actor.csrf.clone(),
+            email: actor.email.clone(),
+            role: rbac::label(actor.role),
+            done: None,
+        }
+    }
+
+    /// The confirmation after a redirect. Only known codes show anything, so
+    /// a link cannot put words on the page.
+    pub fn done(mut self, code: Option<&str>) -> Self {
+        self.done = code.and_then(|code| {
+            Some(match code {
+                "released" => "Released. It will be delivered in the next pass.",
+                "deleted" => "Deleted.",
+                "saved" => "Saved.",
+                "removed" => "Removed.",
+                "added" => "Added.",
+                "removal" => "Removal queued. The result for each mailbox appears below.",
+                "verified" => "Ownership confirmed. Next, say where mail is delivered.",
+                "routed" => "Mail server saved. Activate the domain to start accepting mail.",
+                "active" => "The domain is active and accepts mail.",
+                "inactive" => "The domain no longer accepts mail.",
+                "password" => "Password changed. Other sessions were signed out.",
+                "revoked" => "Token revoked.",
+                _ => return None,
+            })
+        });
+        self
+    }
+}
+
+pub fn page(template: &impl Template) -> Response {
+    with_status(StatusCode::OK, template)
+}
+
+pub fn with_status(status: StatusCode, template: &impl Template) -> Response {
+    match template.render() {
+        Ok(html) => (status, Html(html)).into_response(),
+        Err(err) => {
+            tracing::error!(%err, "page did not render");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// After a form: 303, so a reload does not send it again.
+pub fn back_to(path: &str, done: &str) -> Response {
+    let join = if path.contains('?') { '&' } else { '?' };
+    Redirect::to(&format!("{path}{join}done={done}")).into_response()
+}
+
+/// One path segment.
+pub fn segment(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
+#[derive(Template)]
+#[template(path = "ui/error.html")]
+struct ErrorPage {
+    ctx: Option<Ctx>,
+    title: &'static str,
+    message: String,
+}
+
+pub fn error_page(actor: Option<&Actor>, err: &ApiError) -> Response {
+    let title = match err {
+        ApiError::NotFound => "Not found",
+        ApiError::Forbidden => "Not allowed",
+        ApiError::Unauthenticated => "Sign in",
+        ApiError::Invalid(_) | ApiError::Conflict(_) => "That did not work",
+        ApiError::TooManyRequests => "Too many attempts",
+        ApiError::Internal => "Something went wrong",
+    };
+    let page = ErrorPage {
+        ctx: actor.map(|actor| Ctx::new(actor, title, "")),
+        title,
+        message: err.message(),
+    };
+    with_status(err.status(), &page)
+}
+
+/// An error on a page for `actor`.
+pub struct Failed(pub Actor, pub ApiError);
+
+impl IntoResponse for Failed {
+    fn into_response(self) -> Response {
+        error_page(Some(&self.0), &self.1)
+    }
+}
+
+pub type Page = Result<Response, Failed>;
+
+/// Attach the actor to an error, so its page keeps their navigation.
+pub trait For<T> {
+    fn on(self, actor: &Actor) -> Result<T, Failed>;
+}
+
+impl<T> For<T> for Result<T, ApiError> {
+    fn on(self, actor: &Actor) -> Result<T, Failed> {
+        self.map_err(|err| Failed(actor.clone(), err))
+    }
+}
+
+// ------------------------------------------------------------------ values
+
+/// A time for people. The machine-readable form lets `app.js` show it in
+/// the reader's own time zone.
+#[derive(Clone)]
+pub struct When {
+    pub iso: String,
+    pub text: String,
+}
+
+pub fn when(at: i64) -> When {
+    let time = OffsetDateTime::from_unix_timestamp(at).unwrap_or(OffsetDateTime::UNIX_EPOCH);
+    let text = time
+        .format(format_description!(
+            "[day padding:none] [month repr:short] [year] [hour]:[minute] UTC"
+        ))
+        .unwrap_or_default();
+    let iso = time
+        .format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second]Z"
+        ))
+        .unwrap_or_default();
+    When { iso, text }
+}
+
+/// `1234567` as `1,234,567`.
+pub fn grouped(count: i64) -> String {
+    let digits = count.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+pub fn verdict_label(verdict: &str) -> &'static str {
+    match verdict {
+        "deliver" => "Delivered",
+        "quarantine" => "Quarantined",
+        "reject" => "Rejected",
+        "discard" => "Discarded",
+        "defer" => "Deferred",
+        _ => "Unknown",
+    }
+}
+
+/// A date from a form, as Unix seconds at the start or end of that day, UTC.
+pub fn day(text: Option<&str>, end: bool) -> Result<Option<i64>, ApiError> {
+    let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let date = time::Date::parse(text, format_description!("[year]-[month]-[day]"))
+        .map_err(|_| ApiError::Invalid(format!("{text:?} is not a date like 2026-12-24")))?;
+    let start = date.midnight().assume_utc().unix_timestamp();
+    Ok(Some(if end { start + 86_399 } else { start }))
+}
+
+pub fn text(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// `path` with the non-empty `pairs` as its query.
+pub fn link(path: &str, pairs: &[(&str, &str)]) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    for (name, value) in pairs.iter().filter(|(_, value)| !value.is_empty()) {
+        query.append_pair(name, value);
+    }
+    match query.finish() {
+        empty if empty.is_empty() => path.to_string(),
+        query => format!("{path}?{query}"),
+    }
+}
+
+/// Tenants to choose from, for people who manage more than one.
+pub async fn tenant_choices(
+    state: &AppState,
+    actor: &Actor,
+) -> Result<Vec<currawong_store::Tenant>, ApiError> {
+    let tenants = super::tenants::all(state, actor.scope.clone()).await?;
+    Ok(if tenants.len() > 1 || actor.tenant_id.is_none() {
+        tenants
+    } else {
+        Vec::new()
+    })
+}
+
+// ------------------------------------------------------------------ assets
+
+/// Files built into the binary. The names in the pages carry the version, so
+/// they can be cached for good.
+pub async fn asset(Path(name): Path<String>) -> Response {
+    let (kind, body): (&str, &'static [u8]) = match name.as_str() {
+        "app.css" => (
+            "text/css; charset=utf-8",
+            include_bytes!("../../../static/app.css"),
+        ),
+        "app.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../static/app.js"),
+        ),
+        "htmx.min.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../static/htmx.min.js"),
+        ),
+        "mark.svg" => ("image/svg+xml", include_bytes!("../../../static/mark.svg")),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(kind)),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400"),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_read_well() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1_234_567), "1,234,567");
+        assert_eq!(when(1_798_070_400).text, "24 Dec 2026 00:00 UTC");
+        assert_eq!(day(Some("2026-12-24"), false).unwrap(), Some(1_798_070_400));
+        assert_eq!(day(Some("2026-12-24"), true).unwrap(), Some(1_798_156_799));
+        assert_eq!(day(Some(" "), false).unwrap(), None);
+        assert!(day(Some("24/12/2026"), false).is_err());
+        assert_eq!(link("/x", &[("a", ""), ("b", "1 &2")]), "/x?b=1+%262");
+        assert_eq!(segment("a b/c"), "a%20b%2Fc");
+    }
+}

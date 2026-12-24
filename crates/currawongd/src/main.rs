@@ -1,6 +1,6 @@
 //! currawongd: SMTP listeners, the scan pipeline and outbound delivery.
 use clap::Parser;
-use currawong_admin::routes::portal::PortalState;
+use currawong_admin::{audit::QuarantineAudit, routes::portal::PortalState};
 use currawong_auth::{AuthChecker, DmarcEventStore};
 use currawong_core::residency::ResidencyGuard;
 use currawong_dlp::encrypt::PortalStore;
@@ -11,9 +11,10 @@ use currawong_smtp::{
 use currawong_spool::Spool;
 use currawong_store::State;
 use currawongd::{
-    check_config, checks_for, classify_pending, purge_messages, report_signing_key,
-    residency_reports, send_dmarc_reports, spool_depth, supervise, BimiWorker, DirectoryVerifier,
-    LogDeliveries, Pipeline, ReportHealth, SpoolMailer, BIMI_QUEUE, REPORT_CHECK,
+    admin::AdminParts, check_config, checks_for, classify_pending, purge_messages,
+    report_signing_key, residency_reports, send_dmarc_reports, spool_depth, supervise, BimiWorker,
+    DirectoryVerifier, LogDeliveries, Pipeline, ReportHealth, SpoolMailer, BIMI_QUEUE,
+    REPORT_CHECK,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
@@ -37,6 +38,9 @@ enum Command {
     /// Manage DKIM and ARC signing keys.
     #[command(subcommand)]
     Dkim(currawongd::dkim::DkimCommand),
+    /// Manage admin accounts and check the audit log.
+    #[command(subcommand)]
+    Admin(currawongd::admin::AdminCommand),
 }
 
 #[tokio::main]
@@ -59,10 +63,13 @@ async fn main() {
         println!("configuration ok");
         return;
     }
-    if let Some(Command::Dkim(command)) = args.command {
-        let result = match AuthChecker::new(&cfg.auth.authserv_id) {
-            Ok(dns) => currawongd::dkim::run(&cfg, command, &dns).await,
-            Err(err) => Err(err),
+    if let Some(command) = args.command {
+        let result = match command {
+            Command::Dkim(command) => match AuthChecker::new(&cfg.auth.authserv_id) {
+                Ok(dns) => currawongd::dkim::run(&cfg, command, &dns).await,
+                Err(err) => Err(err),
+            },
+            Command::Admin(command) => currawongd::admin::run(&cfg, command),
         };
         match result {
             Ok(out) => print!("{out}"),
@@ -146,6 +153,11 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         tokio::spawn(Arc::clone(acme).renew(Arc::clone(tls), shutdown.clone()));
     }
     let state = State::open(&cfg.state).map_err(|err| err.to_string())?;
+    currawongd::admin::publish_tenants(&cfg, &state)?;
+    tokio::spawn(currawongd::admin::count_usage(
+        state.clone(),
+        shutdown.clone(),
+    ));
     tokio::spawn(purge_messages(
         state.clone(),
         cfg.state.message_retention_days,
@@ -160,7 +172,9 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     }
     let checks = Arc::new(checks);
     let relay = Arc::new(
-        Relay::open(&cfg.relay.database, &cfg.relay.tenants).map_err(|err| err.to_string())?,
+        Relay::open(&cfg.relay.database, &cfg.relay.tenants)
+            .map_err(|err| err.to_string())?
+            .with_live(cfg.overlay.clone()),
     );
     let mut listeners = Vec::new();
     for listener in &cfg.listeners {
@@ -267,7 +281,20 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let quarantine = currawong_quarantine::QuarantineStore::open(&quarantine_dir)
         .map_err(|err| err.to_string())?
         .with_config(&cfg.quarantine)
-        .with_blobs(blobs);
+        .with_blobs(blobs)
+        .with_audit(Arc::new(QuarantineAudit(state.audit.clone())));
+    currawongd::admin::start(
+        AdminParts {
+            cfg: Arc::clone(&cfg),
+            state: state.clone(),
+            quarantine: quarantine.clone(),
+            spool: Arc::clone(&spool),
+            tls: tls.clone(),
+            verdicts: None,
+        },
+        shutdown.clone(),
+    )
+    .await?;
     spawn_quarantine(
         Arc::clone(&cfg),
         Arc::clone(&spool),

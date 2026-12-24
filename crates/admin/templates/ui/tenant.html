@@ -1,0 +1,24 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/tenants">Tenants</a></div><h1 class="wrap">{{ tenant.name }}</h1><p><span class="mono">{{ tenant.id }}</span>, added <time datetime="{{ created.iso }}">{{ created.text }}</time></p></div>
+{% if tenant.suspended %}<span class="tag bad">Suspended</span>{% endif %}</div>
+<div class="stack">
+<div class="two">
+<form class="panel fields" method="post" action="/tenants/{{ tenant.id }}"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<h2>Details</h2><fieldset class="fields"{% if !can_write %} disabled{% endif %}>
+<div><label for="name">Name</label><input id="name" type="text" name="name" value="{{ tenant.name }}" maxlength="120" required></div>
+{% if platform %}<div><label for="networks">Networks that relay outbound mail</label><textarea id="networks" name="networks" rows="3" spellcheck="false"{% if tenant.managed %} readonly{% endif %} aria-describedby="net-hint">{{ networks }}</textarea><p class="hint" id="net-hint">{% if tenant.managed %}Set in the configuration file.{% else %}One address or network per line.{% endif %}</p></div>{% endif %}
+{% if !own %}<div class="check"><input id="suspended" type="checkbox" name="suspended" value="1"{% if tenant.suspended %} checked{% endif %}><div><label for="suspended">Suspended</label><p class="hint">Mail is refused and its people cannot sign in.{% if tenant.kind.as_str() == "msp" %} This includes its customers.{% endif %}</p></div></div>{% endif %}
+{% if can_write %}<div class="buttons"><button class="main">Save details</button></div>{% endif %}</fieldset></form>
+<form class="panel fields" method="post" action="/tenants/{{ tenant.id }}/branding" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<h2>Branding</h2><p class="hint">Shown on quarantine digests, link warnings and the secure message portal.{% if inherited %} This tenant has none of its own yet, so these are inherited.{% endif %}</p><fieldset class="fields"{% if !can_brand %} disabled{% endif %}>
+<div><label for="display_name">Name shown</label><input id="display_name" type="text" name="display_name" value="{{ branding.display_name }}" maxlength="80" required></div>
+<div class="row"><div><label for="primary_colour">Colour</label><input id="primary_colour" type="color" name="primary_colour" value="{{ branding.primary_colour }}"></div>
+<div><label for="support_email">Support address</label><input id="support_email" type="email" name="support_email" value="{{ branding.support_email }}"></div></div>
+<div><label for="logo">Logo</label>{% if has_logo %}<p><img src="/tenants/{{ tenant.id }}/logo" alt="Current logo" height="40"></p>{% endif %}<input id="logo" type="file" name="logo" accept="image/png,image/jpeg"><p class="hint">PNG or JPEG, up to 128 KB.</p></div>
+{% if has_logo && !inherited %}<div class="check"><input id="remove_logo" type="checkbox" name="remove_logo" value="1"><label for="remove_logo">Remove the logo</label></div>{% endif %}
+{% if can_brand %}<div class="buttons"><button class="main">Save branding</button></div>{% endif %}</fieldset></form>
+</div>
+{% if can_write && !own && !tenant.managed %}<form method="post" action="/tenants/{{ tenant.id }}/delete" data-confirm="Delete this tenant?"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="danger">Delete tenant</button></form>{% endif %}
+</div>
+{% endblock %}

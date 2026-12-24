@@ -1,4 +1,5 @@
 //! Gateway daemon library. The binary is `currawongd`.
+pub mod admin;
 pub mod dkim;
 mod dmarc;
 mod encrypt;

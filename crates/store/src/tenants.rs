@@ -10,6 +10,7 @@ use ipnet::IpNet;
 use rand::RngCore;
 use rusqlite::{params, types::Value as Sql, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 const MIGRATIONS: Migrations = &[(
     "tenants/1",
@@ -29,6 +30,7 @@ const MIGRATIONS: Migrations = &[(
         tenant_id TEXT NOT NULL REFERENCES tenants (id),
         token TEXT NOT NULL,
         route_json TEXT,
+        route_vetted INTEGER NOT NULL DEFAULT 0,
         verified_at INTEGER,
         active INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
@@ -42,7 +44,7 @@ const MIGRATIONS: Migrations = &[(
 pub const TXT_LABEL: &str = "_currawong";
 const TXT_PREFIX: &str = "currawong-verify=";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TenantKind {
     /// A managed service provider. Its administrators also manage its customers.
@@ -59,7 +61,7 @@ impl TenantKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Tenant {
     pub id: String,
     /// The MSP that manages this customer.
@@ -91,6 +93,8 @@ pub struct Domain {
     /// Publish this as TXT at `_currawong.<domain>`.
     pub txt_value: String,
     pub route: Option<DomainRoute>,
+    /// A platform administrator set the route, so it may be a private address.
+    pub route_vetted: bool,
     pub verified_at: Option<i64>,
     /// Mail is accepted. Only a verified domain with a route can be active.
     pub active: bool,
@@ -448,7 +452,13 @@ impl TenantStore {
 
     /// Changing where mail goes switches the domain off until it is
     /// activated again, so the new route is checked first.
-    pub fn set_route(&self, tenant: &str, domain: &str, route: &DomainRoute) -> Outcome<Domain> {
+    pub fn set_route(
+        &self,
+        tenant: &str,
+        domain: &str,
+        route: &DomainRoute,
+        vetted: bool,
+    ) -> Outcome<Domain> {
         let claim = self.domain(tenant, domain)?;
         if normalise_domain(&route.domain) != claim.domain {
             return Err(TenantError::Invalid(
@@ -459,8 +469,9 @@ impl TenantStore {
             serde_json::to_string(route).map_err(|err| StoreError::Other(err.to_string()))?;
         self.with(|conn| {
             conn.execute(
-                "UPDATE domains SET route_json = ?3, active = 0 WHERE tenant_id = ?1 AND domain = ?2",
-                params![tenant, claim.domain, json],
+                "UPDATE domains SET route_json = ?3, route_vetted = ?4, active = 0
+                 WHERE tenant_id = ?1 AND domain = ?2",
+                params![tenant, claim.domain, json, vetted],
             )?;
             Ok(())
         })?;
@@ -525,6 +536,7 @@ impl TenantStore {
                 domain: d.domain,
                 tenant_id: d.tenant_id,
                 route: d.route,
+                vetted: d.route_vetted,
             })
             .collect();
         let tenants = tenants
@@ -604,7 +616,7 @@ fn tenant_from(row: &rusqlite::Row) -> rusqlite::Result<Tenant> {
 }
 
 const DOMAIN_COLUMNS: &str =
-    "domain, tenant_id, token, route_json, verified_at, active, created_at";
+    "domain, tenant_id, token, route_json, verified_at, active, created_at, route_vetted";
 
 fn domain_from(row: &rusqlite::Row) -> rusqlite::Result<Domain> {
     let token: String = row.get(2)?;
@@ -620,6 +632,7 @@ fn domain_from(row: &rusqlite::Row) -> rusqlite::Result<Domain> {
         verified_at: row.get(4)?,
         active: row.get(5)?,
         created_at: row.get(6)?,
+        route_vetted: row.get(7)?,
     })
 }
 
@@ -671,7 +684,7 @@ mod tests {
         assert!(claim.txt_value.starts_with("currawong-verify="));
         assert!(store.overlay().unwrap().domains.is_empty());
         store
-            .set_route("acme", "acme.example", &route("acme.example"))
+            .set_route("acme", "acme.example", &route("acme.example"), true)
             .unwrap();
         assert!(matches!(
             store.set_active("acme", "acme.example", true),
@@ -697,7 +710,7 @@ mod tests {
         assert_eq!(overlay.domains[0].tenant_id, "acme");
         // A new route is checked again before mail uses it.
         store
-            .set_route("acme", "acme.example", &route("acme.example"))
+            .set_route("acme", "acme.example", &route("acme.example"), true)
             .unwrap();
         assert!(store.overlay().unwrap().domains.is_empty());
     }

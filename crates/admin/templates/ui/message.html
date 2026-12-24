@@ -1,0 +1,25 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/messages">Messages</a></div><h1 class="wrap">{{ first.subject }}</h1></div></div>
+<div class="stack">
+<section class="panel"><dl class="facts">
+<dt>Received</dt><dd><time datetime="{{ first.at.iso }}">{{ first.at.text }}</time></dd>
+<dt>From</dt><dd>{{ first.sender }}</dd>
+<dt>Direction</dt><dd>{{ direction }}</dd>
+{% if let Some(score) = score %}<dt>Spam score</dt><dd>{{ score }}</dd>{% endif %}
+<dt>Message-ID</dt><dd class="mono">{% if internet_id.is_empty() %}None{% else %}{{ internet_id }}{% endif %}</dd>
+<dt>Gateway id</dt><dd class="mono">{{ id }}</dd>
+</dl></section>
+<div class="scroll"><table><thead><tr><th scope="col">Recipient</th><th scope="col">Verdict</th><th scope="col">Why</th><th scope="col">Delivery</th></tr></thead><tbody>
+{% for row in rows %}<tr><td class="wrap">{{ row.recipient }}</td><td><span class="tag {{ row.verdict }}">{{ row.verdict_label }}</span></td><td class="wrap">{{ row.reason }}</td><td>{{ row.delivery }}</td></tr>
+{% endfor %}</tbody></table></div>
+{% if can_remove %}
+<form class="panel fields" method="post" action="/messages/{{ id }}/remove" data-confirm="Remove this message from every mailbox it was delivered to?">
+<input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<h2>Remove from mailboxes</h2>
+<div><label for="reason">Reason</label><input id="reason" type="text" name="reason" maxlength="500" required aria-describedby="reason-hint"><p class="hint" id="reason-hint">Kept in the audit log.</p></div>
+<div class="buttons"><button class="danger">Remove from mailboxes</button></div>
+</form>
+{% endif %}
+</div>
+{% endblock %}

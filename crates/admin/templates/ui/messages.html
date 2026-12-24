@@ -1,0 +1,32 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><h1>Messages</h1></div>
+<form class="filters" method="get" action="/messages" role="search" hx-get="/messages" hx-target="#results" hx-select="#results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change, input delay:400ms from:find input[type=text]">
+<div><label for="f-sender">Sender</label><input id="f-sender" type="text" name="sender" value="{{ search.sender }}" autocomplete="off"></div>
+<div><label for="f-recipient">Recipient</label><input id="f-recipient" type="text" name="recipient" value="{{ search.recipient }}" autocomplete="off"></div>
+<div><label for="f-subject">Subject contains</label><input id="f-subject" type="text" name="subject" value="{{ search.subject }}" autocomplete="off"></div>
+<div><label for="f-verdict">Verdict</label><select id="f-verdict" name="verdict"><option value="">Any</option>
+{% for (value, label) in [("deliver", "Delivered"), ("quarantine", "Quarantined"), ("reject", "Rejected"), ("discard", "Discarded"), ("defer", "Deferred")] %}<option value="{{ value }}"{% if search.verdict == *value %} selected{% endif %}>{{ label }}</option>
+{% endfor %}</select></div>
+<div><label for="f-direction">Direction</label><select id="f-direction" name="direction"><option value="">Both</option>
+<option value="inbound"{% if search.direction == "inbound" %} selected{% endif %}>Inbound</option><option value="outbound"{% if search.direction == "outbound" %} selected{% endif %}>Outbound</option></select></div>
+<div><label for="f-since">From</label><input id="f-since" type="date" name="since" value="{{ search.since }}"></div>
+<div><label for="f-until">To</label><input id="f-until" type="date" name="until" value="{{ search.until }}"></div>
+{% include "ui/tenant_filter.html" %}
+<div><button class="main">Search</button></div>
+</form>
+<div id="results">
+{% if rows.is_empty() %}<div class="scroll empty"><p>No messages match. Sender and recipient must be whole addresses.</p></div>{% else %}
+<div class="scroll"><table><thead><tr><th scope="col">Received</th><th scope="col">From and to</th><th scope="col">Subject</th><th scope="col">Verdict</th><th scope="col">Delivery</th></tr></thead><tbody>
+{% for row in rows %}<tr>
+<td class="when"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></td>
+<td class="wrap">{{ row.sender }}<span class="sub">to {{ row.recipient }}</span></td>
+<td class="subject wrap"><a href="{{ row.href }}">{{ row.subject }}</a></td>
+<td><span class="tag {{ row.verdict }}">{{ row.verdict_label }}</span>{% if !row.reason.is_empty() %}<span class="sub wrap">{{ row.reason }}</span>{% endif %}</td>
+<td>{{ row.delivery }}</td>
+</tr>
+{% endfor %}</tbody></table></div>
+{% if let Some(next) = next %}<p class="more"><a class="button" href="{{ next }}">Older messages</a></p>{% endif %}
+{% endif %}
+</div>
+{% endblock %}

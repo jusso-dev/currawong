@@ -1,0 +1,20 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><h1>Tenants</h1></div></div>
+<div class="stack">
+{% if can_write %}<details class="panel"{% if rows.is_empty() %} open{% endif %}><summary>Add a tenant</summary><form class="fields" method="post" action="/tenants"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<div class="row"><div><label for="name">Name</label><input id="name" type="text" name="name" maxlength="120" required></div>
+<div><label for="id">Short id</label><input id="id" type="text" name="id" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" maxlength="64" required autocapitalize="off" spellcheck="false" aria-describedby="id-hint"><p class="hint" id="id-hint">Lower-case letters, digits and hyphens. It cannot be changed.</p></div></div>
+{% if platform %}<div class="row"><div><label for="kind">Kind</label><select id="kind" name="kind"><option value="customer">Customer</option><option value="msp">Managed service provider</option></select></div>
+<div><label for="parent_id">Managed by</label><select id="parent_id" name="parent_id"><option value="">Nobody else</option>
+{% for msp in msps %}<option value="{{ msp.id }}">{{ msp.name }}</option>
+{% endfor %}</select></div></div>
+<div><label for="networks">Networks that relay outbound mail (optional)</label><textarea id="networks" name="networks" rows="2" spellcheck="false" aria-describedby="net-hint"></textarea><p class="hint" id="net-hint">One address or network per line. Mail from these is sent as the tenant without a password.</p></div>{% endif %}
+<div class="buttons"><button class="main">Add tenant</button></div></form></details>{% endif %}
+{% if rows.is_empty() %}<div class="scroll empty"><p>No tenants yet.</p></div>{% else %}
+<div class="scroll"><table><thead><tr><th scope="col">Tenant</th><th scope="col">Id</th><th scope="col">Kind</th><th scope="col">Managed by</th><th scope="col">State</th></tr></thead><tbody>
+{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.tenant.name }}</a></td><td class="mono">{{ row.tenant.id }}</td><td>{% if row.tenant.kind.as_str() == "msp" %}MSP{% else %}Customer{% endif %}</td><td>{{ row.tenant.parent_id.as_deref().unwrap_or("") }}</td>
+<td>{% if row.tenant.suspended %}<span class="tag bad">Suspended</span>{% else %}<span class="tag good">Active</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
+</div>
+{% endblock %}

@@ -275,11 +275,7 @@ async fn a_release_held_under_require_tls_is_never_sent_in_clear() {
         .unwrap();
 
     // The end user releases it, as from a digest link.
-    let user = Principal {
-        actor: "user@example.test".into(),
-        role: Role::EndUser,
-        tenant_id: None,
-    };
+    let user = Principal::in_tenant("user@example.test", Role::EndUser, None);
     let item = quarantine.list(&user, &Default::default()).unwrap().items[0].clone();
     assert_eq!(item.tls, TlsRequirement::Required);
     let released = quarantine

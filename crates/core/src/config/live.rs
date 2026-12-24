@@ -23,6 +23,9 @@ pub struct LiveDomain {
     pub domain: String,
     pub tenant_id: String,
     pub route: Option<DomainRoute>,
+    /// The gateway's operator set the route. Any other may only lead to
+    /// public addresses, so a tenant cannot aim delivery inside the network.
+    pub vetted: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -90,6 +93,17 @@ impl LiveView<'_> {
             .iter()
             .find(|d| d.domain == domain)
             .and_then(|d| d.route.clone())
+    }
+
+    /// Whether the route for `domain` may lead to a private address.
+    pub fn route_vetted(&self, domain: &str) -> bool {
+        let domain = normalise_domain(domain);
+        self.cfg.domains.route_for(&domain).is_some()
+            || self
+                .overlay
+                .domains
+                .iter()
+                .any(|d| d.domain == domain && d.vetted)
     }
 
     /// The tenant that owns `domain`. The configuration file wins.
@@ -206,6 +220,7 @@ mod tests {
                     next_hop: "10.2.0.5".into(),
                     platform: None,
                 }),
+                vetted: false,
             }],
             suspended: Vec::new(),
         }

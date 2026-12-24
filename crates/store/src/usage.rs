@@ -4,6 +4,7 @@ use crate::{Migrations, Result, Scope, StateDb};
 use rusqlite::{params, types::Value as Sql};
 use serde::Serialize;
 use time::{Date, Month, OffsetDateTime};
+use utoipa::ToSchema;
 
 const MIGRATIONS: Migrations = &[(
     "usage/1",
@@ -17,7 +18,7 @@ const MIGRATIONS: Migrations = &[(
     ) WITHOUT ROWID;",
 )];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Usage {
     pub tenant_id: String,
     /// `YYYY-MM`, UTC.

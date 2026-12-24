@@ -7,7 +7,7 @@ pub mod bus;
 pub mod cef;
 pub mod event;
 pub mod syslog;
-mod tls;
+pub mod tls;
 pub mod webhook;
 pub mod wedgetail;
 

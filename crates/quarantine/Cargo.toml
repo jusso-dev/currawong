@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 currawong-core = { path = "../core" }
 currawong-spool = { path = "../spool" }
+currawong-store = { path = "../store" }
+utoipa = { workspace = true }
 currawong-integrations = { path = "../integrations" }
 askama = { workspace = true }
 async-trait = { workspace = true }

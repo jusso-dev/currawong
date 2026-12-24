@@ -1,0 +1,22 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><h1>Users</h1></div></div>
+<div class="stack">
+{% if can_write %}<details class="panel"><summary>Add a user</summary><form class="fields" method="post" action="/users"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<div class="row"><div><label for="name">Name</label><input id="name" type="text" name="name" maxlength="120" required autocomplete="off"></div>
+<div><label for="email">Email address</label><input id="email" type="email" name="email" required autocomplete="off"></div></div>
+<div class="row"><div><label for="role">Role</label><select id="role" name="role">
+{% for role in roles %}<option value="{{ role.value }}">{{ role.label }}</option>
+{% endfor %}</select></div>
+{% if !tenants.is_empty() %}<div><label for="tenant_id">Tenant</label><select id="tenant_id" name="tenant_id">{% if platform %}<option value="">None (platform)</option>{% endif %}
+{% for tenant in tenants %}<option value="{{ tenant.id }}">{{ tenant.name }}</option>
+{% endfor %}</select></div>{% endif %}</div>
+<div class="check"><input id="sso_only" type="checkbox" name="sso_only" value="1"><label for="sso_only">Single sign-on only, without a password</label></div>
+<div class="buttons"><button class="main">Add user</button></div></form></details>{% endif %}
+<div class="scroll"><table><thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Tenant</th><th scope="col">Last sign-in</th><th scope="col">State</th></tr></thead><tbody>
+{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.user.email }}</a><span class="sub">{{ row.user.name }}</span></td><td>{{ row.role }}</td><td>{{ row.tenant }}</td>
+<td class="when">{% if let Some(at) = row.seen.as_ref() %}<time datetime="{{ at.iso }}">{{ at.text }}</time>{% else %}Never{% endif %}</td>
+<td>{% if row.user.disabled %}<span class="tag bad">Disabled</span>{% else %}<span class="tag good">Active</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>
+</div>
+{% endblock %}

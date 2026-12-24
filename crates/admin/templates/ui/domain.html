@@ -1,0 +1,37 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/domains">Domains</a></div><h1 class="wrap">{{ domain }}</h1></div><span class="tag {{ kind }}">{{ state }}</span></div>
+{% if managed %}<section class="panel"><p>This domain is set in the gateway's configuration file, so it is changed there.</p>
+<dl class="facts"><dt>Mail server</dt><dd>{% if let Some(route) = route.as_ref() %}{{ route }}{% else %}Found through MX records{% endif %}</dd>{% if !tenant.is_empty() %}<dt>Tenant</dt><dd>{{ tenant }}</dd>{% endif %}</dl></section>
+{% else %}
+<ol class="steps">
+<li class="{% if verified.is_some() %}done{% else %}now{% endif %}"><h2>Prove you own it</h2>
+{% if let Some(at) = verified.as_ref() %}<p>Confirmed <time datetime="{{ at.iso }}">{{ at.text }}</time>. You can remove the TXT record.</p>{% else %}
+<p>Add this TXT record where the domain's DNS is managed, then check it. New records can take a while to appear.</p>
+<dl class="facts"><dt>Name</dt><dd class="copy"><code id="txt-name">{{ txt_name }}</code><button type="button" class="small" data-copy="txt-name" hidden>Copy</button></dd>
+<dt>Value</dt><dd class="copy"><code id="txt-value">{{ txt_value }}</code><button type="button" class="small" data-copy="txt-value" hidden>Copy</button></dd></dl>
+{% if can_write %}<form class="more" method="post" action="{{ path }}/verify"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button class="main">Check the record</button></form>{% endif %}{% endif %}</li>
+<li class="{% if route.is_some() %}done{% else if verified.is_some() %}now{% endif %}"><h2>Say where mail is delivered</h2>
+{% if let Some(route) = route.as_ref() %}<p class="wrap">{{ route }}</p>{% endif %}
+{% if can_write %}<details{% if route.is_none() %} open{% endif %}><summary>{% if route.is_some() %}Change the mail server{% else %}Mail server{% endif %}</summary>
+<form class="panel fields" method="post" action="{{ path }}/route"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}">
+<div><label for="platform">Mail platform</label><select id="platform" name="platform" data-shows>
+{% for (value, label) in [("m365", "Microsoft 365"), ("google_workspace", "Google Workspace"), ("exchange_onprem", "Exchange Server on premises"), ("smtp", "Another SMTP server")] %}<option value="{{ value }}"{% if form.platform == *value %} selected{% endif %}>{{ label }}</option>
+{% endfor %}</select></div>
+<div data-when="m365 google_workspace smtp"><label for="next_hop">Mail server</label><input id="next_hop" type="text" name="next_hop" value="{{ form.next_hop }}" autocomplete="off" spellcheck="false" aria-describedby="hop-hint"><p class="hint" id="hop-hint">For Microsoft 365, the MX target shown in its admin centre, such as example-com-au.mail.protection.outlook.com. For Google Workspace, smtp.google.com.</p></div>
+<div data-when="exchange_onprem" class="fields"><div class="row"><div><label for="exchange_version">Version</label><select id="exchange_version" name="exchange_version">
+{% for (value, label) in [("2016", "Exchange Server 2016"), ("2019", "Exchange Server 2019"), ("se", "Subscription Edition")] %}<option value="{{ value }}"{% if form.exchange_version == *value %} selected{% endif %}>{{ label }}</option>
+{% endfor %}</select></div>
+<div><label for="tls_cert_name">Name on its certificate</label><input id="tls_cert_name" type="text" name="tls_cert_name" value="{{ form.tls_cert_name }}" autocomplete="off" spellcheck="false" placeholder="mail.example.com.au"></div></div>
+<div><label for="mailbox_hosts">Mailbox servers</label><textarea id="mailbox_hosts" name="mailbox_hosts" rows="3" spellcheck="false" aria-describedby="hosts-hint">{{ form.mailbox_hosts }}</textarea><p class="hint" id="hosts-hint">One host name per line. Delivery always uses TLS.</p></div></div>
+<div class="buttons"><button class="main">Save mail server</button>{% if active %}<span class="hint">The domain stops accepting mail until you activate it again.</span>{% endif %}</div>
+</form></details>{% endif %}</li>
+<li class="{% if active %}done{% else if verified.is_some() && route.is_some() %}now{% endif %}"><h2>Activate, then point MX here</h2>
+{% if active %}<p>Mail is accepted. The domain's MX record should be <code>{{ gateway }}</code>.</p>
+{% if can_write %}<form method="post" action="{{ path }}/deactivate" data-confirm="Stop accepting mail for this domain? Senders will get an error."><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button>Stop accepting mail</button></form>{% endif %}
+{% else %}<p>Activate the domain first, then change its MX record to <code>{{ gateway }}</code>.</p>
+{% if can_write && verified.is_some() && route.is_some() %}<form method="post" action="{{ path }}/activate"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button class="main">Activate domain</button></form>{% endif %}{% endif %}</li>
+</ol>
+{% if can_write %}<form class="more" method="post" action="{{ path }}/remove" data-confirm="Remove this domain? Mail for it will be refused."><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button class="danger">Remove domain</button></form>{% endif %}
+{% endif %}
+{% endblock %}

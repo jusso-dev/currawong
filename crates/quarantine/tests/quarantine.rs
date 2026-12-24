@@ -241,11 +241,7 @@ async fn end_users_get_403_on_virus_items() {
     let (status, page) = send(&s.app, Request::post(&link).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{page}");
 
-    let user = Principal {
-        actor: "user@example.test".into(),
-        role: Role::EndUser,
-        tenant_id: Some("t1".into()),
-    };
+    let user = Principal::in_tenant("user@example.test", Role::EndUser, Some("t1"));
     let release = format!("/quarantine/items/{id}/release");
     let (status, _) = send(&s.app, post(&release, Some(&user), r#"{"reason":"mine"}"#)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -269,28 +265,16 @@ async fn end_users_get_403_on_virus_items() {
     let (status, _) = send(&s.app, post(&release, None, "{}")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // Auditors read only; another tenant's admin sees nothing.
-    let auditor = Principal {
-        actor: "audit".into(),
-        role: Role::Auditor,
-        tenant_id: Some("t1".into()),
-    };
+    let auditor = Principal::in_tenant("audit", Role::Auditor, Some("t1"));
     let (status, _) = send(&s.app, post(&release, Some(&auditor), r#"{"reason":"x"}"#)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let other = Principal {
-        actor: "admin@t2".into(),
-        role: Role::TenantAdmin,
-        tenant_id: Some("t2".into()),
-    };
+    let other = Principal::in_tenant("admin@t2", Role::TenantAdmin, Some("t2"));
     let (status, _) = send(&s.app, post(&release, Some(&other), r#"{"reason":"x"}"#)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(s.spool.list(SpoolState::Incoming).await.unwrap().is_empty());
 
     // The tenant admin can, with a reason.
-    let admin = Principal {
-        actor: "admin@t1".into(),
-        role: Role::TenantAdmin,
-        tenant_id: Some("t1".into()),
-    };
+    let admin = Principal::in_tenant("admin@t1", Role::TenantAdmin, Some("t1"));
     let (status, _) = send(&s.app, post(&release, Some(&admin), "{}")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, body) = send(
@@ -383,11 +367,7 @@ async fn holding_again_after_a_crash_adds_nothing_and_retention_is_per_queue() {
     let item = store.get(&first[0]).unwrap().unwrap();
     assert_eq!(item.expires_at - item.created_at, 90 * 86_400);
     assert_eq!(item.subject, "Cheap <b>pills</b>");
-    let admin = Principal {
-        actor: "root".into(),
-        role: Role::PlatformAdmin,
-        tenant_id: None,
-    };
+    let admin = Principal::platform("root");
     let malware = ListQuery {
         queue: Some("Malware".into()),
         ..ListQuery::default()
@@ -408,10 +388,9 @@ async fn holding_again_after_a_crash_adds_nothing_and_retention_is_per_queue() {
 }
 
 fn principal(actor: &str, role: Role, tenant: Option<&str>) -> Principal {
-    Principal {
-        actor: actor.into(),
-        role,
-        tenant_id: tenant.map(str::to_string),
+    match role {
+        Role::PlatformAdmin => Principal::platform(actor),
+        _ => Principal::in_tenant(actor, role, tenant),
     }
 }
 

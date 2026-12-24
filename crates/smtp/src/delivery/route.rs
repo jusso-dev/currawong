@@ -60,6 +60,21 @@ pub fn valid_domain(name: &str) -> bool {
         })
 }
 
+/// A route a tenant set for itself reaches public addresses only.
+fn public_hops(domain: &str, mut hops: Vec<Hop>) -> Result<Vec<Hop>, RouteError> {
+    for hop in &mut hops {
+        hop.addrs.retain(|addr| is_public(&addr.ip()));
+    }
+    hops.retain(|hop| !hop.addrs.is_empty());
+    if hops.is_empty() {
+        tracing::warn!(%domain, "route leads to a private address and was not set by a platform administrator");
+        return Err(RouteError::Temp(format!(
+            "4.3.5 the mail server for {domain} has a private address, which only the gateway's operator can approve"
+        )));
+    }
+    Ok(hops)
+}
+
 pub async fn resolve_route(
     domain: &str,
     cfg: &Config,
@@ -89,6 +104,11 @@ pub async fn resolve_route(
                 }
             }
             _ => vec![resolve_hop(&route.next_hop, dns).await?],
+        };
+        let hops = if cfg.delivery.allow_private_mx || cfg.live().route_vetted(&domain_l) {
+            hops
+        } else {
+            public_hops(&domain_l, hops)?
         };
         return Ok(Route {
             hops,

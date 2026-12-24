@@ -1,0 +1,25 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/users">Users</a></div><h1 class="wrap">{{ line.user.email }}</h1></div>{% if line.user.disabled %}<span class="tag bad">Disabled</span>{% endif %}</div>
+<div class="stack">
+<section class="panel"><dl class="facts"><dt>Role</dt><dd>{{ line.role }}</dd>{% if !line.tenant.is_empty() %}<dt>Tenant</dt><dd>{{ line.tenant }}</dd>{% endif %}
+<dt>Signs in with</dt><dd>{% if line.user.has_password %}Password{% if line.user.has_totp %} and authenticator{% else %}, authenticator not set up yet{% endif %}{% endif %}{% if line.user.sso_linked %}{% if line.user.has_password %}; {% endif %}Single sign-on{% else if !line.user.has_password %}Single sign-on, not used yet{% endif %}</dd>
+<dt>Last sign-in</dt><dd>{% if let Some(at) = line.seen.as_ref() %}<time datetime="{{ at.iso }}">{{ at.text }}</time>{% else %}Never{% endif %}</dd>
+<dt>Added</dt><dd><time datetime="{{ created.iso }}">{{ created.text }}</time></dd></dl></section>
+{% if can_write %}
+<form class="panel fields" method="post" action="/users/{{ line.user.id }}"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><h2>Details</h2>
+<div><label for="name">Name</label><input id="name" type="text" name="name" value="{{ line.user.name }}" maxlength="120" required></div>
+{% if !own %}<div class="row"><div><label for="role">Role</label><select id="role" name="role">
+{% for role in roles %}<option value="{{ role.value }}"{% if role.value == line.user.role.as_str() %} selected{% endif %}>{{ role.label }}</option>
+{% endfor %}</select></div>
+{% if !tenants.is_empty() %}<div><label for="tenant_id">Tenant</label><select id="tenant_id" name="tenant_id"><option value="">None (platform)</option>
+{% for tenant in tenants %}<option value="{{ tenant.id }}"{% if tenant.id == line.tenant %} selected{% endif %}>{{ tenant.name }}</option>
+{% endfor %}</select></div>{% endif %}</div>
+<div class="check"><input id="disabled" type="checkbox" name="disabled" value="1"{% if line.user.disabled %} checked{% endif %}><div><label for="disabled">Disabled</label><p class="hint">They cannot sign in, and their API tokens stop working.</p></div></div>{% endif %}
+<div class="buttons"><button class="main">Save details</button></div></form>
+{% if !own %}<section class="panel"><h2>Lost password or phone</h2><p>A reset gives them a one-time password and lets them set up a new authenticator. It signs them out everywhere.</p>
+<div class="buttons"><form method="post" action="/users/{{ line.user.id }}/reset" data-confirm="Reset this person's sign-in?"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button>Reset sign-in</button></form>
+<form method="post" action="/users/{{ line.user.id }}/delete" data-confirm="Delete this user?"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="danger">Delete user</button></form></div></section>{% endif %}
+{% endif %}
+</div>
+{% endblock %}

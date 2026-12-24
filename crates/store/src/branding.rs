@@ -3,6 +3,7 @@
 use crate::{Migrations, Result, StateDb, StoreError};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
+use utoipa::ToSchema;
 
 const MIGRATIONS: Migrations = &[(
     "branding/1",
@@ -20,7 +21,7 @@ const MIGRATIONS: Migrations = &[(
 pub const DEFAULT_COLOUR: &str = "#0f5c4d";
 pub const MAX_LOGO_BYTES: usize = 128 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Logo {
     /// `image/png` or `image/jpeg`.
     pub media_type: String,
@@ -28,7 +29,7 @@ pub struct Logo {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Branding {
     pub display_name: String,
     /// `#rrggbb`.

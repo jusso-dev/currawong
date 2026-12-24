@@ -200,11 +200,7 @@ async fn repeated_scan_deferrals_end_in_quarantine() {
         .unwrap();
     let env = spool.load(&env.id).await.unwrap();
     assert_eq!(env.pipeline, "quarantine", "{env:?}");
-    let admin = Principal {
-        actor: "root".into(),
-        role: Role::PlatformAdmin,
-        tenant_id: None,
-    };
+    let admin = Principal::platform("root");
     let items = held.list(&admin, &ListQuery::default()).unwrap().items;
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0].queue, "scan-failed");

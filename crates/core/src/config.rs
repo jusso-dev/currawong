@@ -1,6 +1,8 @@
 //! Typed TOML configuration. Unknown keys fail closed so a typo cannot
 //! silently disable a control.
+mod admin;
 mod live;
+pub use admin::{AdminConfig, OidcConfig};
 pub use live::{LiveDomain, LiveHandle, LiveTenant, LiveView, Overlay};
 
 use crate::{residency::ResidencyGuard, secret::Secret};
@@ -50,6 +52,7 @@ pub struct Config {
     pub events: EventsConfig,
     pub state: StateConfig,
     pub recipients: RecipientsConfig,
+    pub admin: AdminConfig,
     /// Tenants and domains from the state database, filled in while running.
     #[serde(skip)]
     pub overlay: LiveHandle,
@@ -1417,6 +1420,7 @@ impl Default for Config {
             events: EventsConfig::default(),
             state: StateConfig::default(),
             recipients: RecipientsConfig::default(),
+            admin: AdminConfig::default(),
             overlay: LiveHandle::default(),
         }
     }
@@ -1713,6 +1717,9 @@ impl Config {
             }
         }
         self.events.validate()?;
+        self.admin.validate(
+            self.tls.acme.is_some() || (self.tls.cert.is_some() && self.tls.key.is_some()),
+        )?;
         if self.state.message_retention_days == 0 {
             return Err(ConfigError::Invalid(
                 "state.message_retention_days must be at least 1".into(),

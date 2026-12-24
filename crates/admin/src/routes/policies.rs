@@ -1,0 +1,260 @@
+//! Policies. A tenant edits its own; the platform's apply to everyone and
+//! only a platform administrator edits them. The pipeline notices a change
+//! on its next pass.
+use crate::{auth::Actor, error::ApiError, openapi::Errors, state::AppState};
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use currawong_policy::{load_pack, Policy, PolicyStore};
+use currawong_quarantine::Role;
+use serde::{Deserialize, Serialize};
+use utoipa::{
+    openapi::{schema::Schema, ObjectBuilder, RefOr},
+    IntoParams, PartialSchema, ToSchema,
+};
+
+#[derive(Debug, Default, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct Owner {
+    /// Whose policies. The caller's own tenant by default; a platform
+    /// administrator gets the platform's.
+    pub tenant: Option<String>,
+}
+
+/// The same fields as a `[[policy]]` entry in a policy pack.
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PolicyBody(pub Policy);
+
+impl PartialSchema for PolicyBody {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new()
+            .description(Some("The fields of a `[[policy]]` entry in a policy pack"))
+            .into()
+    }
+}
+
+impl ToSchema for PolicyBody {
+    fn name() -> std::borrow::Cow<'static, str> {
+        "Policy".into()
+    }
+}
+
+fn owner(actor: &Actor, asked: &Owner) -> Result<Option<String>, ApiError> {
+    let owner = actor.owner(asked.tenant.as_deref())?;
+    // An auditor of the platform may read platform policies.
+    if owner.is_none() && !matches!(actor.role, Role::PlatformAdmin | Role::Auditor) {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(owner)
+}
+
+/// The policy database, seeded from the pack the first time.
+fn open(state: &AppState) -> Result<PolicyStore, ApiError> {
+    let cfg = &state.cfg.policy;
+    let Some(path) = &cfg.database else {
+        return Err(ApiError::Conflict(
+            "policies come from the policy pack file. Set policy.database to edit them here".into(),
+        ));
+    };
+    let mut store = PolicyStore::open(path)?;
+    if !store.seeded()? {
+        store.seed(&load_pack(cfg)?)?;
+    }
+    Ok(store)
+}
+
+pub fn editable(state: &AppState) -> bool {
+    state.cfg.policy.database.is_some()
+}
+
+pub async fn all(state: &AppState, actor: &Actor, asked: &Owner) -> Result<Vec<Policy>, ApiError> {
+    let owner = owner(actor, asked)?;
+    state
+        .run(move |s| {
+            if editable(s) {
+                return Ok(open(s)?.list(owner.as_deref())?);
+            }
+            let mut pack = load_pack(&s.cfg.policy)?.policies;
+            pack.retain(|policy| policy.tenant_id == owner);
+            Ok(pack)
+        })
+        .await
+}
+
+pub async fn one(
+    state: &AppState,
+    actor: &Actor,
+    asked: &Owner,
+    id: &str,
+) -> Result<Policy, ApiError> {
+    let policies = all(state, actor, asked).await?;
+    policies
+        .into_iter()
+        .find(|policy| policy.id == id)
+        .ok_or(ApiError::NotFound)
+}
+
+pub async fn save(
+    state: &AppState,
+    actor: &Actor,
+    asked: &Owner,
+    mut policy: Policy,
+) -> Result<(), ApiError> {
+    let owner = owner(actor, asked)?;
+    // Said by whose policy it is. Naming another tenant is a mistake.
+    match &policy.tenant_id {
+        None => policy.tenant_id = owner.clone(),
+        same if *same == owner => {}
+        Some(other) => {
+            return Err(ApiError::Invalid(format!(
+                "tenant_id is {other}, but this is a policy of {}",
+                owner.as_deref().unwrap_or("the platform")
+            )))
+        }
+    }
+    // Checked before the audit row, which should record real changes.
+    policy.validate()?;
+    let details = serde_json::to_value(&policy).map_err(ApiError::internal)?;
+    let target = policy.id.clone();
+    state
+        .audit(actor, owner.as_deref(), "policy.update", &target, details)
+        .await?;
+    state
+        .run(move |s| Ok(open(s)?.upsert(owner.as_deref(), &policy)?))
+        .await
+}
+
+pub async fn erase(
+    state: &AppState,
+    actor: &Actor,
+    asked: &Owner,
+    id: String,
+) -> Result<(), ApiError> {
+    let policy = one(state, actor, asked, &id).await?;
+    let owner = owner(actor, asked)?;
+    let details = serde_json::to_value(&policy).map_err(ApiError::internal)?;
+    state
+        .audit(actor, owner.as_deref(), "policy.delete", &id, details)
+        .await?;
+    state
+        .run(move |s| {
+            if open(s)?.delete(owner.as_deref(), &id)? {
+                Ok(())
+            } else {
+                Err(ApiError::NotFound)
+            }
+        })
+        .await
+}
+
+/// List policies
+#[utoipa::path(get, path = "/api/v1/policies", tag = "policies", params(Owner),
+    responses((status = 200, description = "In evaluation order", body = Vec<PolicyBody>), Errors))]
+pub async fn list(
+    State(state): State<AppState>,
+    actor: Actor,
+    Query(asked): Query<Owner>,
+) -> Result<Json<Vec<PolicyBody>>, ApiError> {
+    let policies = all(&state, &actor, &asked).await?;
+    Ok(Json(policies.into_iter().map(PolicyBody).collect()))
+}
+
+/// One policy
+#[utoipa::path(get, path = "/api/v1/policies/{id}", tag = "policies",
+    params(("id" = String, Path, description = "Policy id"), Owner),
+    responses((status = 200, description = "The policy", body = PolicyBody), Errors))]
+pub async fn get(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Query(asked): Query<Owner>,
+) -> Result<Json<PolicyBody>, ApiError> {
+    one(&state, &actor, &asked, &id)
+        .await
+        .map(|policy| Json(PolicyBody(policy)))
+}
+
+/// Create or replace a policy
+#[utoipa::path(put, path = "/api/v1/policies/{id}", tag = "policies",
+    params(("id" = String, Path, description = "Policy id"), Owner), request_body = PolicyBody,
+    responses((status = 204, description = "Saved"), Errors))]
+pub async fn put(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Query(asked): Query<Owner>,
+    Json(PolicyBody(policy)): Json<PolicyBody>,
+) -> Result<StatusCode, ApiError> {
+    if policy.id != id {
+        return Err(ApiError::Invalid(
+            "the id in the body is not the id in the address".into(),
+        ));
+    }
+    save(&state, &actor, &asked, policy).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Delete a policy
+#[utoipa::path(delete, path = "/api/v1/policies/{id}", tag = "policies",
+    params(("id" = String, Path, description = "Policy id"), Owner),
+    responses((status = 204, description = "Deleted"), Errors))]
+pub async fn delete(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Query(asked): Query<Owner>,
+) -> Result<StatusCode, ApiError> {
+    erase(&state, &actor, &asked, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Export policies and groups as a TOML pack
+#[utoipa::path(get, path = "/api/v1/policy-pack", tag = "policies", params(Owner),
+    responses((status = 200, description = "The pack", body = String,
+        content_type = "application/toml"), Errors))]
+pub async fn export(
+    State(state): State<AppState>,
+    actor: Actor,
+    Query(asked): Query<Owner>,
+) -> Result<Response, ApiError> {
+    let owner = owner(&actor, &asked)?;
+    let pack = state
+        .run(move |s| Ok(open(s)?.export_toml(owner.as_deref())?))
+        .await?;
+    Ok(([(header::CONTENT_TYPE, "application/toml")], pack).into_response())
+}
+
+/// Replace policies and groups from a TOML pack
+#[utoipa::path(put, path = "/api/v1/policy-pack", tag = "policies", params(Owner),
+    request_body(content = String, content_type = "application/toml"),
+    responses((status = 204, description = "Imported"), Errors))]
+pub async fn import(
+    State(state): State<AppState>,
+    actor: Actor,
+    Query(asked): Query<Owner>,
+    pack: String,
+) -> Result<StatusCode, ApiError> {
+    let owner = owner(&actor, &asked)?;
+    // A tenant's pack may leave out whose policies they are.
+    let mut parsed: currawong_policy::PolicySet =
+        toml::from_str(&pack).map_err(|err| ApiError::Invalid(err.to_string()))?;
+    for policy in &mut parsed.policies {
+        if policy.tenant_id.is_none() {
+            policy.tenant_id = owner.clone();
+        }
+    }
+    parsed.validate()?;
+    let ids: Vec<&str> = parsed.policies.iter().map(|p| p.id.as_str()).collect();
+    let details = serde_json::json!({ "policies": ids });
+    state
+        .audit(&actor, owner.as_deref(), "policy.import", "pack", details)
+        .await?;
+    state
+        .run(move |s| Ok(open(s)?.import(owner.as_deref(), &parsed)?))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}

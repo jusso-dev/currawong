@@ -289,11 +289,7 @@ async fn encrypt_sends_smime_when_the_recipient_certificate_is_known() {
 impl Harness {
     /// Release the held item of `message` as a platform administrator.
     async fn release(&self, message: &str) -> MessageId {
-        let admin = Principal {
-            actor: "admin@example.test".into(),
-            role: Role::PlatformAdmin,
-            tenant_id: None,
-        };
+        let admin = Principal::platform("admin@example.test");
         let item = self
             .quarantine
             .list(&admin, &Default::default())
@@ -369,11 +365,7 @@ async fn a_message_held_because_it_could_not_be_encrypted_is_never_released_in_c
     .await;
     h.classify().await;
     assert_eq!(h.original().await.pipeline, "quarantine");
-    let admin = Principal {
-        actor: "admin@example.test".into(),
-        role: Role::PlatformAdmin,
-        tenant_id: None,
-    };
+    let admin = Principal::platform("admin@example.test");
     let item = h
         .quarantine
         .list(&admin, &Default::default())
