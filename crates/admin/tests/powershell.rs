@@ -151,3 +151,12 @@ fn pasted_commands_produce_what_the_parsers_read() {
     assert_eq!((found.len(), report.mailboxes), (2, 1));
     assert_eq!(found[0].name, "Zoë \"Zed\" Smith; Ops");
 }
+
+#[test]
+fn the_guide_shows_the_commands_the_wizard_does() {
+    let guide = tests_dir().join("../../../docs/integrations/exchange-onprem.md");
+    let guide = std::fs::read_to_string(guide).unwrap();
+    for command in [BYPASS_COMMAND, RECIPIENT_EXPORT_COMMAND] {
+        assert!(guide.contains(command), "{command}");
+    }
+}

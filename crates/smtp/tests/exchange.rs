@@ -151,7 +151,7 @@ async fn a_pin_does_not_excuse_another_key_name_date_or_plaintext() {
         (&expired, &expired.spki_pin, "xpired"),
     ] {
         let server = FakeExchange::start(Script::new(served.clone())).await;
-        let route = route(&[server.addr.to_string()], &[pin.clone()]);
+        let route = route(&[server.addr.to_string()], std::slice::from_ref(pin));
         let outcome = gateway(route).await.deliver().await;
         assert!(refused(&outcome).contains(reason), "{reason}: {outcome:?}");
         assert_eq!(server.count("MAIL"), 0);
@@ -532,7 +532,7 @@ async fn exchange_health_explains_an_unreachable_or_silent_server() {
     // Accepts the connection and says nothing.
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = silent.local_addr().unwrap().to_string();
-    let route = route(&[host.clone()], &[]);
+    let route = route(std::slice::from_ref(&host), &[]);
     let limit = Duration::from_millis(300);
     let result = probe_within(&host, &route, &prober(), limit).await;
     assert!(result.tcp_ok && result.banner.is_none());
@@ -568,7 +568,7 @@ async fn exchange_health_explains_each_certificate_failure() {
         let server = FakeExchange::start(Script::new(served.clone())).await;
         let host = server.addr.to_string();
         let pins: Vec<String> = pin.iter().map(|pin| pin.spki_pin.clone()).collect();
-        let result = probe(&host, &route(&[host.clone()], &pins), &prober()).await;
+        let result = probe(&host, &route(std::slice::from_ref(&host), &pins), &prober()).await;
         assert!(result.starttls && !result.cert_valid && !result.rcpt_ok);
         assert_eq!(result.cert_expiry_days, Some(days));
         for needle in needles {
@@ -586,7 +586,11 @@ async fn one_failing_server_fails_the_domain() {
     let up = FakeExchange::start(Script::new(identity.clone())).await;
     let hosts = [up.addr.to_string(), "127.0.0.1:1".to_string()];
     let mut route = route(&hosts, &[identity.spki_pin]);
-    let result = verify_domain(&route, &prober()).await;
+    // Spawned, as a web handler would be: the future must be `Send`.
+    let checked = route.clone();
+    let result = tokio::spawn(async move { verify_domain(&checked, &prober()).await })
+        .await
+        .unwrap();
     assert!(!result.passed);
     assert!(result.hosts[0].passed() && !result.hosts[1].passed());
     assert_eq!(result.messages.len(), 1);

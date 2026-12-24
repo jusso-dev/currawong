@@ -322,8 +322,12 @@ pub async fn verify_domain(route: &DomainRoute, prober: &Prober) -> DomainCheck 
         .as_ref()
         .map(MailboxPlatform::delivery_hosts)
         .unwrap_or_default();
-    let hosts: Vec<ProbeResult> = futures::stream::iter(targets)
+    // Built before streaming, so the future is `Send` for a web handler.
+    let probes: Vec<_> = targets
+        .iter()
         .map(|host| probe(host, route, prober))
+        .collect();
+    let hosts: Vec<ProbeResult> = futures::stream::iter(probes)
         .buffered(CONCURRENT)
         .collect()
         .await;

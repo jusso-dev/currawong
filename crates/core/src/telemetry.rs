@@ -156,13 +156,19 @@ async fn readyz(State(state): State<HealthState>) -> (StatusCode, String) {
     while let Some(joined) = set.join_next().await {
         match joined {
             Ok((_, _, Ok(Ok(())))) => {}
-            Ok((name, advisory, Ok(Err(err)))) => {
-                tracing::warn!(check = name, %err, "readiness check failed");
-                if advisory { &mut degraded } else { &mut failed }.push(name);
+            Ok((name, true, _)) => {
+                // Probes come every few seconds and this can last for days.
+                // Whatever runs the check logs the change itself.
+                tracing::debug!(check = name, "advisory readiness check failed");
+                degraded.push(name);
             }
-            Ok((name, advisory, Err(_))) => {
+            Ok((name, false, Ok(Err(err)))) => {
+                tracing::warn!(check = name, %err, "readiness check failed");
+                failed.push(name);
+            }
+            Ok((name, false, Err(_))) => {
                 tracing::warn!(check = name, "readiness check timed out");
-                if advisory { &mut degraded } else { &mut failed }.push(name);
+                failed.push(name);
             }
             Err(err) => {
                 tracing::warn!(%err, "readiness check panicked");

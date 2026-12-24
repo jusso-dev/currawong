@@ -208,9 +208,9 @@ async fn serve(sock: tokio::net::TcpStream, script: &Script, log: &Mutex<Vec<Str
     }
 }
 
-async fn send<S: AsyncWrite + Unpin>(io: &mut BufReader<S>, line: &str) -> bool
+async fn send<S>(io: &mut BufReader<S>, line: &str) -> bool
 where
-    S: AsyncRead,
+    S: AsyncRead + AsyncWrite + Unpin,
 {
     let line = format!("{line}\r\n");
     io.get_mut().write_all(line.as_bytes()).await.is_ok() && io.get_mut().flush().await.is_ok()
