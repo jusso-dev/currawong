@@ -92,6 +92,10 @@ say where the mailbox of an account synced from Active Directory is, so in a
 hybrid tenant those stay `auto`. Set the location with a CSV import to skip the
 extra question.
 
+Entra only knows the on-premises accounts that are synced to it. Before you turn
+on `recipients.validate` in a hybrid tenant, import the addresses of any
+mailbox, group or contact that is not synced, or mail to it is refused.
+
 EWS has no directory listing. For an organisation with no cloud side, import
 recipients from a CSV.
 
