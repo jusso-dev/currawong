@@ -27,10 +27,12 @@ docker run -d --name currawong -p 25:25 -p 587:587 -p 465:465 -p 127.0.0.1:9090:
 ## Debian package
 
 ```bash
-cargo build --release --locked -p currawongd -p currawong-parser-worker -p currawong-setup-tui
+cargo build --release --locked -p currawongd -p currawong-parser-worker -p currawong-setup-tui --features currawongd/ews
 cargo deb -p currawongd --no-build
 sudo apt install ./target/debian/currawong_*_amd64.deb
 ```
+
+`--features currawongd/ews` adds Exchange Web Services, which removes delivered mail from mailboxes on an Exchange Server (`docs/integrations/exchange-remediation.md`). Every package has it. Without it, `mailboxes.exchange_ews` in the configuration stops the daemon with an error.
 
 Build on Debian 12 (or in `rust:1-bookworm`) so the binaries link against bookworm's glibc. `--no-build` is needed because `cargo deb` alone only builds `currawongd`, not the worker and wizard binaries from the other crates.
 

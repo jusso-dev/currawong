@@ -190,6 +190,8 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             .await
             .map_err(|err| format!("parser worker self-test failed: {err}"))?;
     }
+    let staff = pipeline.classifier.as_ref().map(|c| c.staff());
+    let _remediation = currawongd::remediation::start(&cfg, &guard, &state, staff, &shutdown)?;
     // Keys exist once `currawongd dkim generate` has run; until then nothing is signed.
     if (cfg.dkim.sign_outbound || cfg.dkim.seal_arc) && cfg.dkim.database.exists() {
         let keys = currawong_auth::KeyStore::open(&cfg.dkim.database, &cfg.dkim.kek_path)?;

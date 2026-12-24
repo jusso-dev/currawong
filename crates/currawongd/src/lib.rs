@@ -5,6 +5,7 @@ mod encrypt;
 mod health;
 mod periodic;
 mod pipeline;
+pub mod remediation;
 mod scheduler;
 mod state;
 
@@ -54,6 +55,7 @@ pub fn check_config(path: &Path) -> Result<CoreConfig, String> {
     guard
         .enforce_startup(&sinks)
         .map_err(|err| format!("events: {err}"))?;
+    remediation::check(&cfg, guard)?;
     yara_summary(&cfg)?;
     if cfg.url_rewrite.enabled {
         url_rewriter(&cfg)?;

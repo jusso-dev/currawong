@@ -13,7 +13,7 @@ WORKDIR /src
 COPY . .
 COPY --from=cc /lib/ /cc/lib/
 COPY --from=cc /var/lib/dpkg/status.d/ /cc/status.d/
-RUN cargo build --release --locked -p currawongd -p currawong-parser-worker \
+RUN cargo build --release --locked -p currawongd -p currawong-parser-worker --features currawongd/ews \
  && rustc -O -o target/release/currawong-healthcheck packaging/docker/healthcheck.rs \
  && strip target/release/currawongd target/release/currawong-parser-worker \
     target/release/currawong-healthcheck \
