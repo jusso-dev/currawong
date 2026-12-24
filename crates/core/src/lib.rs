@@ -1,6 +1,7 @@
 //! Shared types for Currawong: identifiers, verdicts, configuration and reports.
 pub mod config;
 pub mod content;
+pub mod csv;
 pub mod directory;
 pub mod remediation;
 pub mod report;
@@ -13,7 +14,7 @@ pub use remediation::{VerdictChange, VerdictSink};
 pub use report::{
     AuthMethodResult, AuthResults, BecReason, BecReport, Classification, DlpKind, DlpReport,
     DlpSample, EngineFinding, FoundUrl, LookalikeFinding, LookalikeTechnique, MarkingReport,
-    PartFlag, PartInfo, RuleHit, ScanReport, SpamReport, UrlSource, YaraMatch,
+    PartFlag, PartInfo, RuleHit, ScanReport, SpamReport, UrlSource, YaraMatch, SANDBOX_PENDING,
 };
 pub use residency::{ResidencyError, ResidencyGuard, SignedReport};
 pub use secret::Secret;

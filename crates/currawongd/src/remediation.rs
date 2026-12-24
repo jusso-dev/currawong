@@ -21,11 +21,11 @@ pub struct Remediation {
 
 /// `--check-config`: everything about `[mailboxes]` that can be known without
 /// a network, including whether this build has EWS support.
-pub fn check(cfg: &Config, guard: ResidencyGuard) -> Result<(), String> {
+pub fn check(cfg: &Config, guard: &Arc<ResidencyGuard>) -> Result<(), String> {
     let mailboxes = &cfg.mailboxes;
     // Nothing is read from this state; the clients only need one to exist.
     let state = State::in_memory().map_err(|err| err.to_string())?;
-    Router::from_config(mailboxes, &cfg.relay.tenants, &Arc::new(guard), &state)
+    Router::from_config(mailboxes, &cfg.relay.tenants, guard, &state)
         .map_err(|err| format!("mailboxes: {err}"))?;
     let files: Vec<&PathBuf> = mailboxes
         .m365

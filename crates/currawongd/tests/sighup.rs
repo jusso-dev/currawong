@@ -232,6 +232,10 @@ kek_path = "{kek}"
 enabled = false
 bayes_database = "{bayes}"
 history_database = "{history}"
+
+[state]
+database = "{state_db}"
+key_path = "{state_key}"
 "#,
         spool = s("spool"),
         cert = root.join("cert.pem").display(),
@@ -244,6 +248,8 @@ history_database = "{history}"
         kek = s("dkim.kek"),
         bayes = s("bayes.sqlite"),
         history = s("history.sqlite"),
+        state_db = s("state.sqlite"),
+        state_key = s("state.key"),
     );
     let config_path = root.join("currawong.toml");
     std::fs::write(&config_path, config).unwrap();

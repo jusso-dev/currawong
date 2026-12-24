@@ -13,7 +13,7 @@ use currawong_store::State;
 use currawongd::{
     check_config, checks_for, classify_pending, purge_messages, report_signing_key,
     residency_reports, send_dmarc_reports, spool_depth, supervise, BimiWorker, DirectoryVerifier,
-    LogDeliveries, Pipeline, ReportHealth, SpoolMailer, BIMI_QUEUE, REPORT_CHECK,
+    LogDeliveries, Pipeline, Recall, ReportHealth, SpoolMailer, BIMI_QUEUE, REPORT_CHECK,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
@@ -37,6 +37,9 @@ enum Command {
     /// Manage DKIM and ARC signing keys.
     #[command(subcommand)]
     Dkim(currawongd::dkim::DkimCommand),
+    /// Check Exchange servers, and read their certificates.
+    #[command(subcommand)]
+    Exchange(currawongd::exchange::ExchangeCommand),
 }
 
 #[tokio::main]
@@ -59,10 +62,16 @@ async fn main() {
         println!("configuration ok");
         return;
     }
-    if let Some(Command::Dkim(command)) = args.command {
-        let result = match AuthChecker::new(&cfg.auth.authserv_id) {
-            Ok(dns) => currawongd::dkim::run(&cfg, command, &dns).await,
-            Err(err) => Err(err),
+    if let Some(command) = args.command {
+        let result = match command {
+            Command::Dkim(command) => match AuthChecker::new(&cfg.auth.authserv_id) {
+                Ok(dns) => currawongd::dkim::run(&cfg, command, &dns).await,
+                Err(err) => Err(err),
+            },
+            Command::Exchange(command) => match HickoryDns::system() {
+                Ok(dns) => currawongd::exchange::run(&cfg, command, Arc::new(dns)).await,
+                Err(err) => Err(err.to_string()),
+            },
         };
         match result {
             Ok(out) => print!("{out}"),
@@ -151,14 +160,18 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         cfg.state.message_retention_days,
         shutdown.clone(),
     ));
-    let dns = HickoryDns::system().map_err(|err| err.to_string())?;
+    let dns = Arc::new(HickoryDns::system().map_err(|err| err.to_string())?);
     let mut checks =
-        CheckStack::from_checks(&cfg.checks, Arc::new(dns)).map_err(|err| err.to_string())?;
+        CheckStack::from_checks(&cfg.checks, dns.clone()).map_err(|err| err.to_string())?;
     if cfg.recipients.validate {
         checks =
             checks.with_recipient_verifier(Arc::new(DirectoryVerifier(state.recipients.clone())));
     }
-    let checks = Arc::new(checks);
+    let checks = Arc::new(currawongd::exchange::with_callout(
+        checks,
+        &cfg,
+        dns.clone(),
+    ));
     let relay = Arc::new(
         Relay::open(&cfg.relay.database, &cfg.relay.tenants).map_err(|err| err.to_string())?,
     );
@@ -172,11 +185,17 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     }
     let mut readiness = checks_for(&cfg);
     readiness.push(Arc::new(report_health));
+    let emit = Arc::new(currawong_integrations::export::emit);
+    let exchange = currawongd::exchange::ExchangeMonitor::from_config(&cfg, &state, dns, emit);
+    readiness.extend(exchange.iter().map(|monitor| monitor.readiness()));
     currawong_core::telemetry::serve(
         cfg.metrics_addr().map_err(|err| err.to_string())?,
         readiness,
     )
     .map_err(|err| format!("metrics.listen {}: {err}", cfg.metrics.listen))?;
+    if let Some(monitor) = exchange {
+        monitor.spawn(shutdown.clone());
+    }
     if cfg.scanner.enabled && currawongd::worker_binary(&cfg).is_none() {
         return Err("parser worker binary not found: set scanner.worker_binary".into());
     }
@@ -185,13 +204,22 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let mut pipeline = Pipeline::new(Arc::clone(&cfg), auth)
         .with_checks(Arc::clone(&checks))
         .with_state(state.clone());
+    let staff = pipeline.classifier.as_ref().map(|c| c.staff());
+    let remediation = currawongd::remediation::start(&cfg, &guard, &state, staff, &shutdown)?;
+    pipeline = currawongd::attach_sandbox(
+        pipeline,
+        &cfg,
+        &guard,
+        &state,
+        remediation.remediator.clone(),
+        &shutdown,
+    )?;
+    pipeline = currawongd::attach_llm(pipeline, &cfg, &guard)?;
     if let Some(pool) = &pipeline.pool {
         pool.self_test()
             .await
             .map_err(|err| format!("parser worker self-test failed: {err}"))?;
     }
-    let staff = pipeline.classifier.as_ref().map(|c| c.staff());
-    let _remediation = currawongd::remediation::start(&cfg, &guard, &state, staff, &shutdown)?;
     // Keys exist once `currawongd dkim generate` has run; until then nothing is signed.
     if (cfg.dkim.sign_outbound || cfg.dkim.seal_arc) && cfg.dkim.database.exists() {
         let keys = currawong_auth::KeyStore::open(&cfg.dkim.database, &cfg.dkim.kek_path)?;
@@ -290,13 +318,20 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     } else {
         HickoryDns::system()
     };
+    let recall_store = quarantine.clone();
     let deliverer = Arc::new(
         Deliverer::new(
             Arc::clone(&spool),
             Arc::clone(&cfg),
             Arc::new(delivery_dns.map_err(|err| err.to_string())?),
         )
-        .with_observer(Arc::new(LogDeliveries(state.messages.clone()))),
+        .with_observer(Arc::new(
+            LogDeliveries::new(state.messages.clone()).with_late(remediation.remediator.clone()),
+        ))
+        .with_recall(Arc::new(Recall {
+            messages: state.messages.clone(),
+            quarantine: recall_store,
+        })),
     );
     let poll = Duration::from_secs(cfg.delivery.poll_secs.max(1));
     // Classification, delivery and TLS-RPT each run on their own loop, so a

@@ -18,6 +18,8 @@ const MIGRATIONS: Migrations = &[(
         vip INTEGER NOT NULL,
         location TEXT NOT NULL,
         updated_at INTEGER NOT NULL,
+        -- Orders updates made within the same second.
+        revision INTEGER NOT NULL,
         PRIMARY KEY (tenant_id, source, address)
     ) WITHOUT ROWID;
     CREATE INDEX recipients_address ON recipients (address);
@@ -123,12 +125,17 @@ impl RecipientDirectory {
                 "DELETE FROM recipients WHERE tenant_id = ?1 AND source = ?2",
                 [tenant, source],
             )?;
-            let mut stored = 0;
+            let revision: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(revision), 0) + 1 FROM recipients",
+                [],
+                |row| row.get(0),
+            )?;
             {
                 let mut insert = tx.prepare(
                     "INSERT OR REPLACE INTO recipients
-                        (tenant_id, source, address, domain, mailbox, name, vip, location, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        (tenant_id, source, address, domain, mailbox, name, vip, location,
+                         updated_at, revision)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 )?;
                 for entry in entries {
                     let address = normalise(&entry.address);
@@ -142,7 +149,7 @@ impl RecipientDirectory {
                         empty if empty.is_empty() => address.clone(),
                         mailbox => mailbox,
                     };
-                    stored += insert.execute(params![
+                    insert.execute(params![
                         tenant,
                         source,
                         address,
@@ -151,12 +158,18 @@ impl RecipientDirectory {
                         entry.name,
                         entry.vip,
                         entry.location.as_str(),
-                        now
+                        now,
+                        revision
                     ])?;
                 }
             }
+            let stored: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM recipients WHERE tenant_id = ?1 AND source = ?2",
+                [tenant, source],
+                |row| row.get(0),
+            )?;
             tx.commit()?;
-            Ok(stored)
+            Ok(stored as usize)
         })
     }
 
@@ -168,7 +181,7 @@ impl RecipientDirectory {
         self.db.with(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT tenant_id, address, mailbox, name, vip, location FROM recipients
-                 WHERE address = ?1 ORDER BY location = 'auto', updated_at DESC LIMIT 1",
+                 WHERE address = ?1 ORDER BY location = 'auto', revision DESC LIMIT 1",
             )?;
             let mut rows = stmt.query([&address])?;
             if let Some(row) = rows.next()? {
@@ -246,6 +259,7 @@ mod tests {
         let dir = RecipientDirectory::new(StateDb::in_memory().unwrap()).unwrap();
         let entries = [
             Recipient::new("Sam@Example.com.au"),
+            Recipient::new("sam@example.com.au"),
             Recipient {
                 mailbox: "sam@example.com.au".into(),
                 ..Recipient::new("s.smith@example.com.au")
@@ -293,6 +307,13 @@ mod tests {
             panic!("missing");
         };
         assert_eq!(recipient.location, RecipientLocation::Cloud);
+        // Both sources name a place: the later update wins, even within a second.
+        let on_prem = [person("sam@a.example", RecipientLocation::OnPrem)];
+        dir.replace("a", "csv", &on_prem).unwrap();
+        let Lookup::Known { recipient, .. } = dir.lookup("sam@a.example").unwrap() else {
+            panic!("missing");
+        };
+        assert_eq!(recipient.location, RecipientLocation::OnPrem);
         dir.replace("a", "m365", &[]).unwrap();
         assert!(matches!(
             dir.lookup("sam@a.example").unwrap(),

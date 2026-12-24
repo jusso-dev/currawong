@@ -10,7 +10,9 @@
 use async_trait::async_trait;
 use currawong_core::{
     config::Config,
-    residency::{load_or_create_signing_key, sign_report, ResidencyGuard, SigningKey},
+    residency::{
+        content_endpoints, load_or_create_signing_key, sign_report, ResidencyGuard, SigningKey,
+    },
     telemetry::{ReadinessCheck, RESIDENCY_REPORT_FAILURES_TOTAL, SPOOL_DEPTH},
 };
 use currawong_spool::{Spool, SpoolState};
@@ -47,11 +49,15 @@ fn month_of(now: OffsetDateTime) -> String {
     format!("{:04}-{:02}", now.year(), u8::from(now.month()))
 }
 
-/// Digest of everything the report describes: the residency section and the
-/// clamd destination.
+/// Digest of everything the report describes: the residency section, the
+/// clamd destination and every other content destination.
 pub fn config_digest(cfg: &Config) -> String {
-    let material = serde_json::to_vec(&(&cfg.residency, &cfg.scanner.clamd.address))
-        .expect("residency config serialises");
+    let material = serde_json::to_vec(&(
+        &cfg.residency,
+        &cfg.scanner.clamd.address,
+        content_endpoints(cfg),
+    ))
+    .expect("residency config serialises");
     hex::encode(Sha256::digest(material))
 }
 

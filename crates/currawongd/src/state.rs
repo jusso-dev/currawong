@@ -1,14 +1,17 @@
 //! The daemon's use of the state database: verdicts and delivery results go
 //! to the message log, and the recipient directory answers `RCPT TO`.
-use crate::Pipeline;
+use crate::{recall, Pipeline};
+use currawong_core::{VerdictChange, VerdictSink};
 use currawong_integrations::export::{Event, EventKind};
 use currawong_smtp::{
     checks::{RecipientVerdict, RecipientVerifier},
     delivery::DeliveryObserver,
 };
 use currawong_spool::Envelope;
-use currawong_store::{Lookup, MessageLog, NewMessage, RecipientDirectory, State};
-use std::time::Duration;
+use currawong_store::{
+    recipients::normalise, Lookup, MessageLog, NewMessage, RecipientDirectory, State,
+};
+use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 /// The decoded subject and the `Message-ID` header of `raw`.
@@ -73,11 +76,30 @@ pub(crate) async fn record_verdict(
 }
 
 /// Delivery results for the message log.
-pub struct LogDeliveries(pub MessageLog);
+pub struct LogDeliveries {
+    log: MessageLog,
+    late: Option<Arc<dyn VerdictSink>>,
+}
+
+impl LogDeliveries {
+    pub fn new(log: MessageLog) -> Self {
+        Self { log, late: None }
+    }
+
+    /// Tell `sink` about a copy that arrived although its verdict had
+    /// changed: the attempt was under way when it did.
+    pub fn with_late(mut self, sink: Arc<dyn VerdictSink>) -> Self {
+        self.late = Some(sink);
+        self
+    }
+}
 
 impl DeliveryObserver for LogDeliveries {
     fn delivery(&self, env: &Envelope, recipient: &str, status: &str, detail: &str) {
-        let write = || self.0.delivery(env.id.as_str(), recipient, status, detail);
+        let write = || {
+            self.log
+                .delivery(env.id.as_str(), recipient, status, detail)
+        };
         // SQLite may wait for another writer, so let the runtime move other
         // work off this thread. Tests run on a current-thread runtime.
         let multi = tokio::runtime::Handle::try_current().is_ok_and(|handle| {
@@ -91,6 +113,38 @@ impl DeliveryObserver for LogDeliveries {
         if let Err(err) = written {
             tracing::error!(id = %env.id, %err, "delivery result not logged");
         }
+        if let (Some(sink), "delivered") = (&self.late, status) {
+            tokio::spawn(report_late(
+                self.log.clone(),
+                Arc::clone(sink),
+                env.id.to_string(),
+                normalise(recipient),
+            ));
+        }
+    }
+}
+
+async fn report_late(log: MessageLog, sink: Arc<dyn VerdictSink>, id: String, recipient: String) {
+    let rows = match recall::rows(&log, &id).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(%id, %err, "delivered copy not checked against the message log");
+            return;
+        }
+    };
+    let row = rows
+        .into_iter()
+        .find(|row| row.recipient == recipient && recall::condemned(row));
+    if let Some(row) = row {
+        sink.verdict_changed(VerdictChange {
+            message_id: id,
+            from: row.verdict.clone(),
+            to: row.verdict,
+            reason: row.reason,
+            changed_by: "delivery".into(),
+            recipients: vec![recipient],
+        })
+        .await;
     }
 }
 

@@ -5,11 +5,13 @@
 //! SQLite. Calls are synchronous and short; async code goes through
 //! [`StateDb::call`], which runs them on a blocking thread.
 pub mod audit;
+pub mod import;
 pub mod messages;
 pub mod recipients;
 pub mod seal;
 
 pub use audit::{AuditEntry, AuditLog, AuditQuery, AuditRow, ChainError};
+pub use import::{import_recipients, ImportReport};
 pub use messages::{MessageLog, MessageQuery, MessageRow, NewMessage};
 pub use recipients::{Lookup, Recipient, RecipientDirectory, RecipientLocation};
 pub use seal::{Sealer, SecretStore};

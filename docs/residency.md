@@ -15,7 +15,8 @@ The default CIDRs are loopback plus every RFC 1918 range (`10.0.0.0/8`, `172.16.
 `currawongd` and `--check-config` check every configured content destination, and fail on the first one that is denied:
 
 - `scanner.clamd.address`. clamd receives whole messages. It must be `unix:/path` or `tcp:<ip>:<port>`; a TCP address must be loopback or inside an allowed CIDR, so `tcp:8.8.8.8:3310` fails even when set through `CURRAWONG_SCANNER__CLAMD__ADDRESS`.
-- `residency.content_endpoints`: sandbox, LLM, object store and webhook URLs. A `us-east-1` bucket fails.
+- `sandbox.url` and `llm.url`, when those are enabled.
+- `residency.content_endpoints`: any other destination for content, such as an object store. A `us-east-1` bucket fails.
 
 - `[mailboxes]`: the base URL of every Microsoft 365, Google Workspace and Exchange Server connection. Graph and Google are global services, so each needs an override, and the error prints the one to add.
 
@@ -35,7 +36,9 @@ The default CIDRs are loopback plus every RFC 1918 range (`10.0.0.0/8`, `172.16.
 - `send` resolves and pins every request through the guard, then hands the transport the pinned address.
 - The transport must not follow redirects. `send` follows them itself, at most `MAX_REDIRECTS` hops. Each `Location` is checked with `check_redirect` before it is resolved, so a redirect to a foreign host fails and is never requested. 303 (and 301 or 302 after a POST) continue as GET without the body; 307 and 308 keep both.
 
-Webhooks (#42), Graph (#41), the sandbox (#28) and the LLM classifier (#32) implement `HttpTransport` and use these clients. Raw TCP peers call `check_socket`.
+Raw TCP peers call `check_socket`.
+
+The sandbox and LLM clients (`crates/scan/src/endpoint.rs`) use `reqwest` directly, because an override names the configured base URL and `GuardedClient` checks each full request URL. They follow the same rules: the configured URL is checked before every request, every address its name resolves to is checked when a connection is made and only those addresses are used, and redirects are never followed.
 
 ## Recipient-designated hosts
 
@@ -49,7 +52,7 @@ An override is an exact URL plus a `reason` and an `approved_by`. Both must be n
 
 ## Signed report
 
-With `residency.signing_key_path` set, `currawongd` writes a signed report once per UTC calendar month, and again at startup when the residency section or clamd address changed since the last report:
+With `residency.signing_key_path` set, `currawongd` writes a signed report once per UTC calendar month, and again at startup when the residency section or a content destination changed since the last report:
 
 - `report_dir/residency-report-<YYYY-MM-DDTHHMMSSZ>.json`, written atomically, mode `0600`. Reports are never overwritten.
 - `report_dir/residency-signing.pub`, the hex Ed25519 public key.
@@ -57,7 +60,7 @@ With `residency.signing_key_path` set, `currawongd` writes a signed report once 
 
 Reports older than `residency.report_retention_days` (default 400) are deleted. A failed write is logged, counted in `currawong_residency_report_failures_total` and reported by `/readyz` as `residency-report` until a later write succeeds.
 
-The report lists mode, an RFC 3339 `generated_at`, each content destination (clamd and `content_endpoints`) with its decision and matched rule, the overrides used since startup, every configured override, the `off` approval and the allow rules. Reports are canonical JSON signed with Ed25519.
+The report lists mode, an RFC 3339 `generated_at`, each content destination (clamd, `sandbox.url`, `llm.url` and `content_endpoints`) with its decision and matched rule, the overrides used since startup, every configured override, the `off` approval and the allow rules. Reports are canonical JSON signed with Ed25519.
 
 The signing key is created atomically: a temporary `0600` file, synced, then linked into place, so a crash never leaves a partial key and two starts never replace each other's key. Its directory is created `0700`. An existing key readable by group or others is refused at startup.
 

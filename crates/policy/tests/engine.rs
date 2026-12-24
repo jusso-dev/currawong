@@ -267,6 +267,36 @@ fn floor_cannot_be_overridden_by_tenant_policies_or_an_operator_pack() {
     assert!(blanket.validate().is_err());
 }
 
+/// A held message waits before any policy can deliver it, but one that is
+/// quarantined whatever the sandbox says does not wait.
+#[test]
+fn mail_waiting_for_the_sandbox_is_deferred_after_the_other_floor_rules() {
+    let deliver = policy("all", Scope::Tenant, 1, vec![Action::Deliver]);
+    let pack = set(vec![deliver]);
+    let waiting = || flagged(currawong_core::SANDBOX_PENDING);
+    let verdict = |signals: &Signals, pack: &PolicySet| {
+        evaluate(signals, &ctx("user@example.com.au"), pack).verdict
+    };
+    let defer = |reason: &str| Verdict::Defer {
+        reason: reason.into(),
+    };
+    assert_eq!(verdict(&waiting(), &pack), defer("sandbox_pending"));
+    for (flag, expected) in [
+        ("malware", quarantine("malware")),
+        ("defer", defer("scan-deferred")),
+        ("fail_closed", quarantine("scan-failed")),
+    ] {
+        let mut both = waiting();
+        both.flag(flag);
+        assert_eq!(verdict(&both, &pack), expected);
+    }
+    let mut exempt = policy("no-wait", Scope::Global, 1, vec![Action::Deliver]);
+    exempt.override_floor = vec!["sandbox_pending".into()];
+    exempt.conditions = vec![Condition::Recipient("user@example.com.au".into())];
+    assert!(exempt.validate().is_ok());
+    assert_eq!(verdict(&waiting(), &set(vec![exempt])), Verdict::Deliver);
+}
+
 #[test]
 fn enforced_marks_platform_and_mandatory_actions() {
     let header = |name: &str| Action::AddHeader {

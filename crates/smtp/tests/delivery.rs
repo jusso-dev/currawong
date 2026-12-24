@@ -796,6 +796,8 @@ async fn the_observer_hears_each_result_once() {
     let expected = [
         ("busy@example.test", "temp"),
         ("gone@example.test", "bounced"),
+        // Reported when the refusal is saved, then again once bounced.
+        ("gone@example.test", "perm"),
         ("ok@example.test", "delivered"),
     ];
     assert_eq!(

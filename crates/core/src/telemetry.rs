@@ -23,6 +23,12 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(2);
 #[async_trait]
 pub trait ReadinessCheck: Send + Sync {
     fn name(&self) -> &'static str;
+    /// A failed advisory check is named in the body and does not fail
+    /// `/readyz`. For something outside the gateway that affects some of its
+    /// mail: taking the whole gateway out of service would not help.
+    fn advisory(&self) -> bool {
+        false
+    }
     async fn check(&self) -> Result<(), String>;
 }
 
@@ -143,18 +149,24 @@ async fn readyz(State(state): State<HealthState>) -> (StatusCode, String) {
         let check = Arc::clone(check);
         set.spawn(async move {
             let result = tokio::time::timeout(READY_TIMEOUT, check.check()).await;
-            (check.name(), result)
+            (check.name(), check.advisory(), result)
         });
     }
-    let mut failed = Vec::new();
+    let (mut failed, mut degraded) = (Vec::new(), Vec::new());
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok((_, Ok(Ok(())))) => {}
-            Ok((name, Ok(Err(err)))) => {
+            Ok((_, _, Ok(Ok(())))) => {}
+            Ok((name, true, _)) => {
+                // Probes come every few seconds and this can last for days.
+                // Whatever runs the check logs the change itself.
+                tracing::debug!(check = name, "advisory readiness check failed");
+                degraded.push(name);
+            }
+            Ok((name, false, Ok(Err(err)))) => {
                 tracing::warn!(check = name, %err, "readiness check failed");
                 failed.push(name);
             }
-            Ok((name, Err(_))) => {
+            Ok((name, false, Err(_))) => {
                 tracing::warn!(check = name, "readiness check timed out");
                 failed.push(name);
             }
@@ -164,14 +176,20 @@ async fn readyz(State(state): State<HealthState>) -> (StatusCode, String) {
             }
         }
     }
-    if failed.is_empty() {
-        return (StatusCode::OK, "ready".into());
-    }
     failed.sort_unstable();
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        format!("not ready: {}", failed.join(", ")),
-    )
+    degraded.sort_unstable();
+    let (status, mut body) = if failed.is_empty() {
+        (StatusCode::OK, "ready".to_string())
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("not ready: {}", failed.join(", ")),
+        )
+    };
+    if !degraded.is_empty() {
+        body.push_str(&format!("; degraded: {}", degraded.join(", ")));
+    }
+    (status, body)
 }
 
 /// Bind the metrics and health server. Port `0` selects an ephemeral port.
@@ -378,6 +396,39 @@ mod tests {
         async fn check(&self) -> Result<(), String> {
             Err("open /srv/secret-spool-path: permission denied".into())
         }
+    }
+
+    struct Advisory;
+
+    #[async_trait]
+    impl ReadinessCheck for Advisory {
+        fn name(&self) -> &'static str {
+            "advisory"
+        }
+
+        fn advisory(&self) -> bool {
+            true
+        }
+
+        async fn check(&self) -> Result<(), String> {
+            Err("mail.customer.example is down".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_advisory_check_is_named_and_does_not_fail_readyz() {
+        let bind = SocketAddr::from(([127, 0, 0, 1], 0));
+        let text = get(serve(bind, vec![Arc::new(Advisory)]).unwrap(), "/readyz").await;
+        assert!(text.contains("200 OK"), "{text}");
+        assert!(text.ends_with("ready; degraded: advisory"), "{text}");
+        assert!(!text.contains("customer"), "{text}");
+        let both: Vec<Arc<dyn ReadinessCheck>> = vec![Arc::new(Advisory), Arc::new(Leaks)];
+        let text = get(serve(bind, both).unwrap(), "/readyz").await;
+        assert!(text.contains("503"), "{text}");
+        assert!(
+            text.ends_with("not ready: leaks; degraded: advisory"),
+            "{text}"
+        );
     }
 
     #[tokio::test]

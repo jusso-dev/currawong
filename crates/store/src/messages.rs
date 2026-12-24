@@ -35,6 +35,9 @@ const MIGRATIONS: Migrations = &[(
 
 /// Header text kept per row.
 const MAX_TEXT: usize = 512;
+/// RFC 5322 section 2.1.1: the longest line, so the longest `Message-ID`.
+/// It identifies the message in mailboxes, so it is kept whole or not at all.
+const MAX_MESSAGE_ID: usize = 998;
 
 /// One verdict for some recipients of a message.
 #[derive(Debug, Clone)]
@@ -72,7 +75,8 @@ pub struct MessageRow {
     pub score: Option<f64>,
     pub received_at: i64,
     pub decided_at: i64,
-    /// `delivered`, `temp`, `perm` or `bounced`. `None` until delivery is tried.
+    /// `delivered`, `temp`, `perm`, `bounced`, or `recalled` when the verdict
+    /// changed first. `None` until delivery is tried.
     pub delivery: Option<String>,
     pub delivery_detail: String,
     pub delivered_at: Option<i64>,
@@ -119,6 +123,9 @@ impl MessageLog {
     /// any delivery result.
     pub fn record(&self, new: &NewMessage) -> Result<()> {
         let now = crate::now();
+        let internet_id = Some(new.internet_message_id.trim())
+            .filter(|id| id.len() <= MAX_MESSAGE_ID)
+            .unwrap_or_default();
         self.db.with(|conn| {
             let tx = conn.transaction()?;
             {
@@ -138,7 +145,7 @@ impl MessageLog {
                         direction(new.direction),
                         clip(&normalise(new.mail_from)),
                         clip(new.subject),
-                        clip(new.internet_message_id.trim()),
+                        internet_id,
                         new.verdict,
                         clip(new.reason),
                         new.monitor,
@@ -153,13 +160,22 @@ impl MessageLog {
         })
     }
 
+    /// The delivery result for one recipient. An address a policy added (a
+    /// redirect or a bcc) had no verdict of its own, so it gets a row copied
+    /// from the message's, with the reason `added by policy`.
     pub fn delivery(&self, id: &str, recipient: &str, status: &str, detail: &str) -> Result<()> {
         let delivered = (status == "delivered").then(crate::now);
         self.db.with(|conn| {
             conn.prepare_cached(
-                "UPDATE messages SET delivery = ?3, delivery_detail = ?4,
-                    delivered_at = COALESCE(delivered_at, ?5)
-                 WHERE id = ?1 AND recipient = ?2",
+                "INSERT INTO messages (id, recipient, tenant_id, direction, mail_from, subject,
+                    internet_message_id, verdict, reason, monitor, score, received_at, decided_at,
+                    delivery, delivery_detail, delivered_at)
+                 SELECT id, ?2, tenant_id, direction, mail_from, subject, internet_message_id,
+                    'deliver', 'added by policy', monitor, score, received_at, decided_at, ?3, ?4, ?5
+                 FROM messages WHERE id = ?1 LIMIT 1
+                 ON CONFLICT (id, recipient) DO UPDATE SET
+                    delivery = ?3, delivery_detail = ?4,
+                    delivered_at = COALESCE(delivered_at, ?5)",
             )?
             .execute(params![
                 id,
@@ -402,6 +418,65 @@ mod tests {
             rows[0].delivered_at
         );
         assert_eq!(log.last_flow("a", Direction::Outbound).unwrap(), None);
+    }
+
+    #[test]
+    fn a_policy_redirect_target_gets_its_own_row() {
+        let log = log();
+        put(&log, "M1", Some("a"), &["sam@a.example"], 100);
+        log.delivery("M1", "Kim@a.example", "delivered", "250")
+            .unwrap();
+        log.delivery("unknown", "kim@a.example", "delivered", "250")
+            .unwrap();
+        let rows = log
+            .list(&Scope::tenant("a"), &MessageQuery::default())
+            .unwrap();
+        let found: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.recipient.as_str(),
+                    r.reason.as_str(),
+                    r.delivery.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("sam@a.example", "", None),
+                ("kim@a.example", "added by policy", Some("delivered")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_message_id_is_kept_whole() {
+        let log = log();
+        let id = format!("<{}@example.net>", "x".repeat(700));
+        let new = NewMessage {
+            id: &MessageId("M1".into()),
+            tenant_id: None,
+            direction: Direction::Inbound,
+            mail_from: "a@example.net",
+            recipients: &["sam@a.example".to_string()],
+            subject: "",
+            internet_message_id: &id,
+            verdict: "deliver",
+            reason: "",
+            monitor: false,
+            score: None,
+            received_at: 1,
+        };
+        log.record(&new).unwrap();
+        let query = MessageQuery {
+            internet_message_id: Some(id.clone()),
+            ..MessageQuery::default()
+        };
+        assert_eq!(
+            log.list(&Scope::All, &query).unwrap()[0].internet_message_id,
+            id
+        );
     }
 
     #[test]

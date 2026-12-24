@@ -148,6 +148,8 @@ pub enum BecReason {
     FirstTimeSender,
     /// DMARC failed for the From domain.
     AuthFailure,
+    /// The optional language model (`[llm]`) called it BEC.
+    LanguageModel,
 }
 
 impl BecReason {
@@ -163,6 +165,7 @@ impl BecReason {
             Self::Secrecy => "secrecy",
             Self::FirstTimeSender => "first_time_sender",
             Self::AuthFailure => "auth_failure",
+            Self::LanguageModel => "language_model",
         }
     }
 }
@@ -201,6 +204,10 @@ pub struct FoundUrl {
     pub url: String,
     pub source: UrlSource,
 }
+
+/// Report flag, policy floor rule and deferral reason of a message held until
+/// the sandbox has results for its attachments.
+pub const SANDBOX_PENDING: &str = "sandbox_pending";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScanReport {

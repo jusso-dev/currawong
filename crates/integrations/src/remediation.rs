@@ -70,8 +70,6 @@ const TENANT_CONCURRENCY: usize = 4;
 /// remove real mail. A copy that reached the mailbox this long before the
 /// gateway took the message in is not ours.
 const CLOCK_SLACK: i64 = 3600;
-/// The message log keeps this much of a Message-ID.
-const MAX_MESSAGE_ID: usize = 512;
 /// The most recipients one search may remove from.
 const MAX_SEARCH: usize = 10_000;
 
@@ -606,11 +604,12 @@ impl Remediator {
             detail,
         };
         let id = job.internet_message_id.trim();
+        // The message log leaves out one that is longer than a header line.
         if id.is_empty() {
-            return failed("none", "the message had no Message-ID to search for".into());
-        }
-        if id.chars().count() >= MAX_MESSAGE_ID {
-            return failed("none", "the Message-ID is too long to search for".into());
+            return failed(
+                "none",
+                "the message had no usable Message-ID to search for".into(),
+            );
         }
         let Some(tenant) = job.tenant_id.as_deref() else {
             return failed("none", "no tenant owns this address".into());
@@ -878,6 +877,7 @@ impl Remediator {
             job.tenant_id.as_deref(),
             EventKind::MessageRemediated {
                 message_id: job.message_id.clone(),
+                mail_from: job.mail_from.clone(),
                 recipient: job.recipient.clone(),
                 provider: provider.into(),
                 outcome: state.into(),
