@@ -293,7 +293,7 @@ async fn encrypt_sends_smime_when_the_recipient_certificate_is_known() {
     assert!(!text.contains("Payroll run attached"));
     // Tracking follows the encrypted copy to its recipient.
     let log = h.state.messages.clone();
-    LogDeliveries(log.clone()).delivery(env, "ops@partner.test", "delivered", "250 ok");
+    LogDeliveries::new(log.clone()).delivery(env, "ops@partner.test", "delivered", "250 ok");
     let rows = log.of_message(ID).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].verdict, "deliver");

@@ -497,6 +497,47 @@ message_retention_days = 90
 [recipients]
 validate = false
 
+# mailboxes: the mailbox platforms behind the gateway. Used to remove mail that turns out
+#   to be malicious after delivery, and to learn which addresses exist. Off until a
+#   platform is listed. Setup: docs/integrations/m365.md, google-workspace.md and
+#   exchange-remediation.md.
+# mailboxes.removal: "quarantine_folder" (a hidden folder in the user's mailbox) or
+#   "recoverable_items". Nothing is deleted for good. Gmail always uses the trash.
+# mailboxes.give_up_hours: a removal that has not worked by then is recorded as failed.
+# mailboxes.sync_hours: time between directory syncs.
+# Secrets come from the named file, or from the sealed store in the state database.
+[mailboxes]
+removal = "quarantine_folder"
+quarantine_folder = "Currawong Quarantine"
+give_up_hours = 72
+sync_hours = 6
+
+# tenant is a relay.tenants id. Graph and Google are global services, so each base URL
+# also needs a [[residency.overrides]] entry; --check-config prints the one to add.
+# [[mailboxes.m365]]
+# tenant = "agency"
+# directory_id = "00000000-0000-0000-0000-000000000000"
+# client_id = "00000000-0000-0000-0000-000000000000"
+# client_secret_file = "/etc/currawong/m365-agency.secret"
+# sync_directory = true
+# vip_group = "executives@agency.example"
+
+# [[mailboxes.google_workspace]]
+# tenant = "agency"
+# admin_user = "currawong-admin@agency.example"
+# service_account_key_file = "/etc/currawong/google-agency.json"
+# sync_directory = true
+# vip_group = "executives@agency.example"
+
+# Exchange Server only, never Exchange Online. In the packaged builds; a plain
+# `cargo build` needs `--features currawongd/ews`.
+# [[mailboxes.exchange_ews]]
+# tenant = "agency"
+# url = "https://mail.agency.example/EWS/Exchange.asmx"
+# username = "AGENCY\\svc-currawong"
+# password_file = "/etc/currawong/ews-agency.secret"
+# ca_file = "/etc/currawong/agency-ca.pem"
+
 # exchange.health: for exchange_onprem routes, check each server up to RCPT TO
 # (no message is sent), and alert when a tenant's mail stops.
 # health.interval_secs: at least 30.

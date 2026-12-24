@@ -236,6 +236,36 @@ Official ClamAV signatures are the baseline only. See `docs/adr/0005-malware-eng
 - `recipients.validate` refuses unknown local addresses at `RCPT TO`, from outside senders and authenticated ones alike, only for domains the directory covers. A directory that cannot be read refuses nothing.
 - On a Mac with Microsoft Defender, tests that write the EICAR string to disk (`extracted_parts_are_sent_to_clamd`, and the two `yara_matches_*` pipeline tests) fail with "Operation not permitted", because Defender blocks the file. They pass in CI on Linux.
 
+## Mailbox platforms and post-delivery removal (#41, #51)
+
+Covered by `cargo test -p currawong-integrations --features ews`, `cargo test -p currawong-testkit --test remediation`, `cargo test -p currawongd --test remediation`, `cargo test -p currawong-core mailboxes`, `cargo test -p currawong-classify --test bec` and `pwsh -NoProfile -File scripts/m365/test-connectors.ps1`.
+
+**Not run against a real service.** No Microsoft 365 tenant, Google Workspace or Exchange Server was available. Every provider test talks HTTPS to an in-process server written from the vendors' documentation, so the tests prove what the gateway sends and how it treats each reply, not that the vendor accepts it. Check these on a live system first:
+
+- Graph matches `proxyAddresses/any(p:p eq 'smtp:...')` without regard to case, so that a primary address (stored as `SMTP:`) is found. The fake assumes it does. The fallback is a lookup by sign-in name.
+- Whether Graph's `/messages` covers hidden folders is not documented. The provider handles both, and the fake takes the harder case.
+- Exchange Server accepts `MoveItem` into `recoverableitemsdeletions`, and `CreateFolder` with `PidTagAttributeHidden`. The replies in `testdata/ews/` were written from Microsoft's EWS reference, not captured.
+- What an on-premises server answers when asked to act as a mailbox that has moved to Exchange Online. `ErrorNonExistentMailbox` is assumed. Any other answer means the job is retried and ends as `failed`, not that Graph is asked.
+
+What the tests show:
+
+- A verdict that changes while a message is queued: the deliverer asks before each attempt, holds the message in the `recalled` queue for the recipients concerned, and sends to the rest (`cargo test -p currawongd --test recall`). A copy whose delivery was under way at that moment is reported for removal once it arrives.
+- Clawback through the fake Graph moves the message out of all three recipients' mailboxes, updates the message log, and writes one audit row and one `message_remediated` event each. A second change asks nothing of the platform. The EWS equivalent finds the message by `PidTagInternetMessageId` in a nested folder and moves it for each of two recipients.
+- Jobs survive a restart: the state file is closed after a failed attempt and reopened with a new engine, which finishes the removal. A crash was not simulated. A crash between the platform's move and our write repeats the attempt, which finds the copy already in quarantine; in `recoverable_items` mode it reports `not_found` and says an earlier attempt may have removed it.
+- One platform being down costs a tenant at most four attempts per round, and another tenant's removal finishes in the same pass.
+- Only items whose Message-ID is exactly the one asked for are removed, checked again after the platform's own search. A copy that arrived more than an hour before the gateway took the message in is left alone. Within that hour, a sender who reuses the Message-ID of a message they know about can still have that message moved to quarantine too.
+- A directory sync that fails on any page, cannot see aliases, or finds nobody in the tenant's domains leaves the previous list. A guest from another tenant's domain does not make the directory answer for that domain.
+- With `ews` off, `strings` finds no `ExchangeImpersonation` in the `currawongd` binary, and it does with the feature on (debug builds, macOS). A configuration with `mailboxes.exchange_ews` is then refused. The release image was not built, so its size with the feature is not measured.
+- Secrets, tokens and passwords do not appear in the errors and `Debug` output the tests provoke.
+- The connector script was parsed and run with stand-in cmdlets, and the rendered impersonation script was parsed. Neither was run against Exchange.
+
+Known limits:
+
+- The sandbox and the admin API report changed verdicts. A link that click-time checks block does not: the block is on the click, and the message stays.
+- S/MIME and portal copies are delivered under derived ids, so removal does not find them from the original's id.
+- Mail from Microsoft 365 out through the gateway is not safe to turn on: the gateway cannot tell one Microsoft 365 customer from another. The script leaves that connector disabled (`docs/integrations/m365.md`).
+- No restore: putting a message back is done by hand.
+
 ## Exchange round robin, pins, Edge Transport and health checks (#47, #49, #52)
 
 **No Exchange server was available.** Nothing in this section has been run against Exchange 2016, 2019 or SE, Mailbox or Edge. Every server below is an in-process stand-in (`crates/smtp/tests/common/fake_exchange.rs`) with real TLS and scripted replies. Check these on a lab server before release:
@@ -283,8 +313,6 @@ Not run, and why:
 
 Known limits:
 
-- A malicious result changes the verdict and exports the event. Nothing removes the message from the mailbox until post-delivery remediation (#41) extends `VerdictChanges`.
-- Mail still in the delivery queue when a late malicious result arrives is delivered and then reported, not stopped: the deliverer has no way to give a message up.
 - `async` mode loses the analysis, with an error in the log, of a file that could not be queued.
 - Held mail is delivered or quarantined on the next pipeline pass after its result, so up to `delivery.poll_secs` later.
 - Redaction finds identifiers, not names or addresses.

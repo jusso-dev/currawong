@@ -85,11 +85,28 @@ const TEMP: &str = "temp";
 const PERM: &str = "perm";
 const BOUNCED: &str = "bounced";
 const DELIVERED: &str = "delivered";
+/// Held instead of sent, because the verdict changed while it was queued.
+const RECALLED: &str = "recalled";
 
 /// Told about each recipient's delivery result, once it is on disk.
 pub trait DeliveryObserver: Send + Sync {
-    /// `status` is `delivered`, `temp`, `perm` or `bounced`.
+    /// `status` is `delivered`, `temp`, `perm`, `bounced` or `recalled`.
     fn delivery(&self, env: &Envelope, recipient: &str, status: &str, detail: &str);
+}
+
+/// Asked just before a message is sent, in case its verdict changed while it
+/// was queued.
+#[async_trait::async_trait]
+pub trait RecallCheck: Send + Sync {
+    /// Hold the message for whichever of `recipients` must not get it now,
+    /// and return them. They are not sent to and nobody is told. An error
+    /// leaves the whole message for the next pass.
+    async fn recall(
+        &self,
+        env: &Envelope,
+        body: &[u8],
+        recipients: &[String],
+    ) -> Result<Vec<String>, String>;
 }
 
 pub struct Deliverer<D: DnsLookup> {
@@ -115,6 +132,7 @@ pub struct Deliverer<D: DnsLookup> {
     /// Turns among each Exchange route's servers.
     exchange_hosts: HostRotation,
     observer: Option<Arc<dyn DeliveryObserver>>,
+    recall: Option<Arc<dyn RecallCheck>>,
 }
 
 /// The TLS rule for one MX host, chosen in RFC 7672 / RFC 8461 order.
@@ -179,7 +197,13 @@ impl<D: DnsLookup> Deliverer<D> {
             exchange_tls: exchange::ExchangeTlsCache::default(),
             exchange_hosts: HostRotation::default(),
             observer: None,
+            recall: None,
         }
+    }
+
+    pub fn with_recall(mut self, recall: Arc<dyn RecallCheck>) -> Self {
+        self.recall = Some(recall);
+        self
     }
 
     pub fn with_observer(mut self, observer: Arc<dyn DeliveryObserver>) -> Self {
@@ -233,12 +257,26 @@ impl<D: DnsLookup> Deliverer<D> {
             }
         }
         let mut seen = env.rcpt_status.clone();
-        let pending: Vec<String> = env
+        let mut pending: Vec<String> = env
             .rcpt_status
             .iter()
             .filter(|status| status.status == PENDING || status.status == TEMP)
             .map(|status| status.address.clone())
             .collect();
+        if let (Some(recall), false) = (&self.recall, pending.is_empty()) {
+            let recalled = recall.recall(&env, &body, &pending).await?;
+            if !recalled.is_empty() {
+                for rcpt in &recalled {
+                    set_status(&mut env, rcpt, RECALLED, "verdict changed before delivery");
+                }
+                pending.retain(|rcpt| !recalled.contains(rcpt));
+                self.spool
+                    .update(&env)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                self.observe(&env, &mut seen);
+            }
+        }
         let max_age = Duration::from_secs(self.cfg.delivery.max_age_days.saturating_mul(86_400));
         let age = self.clock.now() - env.received_at;
         let expired = age > time::Duration::try_from(max_age).unwrap_or(time::Duration::days(5));

@@ -6,12 +6,16 @@ use currawong_core::{
     residency::ResidencyGuard,
     Direction, MessageId,
 };
+use currawong_integrations::{
+    mailbox::Router,
+    remediation::{Options, Remediator},
+};
 use currawong_policy::{default_pack, Action, Condition, Policy, PolicySet, Scope};
 use currawong_quarantine::{Item, LinkAction, ListQuery, Principal, QuarantineStore, Role};
 use currawong_scan::sandbox::{Detonator, Sample, Sandbox, SandboxError, SandboxVerdict, TaskId};
 use currawong_spool::{Envelope, Spool, SpoolState};
 use currawong_store::{MessageQuery, MessageRow, State};
-use currawongd::{classify_pending, detonator, start_events, Pipeline, VerdictChanges};
+use currawongd::{classify_pending, detonator, start_events, Pipeline};
 use std::{
     collections::VecDeque,
     io::Cursor,
@@ -58,6 +62,13 @@ struct Rig {
     sandbox: Arc<Detonator>,
 }
 
+/// The engine the daemon reports late verdicts to, with no mailbox platform.
+fn remediator(state: &State) -> Arc<Remediator> {
+    let options = Options::from_config(&Default::default(), 90);
+    let router = Arc::new(Router::new(state.recipients.clone()));
+    Remediator::new(state.clone(), router, options).unwrap()
+}
+
 async fn rig(edit: impl FnOnce(&mut Config), policies: PolicySet) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = Config::default();
@@ -75,9 +86,7 @@ async fn rig(edit: impl FnOnce(&mut Config), policies: PolicySet) -> Rig {
     let spool = Spool::open(&cfg.spool.dir).await.unwrap();
     let state = State::in_memory().unwrap();
     let script = Arc::new(Script::default());
-    let sink = Arc::new(VerdictChanges {
-        messages: state.messages.clone(),
-    });
+    let sink = remediator(&state);
     let sandbox = detonator(&cfg, &state, script.clone(), sink).unwrap();
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
     let pipeline = Pipeline::new(Arc::new(cfg), auth)

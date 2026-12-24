@@ -95,7 +95,8 @@ pub struct MessageRow {
     pub score: Option<f64>,
     pub received_at: i64,
     pub decided_at: i64,
-    /// `delivered`, `temp`, `perm` or `bounced`. `None` until delivery is tried.
+    /// `delivered`, `temp`, `perm`, `bounced`, or `recalled` when the verdict
+    /// changed first. `None` until delivery is tried.
     pub delivery: Option<String>,
     pub delivery_detail: String,
     pub delivered_at: Option<i64>,
@@ -238,6 +239,28 @@ impl MessageLog {
                 "UPDATE messages SET verdict = ?2, reason = ?3 WHERE id = ?1",
                 params![id, verdict, clip(reason)],
             )?)
+        })
+    }
+
+    /// [`Self::set_verdict`] for some of the message's recipients.
+    pub fn set_verdict_for(
+        &self,
+        id: &str,
+        recipients: &[String],
+        verdict: &str,
+        reason: &str,
+    ) -> Result<usize> {
+        self.db.with(|conn| {
+            let tx = conn.transaction()?;
+            let mut changed = 0;
+            for recipient in recipients {
+                changed += tx.execute(
+                    "UPDATE messages SET verdict = ?3, reason = ?4 WHERE id = ?1 AND recipient = ?2",
+                    params![id, normalise(recipient), verdict, clip(reason)],
+                )?;
+            }
+            tx.commit()?;
+            Ok(changed)
         })
     }
 
@@ -438,6 +461,8 @@ mod tests {
         // Recording again keeps the delivery result.
         put(&log, "M1", Some("a"), &["sam@a.example"], 100);
         log.set_verdict("M1", "quarantine", "sandbox: malicious")
+            .unwrap();
+        log.set_verdict_for("M1", &["KIM@a.example".into()], "deliver", "false alarm")
             .unwrap();
         log.remediated("M1", "sam@a.example").unwrap();
         let rows = log

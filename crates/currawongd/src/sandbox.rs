@@ -1,5 +1,5 @@
 //! Runs the sandbox beside the pipeline: `[sandbox]` in the configuration.
-use crate::{supervise, Pipeline, VerdictChanges};
+use crate::{supervise, Pipeline};
 use currawong_core::{config::Config, ResidencyGuard, VerdictSink};
 use currawong_scan::sandbox::{cape::CapeClient, Detonator, Sandbox};
 use currawong_store::State;
@@ -18,21 +18,20 @@ pub fn detonator(
 }
 
 /// Give `pipeline` the configured sandbox and start the background pass that
-/// submits files and collects results. Does nothing when it is off.
+/// submits files and collects results. A late malicious result goes to
+/// `sink`, which removes delivered copies. Does nothing when it is off.
 pub fn attach_sandbox(
     pipeline: Pipeline,
     cfg: &Config,
     guard: &Arc<ResidencyGuard>,
     state: &State,
+    sink: Arc<dyn VerdictSink>,
     shutdown: &CancellationToken,
 ) -> Result<Pipeline, String> {
     if !cfg.sandbox.enabled {
         return Ok(pipeline);
     }
     let cape = Arc::new(CapeClient::new(&cfg.sandbox, Arc::clone(guard))?);
-    let sink = Arc::new(VerdictChanges {
-        messages: state.messages.clone(),
-    });
     let detonator = detonator(cfg, state, cape, sink)?;
     tracing::info!(url = %cfg.sandbox.url, mode = ?cfg.sandbox.mode, "sandbox enabled");
     let background = Arc::clone(&detonator);

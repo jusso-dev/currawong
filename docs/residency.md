@@ -18,6 +18,8 @@ The default CIDRs are loopback plus every RFC 1918 range (`10.0.0.0/8`, `172.16.
 - `sandbox.url` and `llm.url`, when those are enabled.
 - `residency.content_endpoints`: any other destination for content, such as an object store. A `us-east-1` bucket fails.
 
+- `[mailboxes]`: the base URL of every Microsoft 365, Google Workspace and Exchange Server connection. Graph and Google are global services, so each needs an override, and the error prints the one to add.
+
 ## Resolving and pinning
 
 `ResidencyGuard::resolve(&url)` checks the URL, resolves it and returns the one `SocketAddr` to connect to. `ResidencyGuard::pin(&url, &resolved)` does the same for addresses a caller resolved itself.

@@ -309,6 +309,7 @@ impl ResidencyGuard {
                 }
                 other => other,
             })?;
+        cfg.mailboxes.check_residency(self)?;
         self.enforce_startup(&content_endpoints(cfg))
     }
 
@@ -629,12 +630,13 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Every configured HTTP destination for message content:
 /// `residency.content_endpoints`, the S3 quarantine blob endpoint, the
-/// sandbox and the LLM endpoint.
+/// sandbox, the LLM endpoint and the mailbox platforms.
 pub fn content_endpoints(cfg: &Config) -> Vec<String> {
     let mut endpoints = cfg.residency.content_endpoints.clone();
     if cfg.quarantine.blob_store.kind == "s3" {
         endpoints.push(cfg.quarantine.blob_store.endpoint.clone());
     }
+    endpoints.extend(cfg.mailboxes.urls());
     if cfg.sandbox.enabled {
         endpoints.push(cfg.sandbox.url.clone());
     }

@@ -21,7 +21,7 @@ Every event is a JSON object with these common fields and a `type` tag.
 | `quarantine_release` | `message_id`, `released_by`, `rcpt_to` (array) |
 | `admin_action` | `actor`, `action`, `target` |
 | `verdict_changed` | `message_id`, `from`, `to`, `changed_by` |
-| `message_remediated` | `message_id`, `mail_from`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
+| `message_remediated` | `message_id`, `mail_from`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`; `none` when the job failed before one was chosen), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
 | `routing_loop` | `mail_from`, `rcpt_to` (array), `remote_ip`, `own_hops`, `total_hops` |
 | `exchange_health_changed` | `host` (the server as configured, or `inbound-flow` or `outbound-flow` when a tenant's mail stops), `healthy` (boolean; false also when the certificate expires within 30 or 7 days), `detail` |
 
@@ -168,5 +168,6 @@ token_file = "/etc/currawong/wedgetail.token"
 | `message_verdict` | The scheduler, after each verdict is applied (deliver, quarantine hold, reject, discard, defer). Split messages emit one per recipient group |
 | `exchange_health_changed` | The Exchange health monitor (`exchange.health`), when a server's state or a tenant's mail flow changes |
 | `admin_action` | `policy.reload` when the policy files or database change. Actor is `policy-store` until the admin API exists |
-| `verdict_changed` | `crates/currawongd/src/verdicts.rs`, when a sandbox result (`docs/sandbox.md`) changes the verdict on mail that was passed for delivery. The message may still be queued, so the event does not prove that anyone received it. `changed_by` is `sandbox` |
+| `verdict_changed` | `currawong_integrations::remediation`, when a sandbox result (`docs/sandbox.md`) changes the verdict on mail that was passed for delivery, or an administrator removes mail. The message may still be queued, so the event does not prove that anyone received it. `changed_by` is `sandbox` or their address. One per tenant |
+| `message_remediated` | The same, once per recipient when a removal is finished: `removed`, `not_found` or `failed` |
 | `quarantine_release`, `url_click`, other admin actions | Not yet: release, click-time protection and the admin API are not built. TODO hooks are in `crates/quarantine`, `crates/scan/src/url_rewrite.rs` and `crates/admin` |

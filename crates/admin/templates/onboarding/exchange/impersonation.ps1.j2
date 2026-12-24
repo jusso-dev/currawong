@@ -1,0 +1,18 @@
+# Currawong post-delivery removal for {{ version }}.
+# Lets the service account {{ account }} act as the mailboxes in this scope over
+# Exchange Web Services, and nowhere else. Run in the Exchange Management Shell.
+# Safe to run again. To undo it, run the two Remove- commands at the end.
+$filter = "{{ filter }}"
+if (Get-ManagementScope "Currawong Remediation" -ErrorAction SilentlyContinue) {
+    Set-ManagementScope "Currawong Remediation" -RecipientRestrictionFilter $filter
+} else {
+    New-ManagementScope -Name "Currawong Remediation" -RecipientRestrictionFilter $filter
+}
+if (-not (Get-ManagementRoleAssignment "Currawong Impersonation" -ErrorAction SilentlyContinue)) {
+    New-ManagementRoleAssignment -Name "Currawong Impersonation" -Role ApplicationImpersonation -User "{{ account }}" -CustomRecipientWriteScope "Currawong Remediation"
+}
+Get-ManagementRoleAssignment "Currawong Impersonation" | Format-List Role,RoleAssigneeName,CustomRecipientWriteScope
+
+# Undo:
+# Remove-ManagementRoleAssignment "Currawong Impersonation" -Confirm:$false
+# Remove-ManagementScope "Currawong Remediation" -Confirm:$false

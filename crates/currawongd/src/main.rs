@@ -13,7 +13,7 @@ use currawong_store::State;
 use currawongd::{
     check_config, checks_for, classify_pending, purge_messages, report_signing_key,
     residency_reports, send_dmarc_reports, spool_depth, supervise, BimiWorker, DirectoryVerifier,
-    LogDeliveries, Pipeline, ReportHealth, SpoolMailer, BIMI_QUEUE, REPORT_CHECK,
+    LogDeliveries, Pipeline, Recall, ReportHealth, SpoolMailer, BIMI_QUEUE, REPORT_CHECK,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
@@ -204,7 +204,16 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let mut pipeline = Pipeline::new(Arc::clone(&cfg), auth)
         .with_checks(Arc::clone(&checks))
         .with_state(state.clone());
-    pipeline = currawongd::attach_sandbox(pipeline, &cfg, &guard, &state, &shutdown)?;
+    let staff = pipeline.classifier.as_ref().map(|c| c.staff());
+    let remediation = currawongd::remediation::start(&cfg, &guard, &state, staff, &shutdown)?;
+    pipeline = currawongd::attach_sandbox(
+        pipeline,
+        &cfg,
+        &guard,
+        &state,
+        remediation.remediator.clone(),
+        &shutdown,
+    )?;
     pipeline = currawongd::attach_llm(pipeline, &cfg, &guard)?;
     if let Some(pool) = &pipeline.pool {
         pool.self_test()
@@ -309,13 +318,20 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     } else {
         HickoryDns::system()
     };
+    let recall_store = quarantine.clone();
     let deliverer = Arc::new(
         Deliverer::new(
             Arc::clone(&spool),
             Arc::clone(&cfg),
             Arc::new(delivery_dns.map_err(|err| err.to_string())?),
         )
-        .with_observer(Arc::new(LogDeliveries(state.messages.clone()))),
+        .with_observer(Arc::new(
+            LogDeliveries::new(state.messages.clone()).with_late(remediation.remediator.clone()),
+        ))
+        .with_recall(Arc::new(Recall {
+            messages: state.messages.clone(),
+            quarantine: recall_store,
+        })),
     );
     let poll = Duration::from_secs(cfg.delivery.poll_secs.max(1));
     // Classification, delivery and TLS-RPT each run on their own loop, so a
