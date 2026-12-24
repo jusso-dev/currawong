@@ -3,7 +3,7 @@
 # account, that ran the send script. It puts the EdgeSync connector's saved
 # settings back and copies them to the Edge servers.
 $name = "EdgeSync - Default-First-Site-Name to Internet"
-$backup = Join-Path $env:USERPROFILE "currawong-edgesync-backup.xml"
+$backup = Join-Path $env:USERPROFILE "currawong-edgesync-Default-First-Site-Name.xml"
 if (Test-Path $backup) {
     $previous = Import-Clixml -Path $backup
     $settings = @{

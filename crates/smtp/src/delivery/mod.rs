@@ -19,7 +19,7 @@ pub(crate) use rotation::HostRotation;
 pub use route::{resolve_route, RouteError};
 
 use crate::tlsrpt::{PolicyDetails, PolicyType, ResultType};
-use client::{HostFailure, Starttls, Transaction};
+use client::{HostFailure, Sent, Starttls, Transaction};
 use currawong_core::{
     config::{Config, MailboxPlatform},
     MessageId, TlsRequirement,
@@ -572,13 +572,13 @@ impl<D: DnsLookup> Deliverer<D> {
                     .attempt(domain, hop, *addr, &plan, env.tls, &tx, report)
                     .await
                 {
-                    Ok(results) => {
+                    Ok(sent) => {
                         if exchange {
-                            self.exchange_hosts.record(&hop.to_string(), true);
+                            self.exchange_hosts.record(&hop.to_string(), !sent.put_off);
                         }
                         all_permanent = false;
                         remaining.clear();
-                        for (rcpt, outcome) in results {
+                        for (rcpt, outcome) in sent.results {
                             match outcome {
                                 DeliveryOutcome::TempFail(detail) => {
                                     deferred.insert(rcpt.clone(), detail);
@@ -748,7 +748,7 @@ impl<D: DnsLookup> Deliverer<D> {
         wanted: TlsRequirement,
         tx: &Transaction<'_>,
         record: bool,
-    ) -> Result<Vec<(String, DeliveryOutcome)>, HostFailure> {
+    ) -> Result<Sent, HostFailure> {
         // A policy's require_tls turns every fallback to clear text off.
         let policy_tls = wanted >= TlsRequirement::Required;
         let server_name = ServerName::try_from(hop.host.clone())
