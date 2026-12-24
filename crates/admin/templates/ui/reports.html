@@ -3,7 +3,7 @@
 <div class="head"><div><h1>Reports</h1></div><a href="/reports/trial">Trial report</a></div>
 <section class="stack"><div><h2>Monthly usage</h2><p class="hint">Updated hourly. Active recipients are addresses that had mail delivered to them that month. Months are in UTC.</p></div>
 {% if usage.is_empty() %}<div class="scroll empty"><p>No mail has been counted yet.</p></div>{% else %}
-<div class="scroll"><table><thead><tr><th scope="col">Month</th><th scope="col">Tenant</th><th scope="col" class="number">Active recipients</th><th scope="col" class="number">Messages in</th><th scope="col" class="number">Messages out</th></tr></thead><tbody>
-{% for row in usage %}<tr><td>{{ row.month }}</td><td class="wrap">{{ row.tenant }}</td><td class="number">{{ row.recipients }}</td><td class="number">{{ row.inbound }}</td><td class="number">{{ row.outbound }}</td></tr>
+<div class="scroll cards"><table><thead><tr><th scope="col">Month</th><th scope="col">Tenant</th><th scope="col" class="number">Active recipients</th><th scope="col" class="number">Messages in</th><th scope="col" class="number">Messages out</th></tr></thead><tbody>
+{% for row in usage %}<tr><td>{{ row.month }}</td><td class="wrap">{{ row.tenant }}</td><td class="number" data-label="Active recipients">{{ row.recipients }}</td><td class="number" data-label="Messages in">{{ row.inbound }}</td><td class="number" data-label="Messages out">{{ row.outbound }}</td></tr>
 {% endfor %}</tbody></table></div>{% endif %}</section>
 {% endblock %}

@@ -1,4 +1,5 @@
 {% extends "ui/base.html" %}
+{% import "ui/parts.html" as p %}
 {% block main %}
 <div class="head"><div><div class="crumb"><a href="/tenants">Tenants</a></div><h1 class="wrap">{{ tenant.name }}</h1><p><span class="mono">{{ tenant.id }}</span>, added <time datetime="{{ created.iso }}">{{ created.text }}</time></p></div>
 {% if tenant.suspended %}<span class="tag bad">Suspended</span>{% endif %}</div>
@@ -8,8 +9,7 @@
 <h2>Details</h2><fieldset class="fields"{% if !can_write %} disabled{% endif %}>
 <div><label for="name">Name</label><input id="name" type="text" name="name" value="{{ tenant.name }}" maxlength="120" required></div>
 {% if platform %}<div><label for="networks">Networks that relay outbound mail</label><textarea id="networks" name="networks" rows="3" spellcheck="false"{% if tenant.managed %} readonly{% endif %} aria-describedby="net-hint">{{ networks }}</textarea><p class="hint" id="net-hint">{% if tenant.managed %}Set in the configuration file.{% else %}One address or network per line.{% endif %}</p></div>{% endif %}
-{% if !own %}<div class="check"><input id="suspended" type="checkbox" name="suspended" value="1"{% if tenant.suspended %} checked{% endif %}><div><label for="suspended">Suspended</label><p class="hint">Mail is refused and its people cannot sign in.{% if tenant.kind.as_str() == "msp" %} This includes its customers.{% endif %}</p></div></div>{% endif %}
-{% if can_write %}<div class="buttons"><button class="main">Save details</button></div>{% endif %}</fieldset></form>
+{% if can_write %}<div class="buttons"><button class="main">Save details</button></div>{% else %}<p class="hint">Ask your provider to change this.</p>{% endif %}</fieldset></form>
 <form class="panel fields" method="post" action="/tenants/{{ tenant.id }}/branding" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
 <h2>Branding</h2><p class="hint">Shown on quarantine digests, link warnings and the secure message portal.{% if inherited %} This tenant has none of its own yet, so these are inherited.{% endif %}</p><fieldset class="fields"{% if !can_brand %} disabled{% endif %}>
 <div><label for="display_name">Name shown</label><input id="display_name" type="text" name="display_name" value="{{ branding.display_name }}" maxlength="80" required></div>
@@ -38,11 +38,13 @@
 {% if can_brand %}{% if can_sync %}<form method="post" action="/tenants/{{ tenant.id }}/mailboxes/sync"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button>Read the directory now</button></form>{% endif %}
 <details><summary>Import a file</summary><form class="fields" method="post" action="/tenants/{{ tenant.id }}/recipients" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
 <p class="hint">Replaces the last import. For Exchange, run this in the Exchange Management Shell and choose the file it writes:</p>
-<div class="copy"><code id="export-command">{{ export_command }}</code><button type="button" class="small" data-copy="export-command" hidden>Copy</button></div>
+<div class="copy"><code id="export-command">{{ export_command }}</code><button type="button" class="small" data-copy="export-command" hidden><span>Copy</span></button></div>
 <div><label for="file">CSV file</label><input id="file" type="file" name="file" accept=".csv,.txt,text/csv" required><p class="hint">Up to 10 MB.</p></div>
 <div class="buttons"><button>Import</button></div></form></details>{% endif %}
 {% if journaled %}<p><a href="/tenants/{{ tenant.id }}/journal">Set up a trial through journaling</a></p>{% endif %}</section>
 </div>
-{% if can_write && !own && !tenant.managed %}<form method="post" action="/tenants/{{ tenant.id }}/delete" data-confirm="Delete this tenant?"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="danger">Delete tenant</button></form>{% endif %}
+{% if can_write && !own %}<section class="panel fields"><h2>Stop service</h2><p>While a tenant is suspended, its mail is refused and its people cannot sign in.{% if tenant.kind.as_str() == "msp" %} This includes its customers.{% endif %}</p>
+<div class="buttons">{% if tenant.suspended %}<form method="post" action="/tenants/{{ tenant.id }}/suspend"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button>Resume service</button></form>{% else %}{% call p::ask(format!("/tenants/{}/suspend", self.tenant.id), ctx.csrf, "Suspend", "danger", format!("Suspend {}? Its mail will be refused and its people cannot sign in.", self.tenant.name), "Suspend it") %}<input type="hidden" name="off" value="1">{% endcall %}{% endif %}
+{% if !tenant.managed %}{% call p::ask(format!("/tenants/{}/delete", self.tenant.id), ctx.csrf, "Delete tenant", "danger", format!("Delete {}? This cannot be undone. Its domains, users and customers have to be removed first.", self.tenant.name), "Delete it") %}{% endcall %}{% endif %}</div></section>{% endif %}
 </div>
 {% endblock %}

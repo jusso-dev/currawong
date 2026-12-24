@@ -35,7 +35,7 @@ use utoipa::{IntoParams, ToSchema};
 pub struct Options {
     /// The tenant the domain belongs to. The caller's own by default.
     pub tenant: Option<String>,
-    /// Addresses the gateway delivers from.
+    /// Addresses the gateway delivers from. `gateway.addresses` by default.
     pub gateway_ips: String,
     /// Exchange server names. Taken from the mail route by default.
     pub servers: String,
@@ -62,6 +62,8 @@ pub struct Script {
     pub title: String,
     /// Where it runs.
     pub run_on: String,
+    /// Takes the setup out again.
+    pub undo: bool,
     pub text: String,
 }
 
@@ -99,6 +101,7 @@ fn script(id: &str, title: &str, run_on: &str, text: String) -> Script {
         id: id.into(),
         title: title.into(),
         run_on: run_on.into(),
+        undo: id.starts_with("rollback"),
         text,
     }
 }
@@ -107,7 +110,7 @@ const SHELL: &str = "Exchange Management Shell on one Mailbox server";
 const EACH_MAILBOX: &str = "Exchange Management Shell; it covers every Mailbox server";
 const EACH_EDGE: &str = "Exchange Management Shell on each Edge Transport server";
 const ONLINE: &str = "Exchange Online PowerShell";
-const DNS: &str = "Your DNS host. Make this change last";
+const DNS: &str = "Where the domain's DNS is managed";
 
 /// The scripts for one route.
 pub fn scripts(
@@ -115,7 +118,10 @@ pub fn scripts(
     route: &DomainRoute,
     options: &Options,
 ) -> Result<Vec<Script>, ApiError> {
-    let gateway_ips = addresses(&options.gateway_ips)?;
+    let mut gateway_ips = addresses(&options.gateway_ips)?;
+    if gateway_ips.is_empty() {
+        gateway_ips.clone_from(&cfg.gateway.addresses);
+    }
     let servers: Vec<String> = items(&options.servers, "a server name")?;
     let mut out = Vec::new();
     match &route.platform {
@@ -148,13 +154,13 @@ pub fn scripts(
                 script("dns", "DNS changes", DNS, made.dns),
                 script(
                     "rollback-edge",
-                    "Undo, on the Edge servers",
+                    "Undo the changes on the Edge servers",
                     EACH_EDGE,
                     made.rollback_edge,
                 ),
                 script(
                     "rollback-mailbox",
-                    "Undo, on the Mailbox server",
+                    "Undo the changes on the Mailbox server",
                     SHELL,
                     made.rollback_mailbox,
                 ),
@@ -193,7 +199,7 @@ pub fn scripts(
                 script("dns", "DNS changes", DNS, made.dns),
                 script(
                     "rollback",
-                    "Undo everything above",
+                    "Undo the Exchange Server changes",
                     EACH_MAILBOX,
                     made.rollback,
                 ),
@@ -239,12 +245,15 @@ pub fn scripts(
         if let Some(text) = made.rollback {
             out.push(script(
                 "rollback-online",
-                "Undo, in Exchange Online",
+                "Undo the Exchange Online changes",
                 ONLINE,
                 text,
             ));
         }
     }
+    // The order to do them in: DNS once the servers are ready, and the way
+    // back after everything else.
+    out.sort_by_key(|script| (script.undo, script.id == "dns"));
     Ok(out)
 }
 

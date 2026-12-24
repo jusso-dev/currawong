@@ -236,6 +236,27 @@ fn check_route(actor: &Actor, route: &DomainRoute) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Refuse a route whose servers would not take our mail.
+async fn probe(
+    state: &AppState,
+    route: &DomainRoute,
+    vetted: bool,
+    refusal: &str,
+) -> Result<(), ApiError> {
+    let Some(check) = &state.route_check else {
+        return Ok(());
+    };
+    match check.check(route, vetted).await {
+        Some(found) if !found.passed => Err(ApiError::Conflict(format!(
+            "{refusal} {}",
+            found.messages.join(" ")
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Set where mail goes. An active domain moves to the new servers at once if
+/// they pass the check, and stays with the old ones if they do not.
 pub async fn route_to(
     state: &AppState,
     actor: &Actor,
@@ -249,6 +270,10 @@ pub async fn route_to(
         serde_json::from_value(fields.into()).map_err(|err| ApiError::Invalid(err.to_string()))?;
     check_route(actor, &route)?;
     let vetted = actor.role == Role::PlatformAdmin;
+    if claim.active {
+        let refusal = "nothing was changed.";
+        probe(state, &route, vetted, refusal).await?;
+    }
     let details = serde_json::to_value(&route).map_err(ApiError::internal)?;
     state
         .audit(actor, Some(&tenant), "domain.route", &claim.domain, details)
@@ -257,9 +282,13 @@ pub async fn route_to(
         let domain = claim.domain.clone();
         state
             .run(move |s| {
-                Ok(s.store
-                    .tenants
-                    .set_route(&tenant, &domain, &route, vetted)?)
+                let tenants = &s.store.tenants;
+                let saved = tenants.set_route(&tenant, &domain, &route, vetted)?;
+                // Saving switches it off. Nothing is published in between.
+                if claim.active {
+                    return Ok(tenants.set_active(&tenant, &domain, true)?);
+                }
+                Ok(saved)
             })
             .await?
     };
@@ -277,17 +306,9 @@ pub async fn switch(
     active: bool,
 ) -> Result<DomainInfo, ApiError> {
     let (tenant, claim) = claimed(state, actor, at, domain).await?;
-    if active && claim.verified_at.is_some() {
-        if let (Some(check), Some(route)) = (&state.route_check, &claim.route) {
-            let found = check.check(route, claim.route_vetted).await;
-            if let Some(found) = found.filter(|found| !found.passed) {
-                return Err(ApiError::Conflict(format!(
-                    "{} was not activated. {}",
-                    claim.domain,
-                    found.messages.join(" ")
-                )));
-            }
-        }
+    if let (true, Some(_), Some(route)) = (active, claim.verified_at, &claim.route) {
+        let refusal = "the domain was not activated.";
+        probe(state, route, claim.route_vetted, refusal).await?;
     }
     let done = {
         let (tenant, domain) = (tenant.clone(), claim.domain.clone());
@@ -402,7 +423,8 @@ pub async fn verify(
 
 /// Set where mail is delivered
 ///
-/// Switches the domain off until it is activated again.
+/// An active domain stays active: mail goes to the new servers at once. If
+/// Exchange servers fail their check, nothing is changed.
 #[utoipa::path(put, path = "/api/v1/domains/{domain}/route", tag = "domains",
     params(("domain" = String, Path, description = "Domain name"), Tenant), request_body = RouteBody,
     responses((status = 200, description = "Saved", body = DomainInfo), Errors))]

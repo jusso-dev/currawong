@@ -1,4 +1,5 @@
 {% extends "ui/base.html" %}
+{% import "ui/parts.html" as p %}
 {% block main %}
 <div class="head"><div><h1>{% if own %}Messages held for you{% else %}Quarantine{% endif %}</h1>
 {% if own %}<p>Release a message to have it delivered, or delete it. Anything you leave is removed automatically.</p>{% endif %}</div></div>
@@ -7,22 +8,20 @@
 <div><label for="f-sender">Sender</label><input id="f-sender" type="text" name="sender" value="{{ search.sender }}" autocomplete="off"></div>
 {% if !own %}<div><label for="f-recipient">Recipient</label><input id="f-recipient" type="text" name="recipient" value="{{ search.recipient }}" autocomplete="off"></div>{% endif %}
 <div><label for="f-subject">Subject contains</label><input id="f-subject" type="text" name="subject" value="{{ search.subject }}" autocomplete="off"></div>
-<div><label for="f-since">From</label><input id="f-since" type="date" name="since" value="{{ search.since }}"></div>
-<div><label for="f-until">To</label><input id="f-until" type="date" name="until" value="{{ search.until }}"></div>
-{% include "ui/tenant_filter.html" %}
+{% include "ui/dates.html" %}{% include "ui/tenant_filter.html" %}
 <div class="check"><input id="f-all" type="checkbox" name="all" value="1"{% if search.all.is_some() %} checked{% endif %}><label for="f-all">Include released and deleted</label></div>
 <div><button class="main">Search</button></div>
 </form>
 <div id="results">
-{% if rows.is_empty() %}<div class="scroll empty"><p>{% if own %}Nothing is held for you.{% else %}Nothing is held that matches.{% endif %}</p></div>{% else %}
-<div class="scroll"><table><thead><tr><th scope="col">Held</th><th scope="col">{% if own %}From{% else %}From and to{% endif %}</th><th scope="col">Subject</th>{% if !own %}<th scope="col">Queue</th>{% endif %}<th scope="col"><span class="hint">Actions</span></th></tr></thead><tbody>
+{% if rows.is_empty() %}<div class="scroll empty"><p>{% if own %}There is nothing here for you to release. Some held mail, such as suspected phishing, can only be released by your administrator. Contact them if a message you expected has not arrived.{% else %}Nothing is held that matches.{% endif %}</p></div>{% else %}
+<div class="scroll cards"><table><thead><tr><th scope="col">Held</th><th scope="col">{% if own %}From{% else %}From and to{% endif %}</th><th scope="col">Subject</th>{% if !own %}<th scope="col">Queue</th>{% endif %}<th scope="col"><span class="hidden">Actions</span></th></tr></thead><tbody>
 {% for row in rows %}<tr>
 <td class="when"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></td>
-<td class="wrap">{{ row.sender }}{% if !own %}<span class="sub">to {{ row.recipient }}</span>{% endif %}</td>
+<td class="people wrap">{{ row.sender }}{% if !own %}<span class="sub">to {{ row.recipient }}</span>{% endif %}</td>
 <td class="subject wrap"><a href="{{ row.href }}">{{ row.subject }}</a>{% if !own %}<span class="sub">{{ row.reason }}</span>{% endif %}</td>
 {% if !own %}<td><span class="tag wait">{{ row.queue }}</span>{% if row.outbound %}<span class="sub">Outbound</span>{% endif %}</td>{% endif %}
-<td class="actions">{% if !row.held %}<span class="hint">{{ row.outcome }}</span>{% else if can_act %}{% if row.needs_reason %}<a class="button small" href="{{ row.href }}">Review</a>{% else %}<form method="post" action="{{ row.href }}/release"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="small" aria-label="Release {{ row.subject }}">Release</button></form>
-<form method="post" action="{{ row.href }}/delete" data-confirm="Delete this message? It cannot be recovered."><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="small danger" aria-label="Delete {{ row.subject }}">Delete</button></form>{% endif %}{% endif %}</td>
+<td class="actions">{% if !row.held %}<span class="hint">{{ row.outcome }}</span>{% else if can_act %}{% if row.review %}<a class="button small" href="{{ row.href }}">Review<span class="hidden"> {{ row.subject }}</span></a>{% else %}<form method="post" action="{{ row.href }}/release"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="small" aria-label="Release {{ row.subject }}">Release</button></form>
+{% call p::ask(format!("{}/delete", row.href), ctx.csrf, "Delete", "small danger", "Delete this message? It cannot be recovered.", "Delete it") %}{% endcall %}{% endif %}{% endif %}</td>
 </tr>
 {% endfor %}</tbody></table></div>
 {% if let Some(next) = next %}<p class="more"><a class="button" href="{{ next }}">Older messages</a></p>{% endif %}

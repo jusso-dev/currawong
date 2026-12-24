@@ -1,5 +1,8 @@
 //! Users, the audit log, settings and the signed-in person's own account.
-use super::{back_to, day, link, page, segment, tenant_choices, text, when, Ctx, For, Page, When};
+use super::{
+    back_to, day, link, names, page, segment, tenant_choices, text, when, Ctx, For, Names, Page,
+    When,
+};
 use crate::{
     auth::{can_manage, users::User, Actor, SessionToken},
     error::ApiError,
@@ -45,15 +48,16 @@ struct UserLine {
     user: User,
     href: String,
     role: &'static str,
+    /// Its name.
     tenant: String,
     seen: Option<When>,
 }
 
-fn user_line(user: User) -> UserLine {
+fn user_line(user: User, names: &Names) -> UserLine {
     UserLine {
         href: format!("/users/{}", segment(&user.id)),
         role: rbac::label(user.role),
-        tenant: user.tenant_id.clone().unwrap_or_default(),
+        tenant: names.of(user.tenant_id.as_deref().unwrap_or_default()),
         seen: user.last_login_at.map(when),
         user,
     }
@@ -80,9 +84,13 @@ struct UsersPage {
 pub async fn users(State(state): State<AppState>, actor: Actor, Query(at): Query<At>) -> Page {
     let scope = actor.narrow(text(&Some(at.tenant)).as_deref()).on(&actor)?;
     let rows = users::all(&state, scope).await.on(&actor)?;
+    let names = names(&state, &actor).await.on(&actor)?;
     Ok(page(&UsersPage {
         ctx: Ctx::new(&actor, "Users", "/users").done(at.done.as_deref()),
-        rows: rows.into_iter().map(user_line).collect(),
+        rows: rows
+            .into_iter()
+            .map(|user| user_line(user, &names))
+            .collect(),
         tenants: tenant_choices(&state, &actor).await.on(&actor)?,
         roles: role_choices(&actor),
         can_write: actor.can(Permission::UsersWrite),
@@ -110,7 +118,6 @@ pub struct UserForm {
     role: String,
     tenant_id: String,
     sso_only: Option<String>,
-    disabled: Option<String>,
 }
 
 pub async fn add_user(
@@ -158,6 +165,7 @@ pub async fn user(
     Query(at): Query<At>,
 ) -> Page {
     let user = users::one(&state, &actor, id).await.on(&actor)?;
+    let names = names(&state, &actor).await.on(&actor)?;
     Ok(page(&UserPage {
         ctx: Ctx::new(&actor, user.email.clone(), "/users").done(at.done.as_deref()),
         tenants: tenant_choices(&state, &actor).await.on(&actor)?,
@@ -165,7 +173,7 @@ pub async fn user(
         can_write: can_manage(&actor, user.role, user.tenant_id.as_deref()),
         own: user.id == actor.user_id,
         created: when(user.created_at),
-        line: user_line(user),
+        line: user_line(user, &names),
     }))
 }
 
@@ -183,7 +191,30 @@ pub async fn save_user(
         // The field is hidden from people with one tenant.
         tenant_id: (!own && (actor.tenant_id.is_none() || !form.tenant_id.is_empty()))
             .then_some(form.tenant_id),
-        disabled: (!own).then_some(form.disabled.is_some()),
+        disabled: None,
+    };
+    users::change(&state, &actor, id.clone(), update)
+        .await
+        .on(&actor)?;
+    Ok(back_to(&format!("/users/{}", segment(&id)), "saved"))
+}
+
+#[derive(Deserialize)]
+pub struct SwitchForm {
+    /// Present to switch off, absent to switch on again.
+    #[serde(default)]
+    pub off: Option<String>,
+}
+
+pub async fn disable_user(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<SwitchForm>,
+) -> Page {
+    let update = users::UpdateUser {
+        disabled: Some(form.off.is_some()),
+        ..users::UpdateUser::default()
     };
     users::change(&state, &actor, id.clone(), update)
         .await
@@ -227,6 +258,8 @@ pub struct AuditSearch {
     pub action: String,
     pub since: String,
     pub until: String,
+    pub since_at: String,
+    pub until_at: String,
     pub before: String,
     /// Check the chain as well.
     pub check: Option<String>,
@@ -237,6 +270,7 @@ struct AuditLine {
     at: When,
     actor: String,
     tenant: String,
+    words: String,
     action: String,
     target: String,
     details: String,
@@ -263,8 +297,8 @@ pub async fn audit(
     let filter = audit::Filter {
         actor: Some(search.actor.trim().to_lowercase()),
         action: Some(search.action.trim().to_string()),
-        since: day(Some(&search.since), false).on(&actor)?,
-        until: day(Some(&search.until), true).on(&actor)?,
+        since: day(&search.since, &search.since_at, false).on(&actor)?,
+        until: day(&search.until, &search.until_at, true).on(&actor)?,
         before: search.before.parse().ok(),
         limit: Some(AUDIT_PAGE),
         ..audit::Filter::default()
@@ -274,6 +308,7 @@ pub async fn audit(
         .run(move |s| Ok(s.store.audit.list(&scope, &query)?))
         .await
         .on(&actor)?;
+    let names = names(&state, &actor).await.on(&actor)?;
     let can_check = actor.can(Permission::PlatformRead);
     let chain = if can_check && search.check.is_some() {
         Some(audit::check(&state).await.on(&actor)?)
@@ -291,6 +326,8 @@ pub async fn audit(
                     ("action", &search.action),
                     ("since", &search.since),
                     ("until", &search.until),
+                    ("since_at", &search.since_at),
+                    ("until_at", &search.until_at),
                     ("before", &row.id.to_string()),
                 ],
             )
@@ -304,7 +341,8 @@ pub async fn audit(
                 id: row.id,
                 at: when(row.ts),
                 actor: row.entry.actor,
-                tenant: row.entry.tenant_id.unwrap_or_default(),
+                tenant: names.of(&row.entry.tenant_id.unwrap_or_default()),
+                words: super::action_text(&row.entry.action),
                 action: row.entry.action,
                 target: row.entry.target,
                 details: if row.entry.details.is_null() {

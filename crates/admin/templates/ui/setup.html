@@ -4,7 +4,7 @@
 <div class="stack">
 <form class="panel fields" method="get" action="{{ path }}/setup"><input type="hidden" name="tenant" value="{{ tenant }}">
 {% if let Some(problem) = problem.as_ref() %}<div class="note bad" role="alert"><p>{{ problem }}</p></div>{% endif %}
-<div><label for="gateway_ips">Addresses Currawong delivers from</label><input id="gateway_ips" type="text" name="gateway_ips" value="{{ options.gateway_ips }}" required autocomplete="off" spellcheck="false" placeholder="203.0.113.10 203.0.113.11" aria-describedby="ips-hint"><p class="hint" id="ips-hint">As your mail servers see them. Only these addresses will be allowed to deliver, so list every gateway.</p></div>
+<div><label for="gateway_ips">Addresses Currawong delivers from</label><input id="gateway_ips" type="text" name="gateway_ips" value="{{ options.gateway_ips }}" required autocomplete="off" spellcheck="false" aria-describedby="ips-hint"><p class="hint" id="ips-hint">{% if options.gateway_ips.is_empty() %}Ask whoever runs this gateway. They can set <code>gateway.addresses</code> so that this is filled in. {% endif %}Only these addresses will be allowed to deliver, so every gateway has to be listed.</p></div>
 {% if onprem %}<div class="row"><div><label for="servers">{% if edge %}Edge Transport{% else %}Mailbox{% endif %} server names</label><input id="servers" type="text" name="servers" value="{{ options.servers }}" autocomplete="off" spellcheck="false" aria-describedby="servers-hint"><p class="hint" id="servers-hint">Leave empty to use the names in the mail route.</p></div>
 {% if edge %}<div><label for="site">Active Directory site</label><input id="site" type="text" name="site" value="{{ options.site }}" placeholder="{{ site }}" autocomplete="off" spellcheck="false"></div>{% endif %}</div>
 {% if !edge %}<div class="check"><input id="smtp_auth" type="checkbox" name="smtp_auth" value="true"{% if options.smtp_auth %} checked{% endif %}><div><label for="smtp_auth">Exchange signs in to send outbound mail</label><p class="hint">Uses port 587 with a user name and password. Otherwise Currawong trusts the server's address.</p></div></div>
@@ -16,13 +16,12 @@
 {% endfor %}</select></div>{% endif %}</div>
 <div class="check"><input id="enhanced_filtering" type="checkbox" name="enhanced_filtering" value="true"{% if options.enhanced_filtering %} checked{% endif %}><div><label for="enhanced_filtering">Let Exchange Online see the original sender's address</label><p class="hint">Turns on enhanced filtering, so its own checks look past Currawong.</p></div></div></fieldset>{% endif %}
 <div class="buttons"><button class="main">{% if scripts.is_empty() %}Create scripts{% else %}Update scripts{% endif %}</button></div></form>
-{% if !scripts.is_empty() %}<section class="stack"><div><h2>Scripts</h2><p class="hint">Run them in this order, after reading them. The undo scripts are for later.</p></div>
-{% include "ui/scripts.html" %}</section>
-<div class="note"><p>When they have run, go back to <a href="{{ back }}">{{ domain }}</a> to check the servers and activate the domain. Change the MX record last.</p></div>{% endif %}
+{% if !scripts.is_empty() %}<section class="stack"><div><h2>What to do</h2><p class="hint">In this order. Read each script before you run it.</p></div>
+{% include "ui/scripts.html" %}</section>{% endif %}
 {% if onprem && can_write %}<form class="panel fields" method="post" action="{{ path }}/bypass"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}">
 <h2>Find mail that goes around Currawong</h2>
 <p>A day after the MX change, run this in the Exchange Management Shell and paste what it prints. It lists the addresses that delivered straight to Exchange.</p>
-<div class="copy"><code id="bypass-command">{{ bypass_command }}</code><button type="button" class="small" data-copy="bypass-command" hidden>Copy</button></div>
+<div class="copy"><code id="bypass-command">{{ bypass_command }}</code><button type="button" class="small" data-copy="bypass-command" hidden><span>Copy</span></button></div>
 {% if let Some(found) = bypass.as_ref() %}<div class="note {% if found.clean() %}good{% else %}bad{% endif %}" role="status">
 {% if found.clean() %}<p>No outside address delivered straight to Exchange.</p>{% endif %}
 {% if !found.bypassing.is_empty() %}<p><strong>These outside addresses went around Currawong.</strong> Limit the Default Frontend connector, or block port 25 at the firewall.</p><ul>{% for source in found.bypassing %}<li><code>{{ source.address }}</code>: {{ source.messages }} messages</li>{% endfor %}</ul>{% endif %}

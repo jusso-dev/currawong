@@ -183,8 +183,11 @@ report_dir = "/var/lib/currawong/residency"
 report_retention_days = 400
 
 # gateway.hostname: EHLO name and Received header.
+# gateway.addresses: the addresses every gateway delivers from, as other
+#   servers see them. Fills in the connector scripts in the admin UI.
 [gateway]
 hostname = "currawong.example.test"
+addresses = []
 
 # domains.accept: recipient domains. Anything else is relaying and needs auth.
 # domains.routes: per-domain next hop, host or host:port, instead of MX.
@@ -590,7 +593,8 @@ sync_hours = 6
 # ca_file = "/etc/currawong/agency-ca.pem"
 
 # exchange.health: for exchange_onprem routes, check each server up to RCPT TO
-# (no message is sent), and alert when a tenant's mail stops.
+# (no message is sent), and alert when a tenant's mail stops. On, and idle
+#   without such a route.
 # health.interval_secs: at least 30.
 # health.fail_readiness: answer 503 on /readyz while a server fails. Off, so one
 #   customer's outage does not take a shared gateway out of a load balancer;
@@ -605,7 +609,7 @@ sync_hours = 6
 #   these an address is accepted unchecked.
 # See docs/integrations/exchange-onprem.md.
 [exchange.health]
-enabled = false
+enabled = true
 interval_secs = 300
 fail_readiness = false
 flow_window_mins = 120

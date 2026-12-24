@@ -11,7 +11,7 @@
 <div><label for="servers">Mailbox server names</label><input id="servers" type="text" name="servers" value="{{ options.servers }}" autocomplete="off" spellcheck="false" aria-describedby="servers-hint"><p class="hint" id="servers-hint">Leave empty to use the names in the mail routes.</p></div></div>
 <div><label for="databases">Mailbox databases</label><textarea id="databases" name="databases" rows="3" spellcheck="false" aria-describedby="db-hint">{{ options.databases }}</textarea><p class="hint" id="db-hint">One per line. Leave empty to journal every mailbox with a rule, which needs an Exchange Enterprise licence for each mailbox.</p></div>
 <div class="buttons"><button class="main">{% if scripts.is_empty() %}Create scripts{% else %}Update scripts{% endif %}</button></div></form>
-{% if !scripts.is_empty() %}<section class="stack"><h2>Scripts</h2>
+{% if !scripts.is_empty() %}<section class="stack"><h2>What to do</h2>
 {% include "ui/scripts.html" %}</section>{% endif %}
 <p><a href="/reports/trial">See the trial report</a></p>{% endif %}
 </div>

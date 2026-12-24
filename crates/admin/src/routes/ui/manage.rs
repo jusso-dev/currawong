@@ -1,6 +1,7 @@
 //! Policies, domains and tenants.
 use super::{
-    back_to, grouped, link, page, segment, tenant_choices, text, when, Ctx, For, Page, When,
+    answered, back_to, fixable, grouped, link, names, page, segment, tenant_choices, text, when,
+    Ctx, For, Page, When,
 };
 use crate::{
     auth::Actor,
@@ -95,7 +96,8 @@ struct PoliciesPage {
 
 pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Query<At>) -> Page {
     let owner = at.owner();
-    let found = policies::all(&state, &actor, &owner).await.on(&actor)?;
+    let mut found = policies::all(&state, &actor, &owner).await.on(&actor)?;
+    found.sort_by(|a, b| (a.priority, &a.id).cmp(&(b.priority, &b.id)));
     let shown = owner.tenant.clone().or(actor.tenant_id.clone());
     let editable = policies::editable(&state);
     Ok(page(&PoliciesPage {
@@ -149,26 +151,48 @@ struct PolicyPage {
     error: Option<String>,
 }
 
-const NEW_POLICY: &str = r#"id = "hold-large-outbound"
+const NEW_POLICY: &str = r#"id = "hold-one-sender"
 scope = "tenant"
+# The lowest number runs first.
 priority = 100
 # Try it first: matches are explained but nothing changes.
 dry_run = true
 
+# Every condition has to match.
 conditions = [
-  { direction = "outbound" },
-  { sender = "*" },
+  { direction = "inbound" },
+  { sender = "*@sender.example" },
 ]
 actions = [
   { quarantine = "policy" },
 ]
 "#;
 
+/// What is wrong and on which line of the text the person typed.
+fn toml_error(pack: &str, err: &toml::de::Error) -> String {
+    let message = err
+        .message()
+        .trim()
+        .replace("expected i64", "expected a whole number")
+        .replace("expected f64", "expected a number")
+        .replace("expected a boolean", "expected true or false");
+    // The first line is ours.
+    let line = err
+        .span()
+        .and_then(|span| pack.get(..span.start))
+        .map_or(0, |before| before.matches('\n').count());
+    if line == 0 {
+        message
+    } else {
+        format!("line {line}: {message}")
+    }
+}
+
 fn one_policy(toml: &str) -> Result<Policy, ApiError> {
     // As a pack with one entry, so the errors name the field and line.
     let pack = format!("[[policy]]\n{toml}");
     let mut set: PolicySet =
-        toml::from_str(&pack).map_err(|err| ApiError::Invalid(err.to_string()))?;
+        toml::from_str(&pack).map_err(|err| ApiError::Invalid(toml_error(&pack, &err)))?;
     if set.policies.len() != 1 {
         return Err(ApiError::Invalid("enter one policy at a time".into()));
     }
@@ -343,14 +367,30 @@ struct DomainsPage {
     tenants: Vec<Tenant>,
     rows: Vec<DomainLine>,
     can_write: bool,
+    /// What was typed, and what was wrong with it.
+    typed: AddDomain,
+    error: Option<String>,
 }
 
 pub async fn domains(State(state): State<AppState>, actor: Actor, Query(at): Query<At>) -> Page {
-    let scope = actor.narrow(at.owner().tenant.as_deref()).on(&actor)?;
-    let rows = domains::all(&state, scope).await.on(&actor)?;
+    show_domains(&state, &actor, at, AddDomain::default(), None).await
+}
+
+async fn show_domains(
+    state: &AppState,
+    actor: &Actor,
+    at: At,
+    typed: AddDomain,
+    error: Option<String>,
+) -> Page {
+    let scope = actor.narrow(at.owner().tenant.as_deref()).on(actor)?;
+    let rows = domains::all(state, scope).await.on(actor)?;
+    let names = names(state, actor).await.on(actor)?;
     Ok(page(&DomainsPage {
-        ctx: Ctx::new(&actor, "Domains", "/domains").done(at.done.as_deref()),
-        tenants: tenant_choices(&state, &actor).await.on(&actor)?,
+        typed,
+        error,
+        ctx: Ctx::new(actor, "Domains", "/domains").done(at.done.as_deref()),
+        tenants: tenant_choices(state, actor).await.on(actor)?,
         rows: rows
             .into_iter()
             .map(|info| {
@@ -362,7 +402,7 @@ pub async fn domains(State(state): State<AppState>, actor: Actor, Query(at): Que
                         &[("tenant", &tenant)],
                     ),
                     domain: info.domain,
-                    tenant,
+                    tenant: names.of(&tenant),
                     state,
                     kind,
                     route: info.route.as_ref().map(route_text).unwrap_or_default(),
@@ -373,7 +413,7 @@ pub async fn domains(State(state): State<AppState>, actor: Actor, Query(at): Que
     }))
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Clone, Deserialize)]
 pub struct AddDomain {
     domain: String,
     #[serde(default)]
@@ -393,10 +433,19 @@ pub async fn add_domain(
     Form(form): Form<AddDomain>,
 ) -> Page {
     let new = domains::NewDomain {
-        domain: form.domain,
-        tenant: text(&Some(form.tenant)),
+        domain: form.domain.clone(),
+        tenant: text(&Some(form.tenant.clone())),
     };
-    let made = domains::claim(&state, &actor, new).await.on(&actor)?;
+    let made = match domains::claim(&state, &actor, new).await {
+        Ok(made) => made,
+        Err(err) => {
+            let Some(text) = fixable(&err) else {
+                return Err(err).on(&actor);
+            };
+            let shown = show_domains(&state, &actor, At::default(), form, Some(text)).await?;
+            return Ok(answered(shown, &err));
+        }
+    };
     let tenant = made.tenant_id.unwrap_or_default();
     Ok(back_to(&domain_path(&made.domain, &tenant), "added"))
 }
@@ -547,6 +596,54 @@ struct DomainPage {
     exchange: bool,
     check: Option<setup::Check>,
     servers: Vec<super::watch::ServerLine>,
+    /// What went wrong, and in which step.
+    problem: Option<(Step, String)>,
+}
+
+impl DomainPage {
+    fn problem_in(&self, step: Step) -> Option<&str> {
+        let (at, text) = self.problem.as_ref()?;
+        (*at == step).then_some(text.as_str())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Prove,
+    Route,
+    Activate,
+}
+
+/// The part of the domain page that changes with what was just done.
+#[derive(Default)]
+pub struct Outcome {
+    pub check: Option<setup::Check>,
+    pub problem: Option<(Step, String)>,
+    /// Keep what was typed.
+    pub form: Option<RouteForm>,
+}
+
+/// The same page again with the problem in its step, if it can be put right
+/// there.
+async fn retry(
+    state: &AppState,
+    actor: &Actor,
+    domain: &str,
+    at: &At,
+    step: Step,
+    err: ApiError,
+    form: Option<RouteForm>,
+) -> Page {
+    let Some(text) = fixable(&err) else {
+        return Err(err).on(actor);
+    };
+    let outcome = Outcome {
+        problem: Some((step, text)),
+        form,
+        check: None,
+    };
+    let shown = show_domain(state, actor, domain, at, outcome).await?;
+    Ok(answered(shown, &err))
 }
 
 pub async fn domain(
@@ -555,7 +652,7 @@ pub async fn domain(
     Path(domain): Path<String>,
     Query(at): Query<At>,
 ) -> Page {
-    show_domain(&state, &actor, &domain, &at, None).await
+    show_domain(&state, &actor, &domain, &at, Outcome::default()).await
 }
 
 /// The domain's page, with the result of a server check when there is one.
@@ -564,12 +661,20 @@ pub async fn show_domain(
     actor: &Actor,
     domain: &str,
     at: &At,
-    check: Option<setup::Check>,
+    outcome: Outcome,
 ) -> Page {
+    let Outcome {
+        check,
+        problem,
+        form,
+    } = outcome;
     let info = domains::one(state, actor, &at.tenant(), domain)
         .await
         .on(actor)?;
-    let form = RouteForm::from_route(info.route.as_ref(), info.tenant_id.as_deref().unwrap_or(""));
+    let form = form.unwrap_or_else(|| {
+        let tenant = info.tenant_id.as_deref().unwrap_or_default();
+        RouteForm::from_route(info.route.as_ref(), tenant)
+    });
     let scripted = matches!(
         info.route
             .as_ref()
@@ -597,7 +702,13 @@ pub async fn show_domain(
                 &[("tenant", &tenant)],
             )
         }),
-        exchange: form.platform == "exchange_onprem" && info.route.is_some(),
+        exchange: matches!(
+            info.route
+                .as_ref()
+                .and_then(|route| route.platform.as_ref()),
+            Some(MailboxPlatform::ExchangeOnPrem { .. })
+        ),
+        problem,
         servers: check
             .iter()
             .flat_map(|check| check.servers.iter().cloned())
@@ -616,9 +727,9 @@ pub async fn verify_domain(
     Path(domain): Path<String>,
     Form(at): Form<At>,
 ) -> Page {
-    domains::prove(&state, &actor, &at.tenant(), &domain)
-        .await
-        .on(&actor)?;
+    if let Err(err) = domains::prove(&state, &actor, &at.tenant(), &domain).await {
+        return retry(&state, &actor, &domain, &at, Step::Prove, err, None).await;
+    }
     Ok(back_to(&domain_path(&domain, &at.tenant), "verified"))
 }
 
@@ -636,9 +747,11 @@ pub async fn route_domain(
         .await
         .on(&actor)?;
     let fields = form.fields(current.route.as_ref());
-    domains::route_to(&state, &actor, &at.tenant(), &domain, fields)
-        .await
-        .on(&actor)?;
+    let saved = domains::route_to(&state, &actor, &at.tenant(), &domain, fields).await;
+    if let Err(err) = saved {
+        let typed = Some(form);
+        return retry(&state, &actor, &domain, &at, Step::Route, err, typed).await;
+    }
     Ok(back_to(&domain_path(&domain, &form.tenant), "routed"))
 }
 
@@ -648,9 +761,9 @@ pub async fn activate_domain(
     Path(domain): Path<String>,
     Form(at): Form<At>,
 ) -> Page {
-    domains::switch(&state, &actor, &at.tenant(), &domain, true)
-        .await
-        .on(&actor)?;
+    if let Err(err) = domains::switch(&state, &actor, &at.tenant(), &domain, true).await {
+        return retry(&state, &actor, &domain, &at, Step::Activate, err, None).await;
+    }
     Ok(back_to(&domain_path(&domain, &at.tenant), "active"))
 }
 
@@ -682,6 +795,8 @@ pub async fn remove_domain(
 
 struct TenantLine {
     tenant: Tenant,
+    /// The name of the MSP that manages it.
+    parent: String,
     href: String,
 }
 
@@ -697,6 +812,7 @@ struct TenantsPage {
 
 pub async fn tenants(State(state): State<AppState>, actor: Actor, Query(at): Query<At>) -> Page {
     let rows = tenants::all(&state, actor.scope.clone()).await.on(&actor)?;
+    let names = names(&state, &actor).await.on(&actor)?;
     let msps = rows
         .iter()
         .filter(|tenant| tenant.kind == TenantKind::Msp)
@@ -708,6 +824,7 @@ pub async fn tenants(State(state): State<AppState>, actor: Actor, Query(at): Que
             .into_iter()
             .map(|tenant| TenantLine {
                 href: format!("/tenants/{}", segment(&tenant.id)),
+                parent: names.of(tenant.parent_id.as_deref().unwrap_or_default()),
                 tenant,
             })
             .collect(),
@@ -726,7 +843,6 @@ pub struct TenantForm {
     parent_id: String,
     /// One network per line.
     networks: String,
-    suspended: Option<String>,
 }
 
 impl TenantForm {
@@ -861,8 +977,24 @@ pub async fn save_tenant(
     let update = tenants::UpdateTenant {
         // Only the platform's form shows networks.
         trusted_cidrs: (actor.role == Role::PlatformAdmin).then(|| form.networks()),
-        suspended: Some(form.suspended.is_some()),
+        suspended: None,
         name: Some(form.name),
+    };
+    tenants::change(&state, &actor, &id, update)
+        .await
+        .on(&actor)?;
+    Ok(back_to(&format!("/tenants/{}", segment(&id)), "saved"))
+}
+
+pub async fn suspend_tenant(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<super::access::SwitchForm>,
+) -> Page {
+    let update = tenants::UpdateTenant {
+        suspended: Some(form.off.is_some()),
+        ..tenants::UpdateTenant::default()
     };
     tenants::change(&state, &actor, &id, update)
         .await
@@ -932,10 +1064,14 @@ mod tests {
     #[test]
     fn a_policy_is_edited_as_toml_and_errors_say_what_is_wrong() {
         let policy = one_policy(&NEW_POLICY.replace("\"tenant\"", "\"global\"")).unwrap();
-        assert_eq!(policy.id, "hold-large-outbound");
+        assert_eq!(policy.id, "hold-one-sender");
         assert!(policy.dry_run);
         let err = one_policy("id = \"x\"\nactions = [\"explode\"]").unwrap_err();
         assert!(err.message().contains("explode"), "{}", err.message());
+        let err = one_policy("id = \"x\"\nscope = \"tenant\"\npriority = \"high\"").unwrap_err();
+        let text = err.message();
+        assert!(text.starts_with("Line 3: "), "{text}");
+        assert!(text.contains("expected a whole number"), "{text}");
         assert!(one_policy("id = \"x\"\n[[policy]]\nid = \"y\"").is_err());
         assert_eq!(words(&policy.actions[0]), "quarantine policy");
     }

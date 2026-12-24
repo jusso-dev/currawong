@@ -191,13 +191,9 @@ server's own address.
 
 ## Health checks
 
-```toml
-[exchange.health]
-enabled = true
-```
-
-Currawong then runs the check above against every Exchange server every five
-minutes. With an Edge route it checks the Edge servers, since those are the
+Currawong runs the check above against every Exchange server every five
+minutes, unless `exchange.health.enabled` is `false`. **Health** in the admin UI
+shows the results. With an Edge route it checks the Edge servers, since those are the
 ones it delivers to.
 
 - **Metrics.** `currawong_exchange_probe_ok{host}` is 1 or 0, and

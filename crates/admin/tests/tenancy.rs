@@ -284,7 +284,7 @@ fn body(path: &str) -> String {
             return "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"r.csv\"\r\n\r\nnew@bravo-secret.example\r\n--b--\r\n".into()
         }
         None => {
-            return "sender=sender%40outside.example&secret=taken&gateway_ips=203.0.113.1&reason=because&name=Taken&email=new%40bravo.example&role=end_user&tenant_id=bravo\
+            return "confirmed=1&sender=sender%40outside.example&secret=taken&gateway_ips=203.0.113.1&reason=because&name=Taken&email=new%40bravo.example&role=end_user&tenant_id=bravo\
                     &tenant=bravo&domain=new.example&id=BRAVO-policy&was=BRAVO-policy&parent_id=msp-b\
                     &platform=smtp&next_hop=evil.example&suspended=1&disabled=1&days=1\
                     &toml=id%3D%22BRAVO-policy%22%0Ascope%3D%22tenant%22\

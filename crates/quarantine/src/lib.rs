@@ -399,6 +399,11 @@ impl QuarantineStore {
             .unwrap_or(self.cfg.retention_days)
     }
 
+    /// The id of the item that holds `message` for `recipient`, if one does.
+    pub fn item_id(message: &str, recipient: &str) -> String {
+        derived_id(message, recipient)
+    }
+
     /// Queues an end user may act on, by canonical name.
     fn user_queues(&self) -> Vec<String> {
         self.cfg

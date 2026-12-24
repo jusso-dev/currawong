@@ -1,39 +1,6 @@
-{% if let Some(ctx) = ctx %}<!doctype html>
-<html lang="en-AU">
-<head>
-{% include "ui/head.html" %}
-<title>{{ title }} · Currawong</title>
-</head>
-<body>
-<div class="shell">
-<header class="side">
-<a class="brand" href="/"><img src="/static/mark.svg" alt="" width="30" height="30">Currawong</a>
-<nav aria-label="Main"><ul>
-{% for item in ctx.nav %}<li><a href="{{ item.href }}">{{ item.label }}</a></li>
-{% endfor %}</ul></nav>
-<div class="who"><div><strong>{{ ctx.email }}</strong>{{ ctx.role }}</div></div>
-</header>
-<main id="main">
-<div class="head"><h1>{{ title }}</h1></div>
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><h1>{{ ctx.title }}</h1></div>
 <div class="note bad" role="alert"><p>{{ message }}</p></div>
-<p>Use your browser's Back button to return to the form, or choose a page from the menu.</p>
-</main>
-</div>
-</body>
-</html>
-{% else %}<!doctype html>
-<html lang="en-AU">
-<head>
-{% include "ui/head.html" %}
-<title>{{ title }} · Currawong</title>
-</head>
-<body class="door">
-<main id="main">
-<div class="brand"><img src="/static/mark.svg" alt="" width="38" height="38">Currawong</div>
-<h1>{{ title }}</h1>
-<div class="note bad" role="alert"><p>{{ message }}</p></div>
-<p><a href="/login">Go to sign in</a></p>
-</main>
-</body>
-</html>
-{% endif %}
+<p>Use your browser's Back button to return to where you were, or choose a page from the menu.</p>
+{% endblock %}

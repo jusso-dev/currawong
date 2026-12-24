@@ -7,7 +7,7 @@ use axum::{
     Json,
 };
 use currawong_integrations::remediation::{Job, Queued, SearchError};
-use currawong_store::{MessageQuery, Scope};
+use currawong_store::{MessageQuery, MessageRow, Scope};
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
@@ -32,6 +32,8 @@ pub struct Search {
     pub tenant: Option<String>,
     /// Why, for the audit log.
     pub reason: String,
+    /// Count what would be removed, and remove nothing.
+    pub preview: bool,
 }
 
 #[derive(Debug, Default, Clone, Deserialize, IntoParams)]
@@ -47,6 +49,41 @@ pub struct Filter {
     pub before: Option<i64>,
     /// 100 by default and at most 500.
     pub limit: Option<usize>,
+}
+
+fn refused(err: SearchError) -> ApiError {
+    match err {
+        SearchError::Invalid(_) | SearchError::TooMany => ApiError::Invalid(err.to_string()),
+        SearchError::Store(err) => ApiError::internal(err),
+    }
+}
+
+impl Search {
+    fn query(&self) -> MessageQuery {
+        MessageQuery {
+            sender: self.sender.clone(),
+            recipient: self.recipient.clone(),
+            subject: self.subject.clone(),
+            internet_message_id: self.internet_message_id.clone(),
+            since: self.since,
+            until: self.until,
+            ..MessageQuery::default()
+        }
+    }
+}
+
+/// What [`search`] would do, and to which copies.
+pub async fn preview(
+    state: &AppState,
+    actor: &Actor,
+    search: &Search,
+) -> Result<(Queued, Vec<MessageRow>), ApiError> {
+    let scope = actor.narrow(search.tenant.as_deref())?;
+    state
+        .remediator
+        .preview(scope, search.query())
+        .await
+        .map_err(refused)
 }
 
 /// Remove what `query` matches within `scope`.
@@ -67,23 +104,12 @@ pub async fn remove(
         .remediator
         .search_and_remove(scope, query, &actor.email, reason)
         .await
-        .map_err(|err| match err {
-            SearchError::Invalid(_) | SearchError::TooMany => ApiError::Invalid(err.to_string()),
-            SearchError::Store(err) => ApiError::internal(err),
-        })
+        .map_err(refused)
 }
 
 pub async fn search(state: &AppState, actor: &Actor, search: Search) -> Result<Queued, ApiError> {
     let scope = actor.narrow(search.tenant.as_deref())?;
-    let query = MessageQuery {
-        sender: search.sender,
-        recipient: search.recipient,
-        subject: search.subject,
-        internet_message_id: search.internet_message_id,
-        since: search.since,
-        until: search.until,
-        ..MessageQuery::default()
-    };
+    let query = search.query();
     remove(state, actor, scope, query, &search.reason).await
 }
 
@@ -112,15 +138,21 @@ pub async fn list(
 
 /// Find mail and remove it
 ///
+/// Set `preview` to see what would be removed without removing anything.
 /// Takes every matching message out of the mailboxes it was delivered to,
 /// and holds copies that still wait for delivery.
 #[utoipa::path(post, path = "/api/v1/removals", tag = "messages", request_body = Search,
-    responses((status = 202, description = "What will be removed", body = Queued), Errors))]
+    responses((status = 200, description = "What would be removed (`preview`)", body = Queued),
+        (status = 202, description = "What will be removed", body = Queued), Errors))]
 pub async fn create(
     State(state): State<AppState>,
     actor: Actor,
     Json(body): Json<Search>,
 ) -> Result<(StatusCode, Json<Queued>), ApiError> {
+    if body.preview {
+        let (counts, _) = preview(&state, &actor, &body).await?;
+        return Ok((StatusCode::OK, Json(counts)));
+    }
     let queued = search(&state, &actor, body).await?;
     Ok((StatusCode::ACCEPTED, Json(queued)))
 }

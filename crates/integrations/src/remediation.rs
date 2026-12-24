@@ -169,6 +169,10 @@ pub struct Remediator {
     down: Mutex<HashMap<(String, &'static str), i64>>,
 }
 
+/// By message and the verdict its rows had: every copy whose verdict changes,
+/// and the ones to take out of a mailbox.
+type Matches = BTreeMap<(String, String), (Vec<MessageRow>, Vec<MessageRow>)>;
+
 /// How one attempt ended.
 enum Outcome {
     Finished {
@@ -218,16 +222,34 @@ impl Remediator {
         blocking(move || this.search(&scope, query, &actor, &reason)).await
     }
 
-    fn search(
+    /// What [`Self::search_and_remove`] would do, and the copies it would do
+    /// it to. Changes nothing.
+    pub async fn preview(
+        self: &Arc<Self>,
+        scope: Scope,
+        query: MessageQuery,
+    ) -> Result<(Queued, Vec<MessageRow>), SearchError> {
+        let this = Arc::clone(self);
+        blocking(move || {
+            let (mut counts, messages) = this.matching(&scope, query)?;
+            let mut rows = Vec::new();
+            for (changed, delivered) in messages.into_values() {
+                counts.queued += delivered.len();
+                rows.extend(changed);
+            }
+            rows.sort_by_key(|row| std::cmp::Reverse(row.received_at));
+            Ok((counts, rows))
+        })
+        .await
+    }
+
+    /// The copies `query` finds that can still be removed or stopped, and
+    /// counts of all but the removals.
+    fn matching(
         &self,
         scope: &Scope,
         mut query: MessageQuery,
-        actor: &str,
-        reason: &str,
-    ) -> Result<Queued, SearchError> {
-        if actor.is_empty() || reason.is_empty() {
-            return Err(SearchError::Invalid("a removal needs a reason"));
-        }
+    ) -> Result<(Queued, Matches), SearchError> {
         let named = [
             &query.id,
             &query.sender,
@@ -244,19 +266,10 @@ impl Remediator {
                  this would remove every message",
             ));
         }
-        let described = json!({
-            "id": query.id, "sender": query.sender, "recipient": query.recipient,
-            "subject": query.subject, "internet_message_id": query.internet_message_id,
-            "verdict": query.verdict, "direction": query.direction,
-            "since": query.since, "until": query.until,
-        });
         query.cursor = None;
         let rows = self.rows(scope, query, MAX_SEARCH)?;
         let mut counts = Queued::default();
-        // By message and the verdict its rows had: every copy whose verdict
-        // changes, and the ones to take out of a mailbox.
-        let mut messages: BTreeMap<(String, String), (Vec<MessageRow>, Vec<MessageRow>)> =
-            BTreeMap::new();
+        let mut messages = Matches::new();
         for row in rows {
             let waiting = waiting(&row);
             if waiting {
@@ -271,6 +284,26 @@ impl Remediator {
             }
             changed.push(row);
         }
+        Ok((counts, messages))
+    }
+
+    fn search(
+        &self,
+        scope: &Scope,
+        query: MessageQuery,
+        actor: &str,
+        reason: &str,
+    ) -> Result<Queued, SearchError> {
+        if actor.is_empty() || reason.is_empty() {
+            return Err(SearchError::Invalid("a removal needs a reason"));
+        }
+        let described = json!({
+            "id": query.id, "sender": query.sender, "recipient": query.recipient,
+            "subject": query.subject, "internet_message_id": query.internet_message_id,
+            "verdict": query.verdict, "direction": query.direction,
+            "since": query.since, "until": query.until,
+        });
+        let (mut counts, messages) = self.matching(scope, query)?;
         for ((id, from), (rows, delivered)) in messages {
             let change = VerdictChange {
                 message_id: id,

@@ -730,10 +730,14 @@ async fn an_administrators_search_stays_in_scope_and_needs_a_filter() {
             .unwrap_err();
         assert!(matches!(err, SearchError::Invalid(_)), "{err}");
     }
+    let (expected, copies) = engine.preview(scope(), by_sender()).await.unwrap();
+    assert_eq!(copies.len(), 2);
+    assert!(engine.jobs(&Scope::All, None, None, 10).unwrap().is_empty());
     let counts = engine
         .search_and_remove(scope(), by_sender(), actor, "phish")
         .await
         .unwrap();
+    assert_eq!(counts, expected);
     assert_eq!(
         counts,
         Queued {

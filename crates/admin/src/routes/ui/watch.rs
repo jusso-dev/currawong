@@ -1,7 +1,7 @@
 //! Health, mailbox removals and the trial report.
 use super::{
-    back_to, day, grouped, page, segment, tenant_choices, text, verdict_label, when, Ctx, For,
-    Page, When,
+    answered, back_to, day, fixable, grouped, names, page, segment, tenant_choices, text, when,
+    would, Ctx, For, Page, When,
 };
 use crate::{
     auth::Actor,
@@ -85,6 +85,7 @@ pub struct At {
 pub async fn health(State(state): State<AppState>, actor: Actor, Query(at): Query<At>) -> Page {
     let scope = actor.narrow(text(&Some(at.tenant)).as_deref()).on(&actor)?;
     let found = health::look(&state, &actor, scope).await.on(&actor)?;
+    let names = names(&state, &actor).await.on(&actor)?;
     Ok(page(&HealthPage {
         ctx: Ctx::new(&actor, "Health", "/health").done(at.done.as_deref()),
         servers: found.servers.into_iter().map(server_line).collect(),
@@ -97,7 +98,7 @@ pub async fn health(State(state): State<AppState>, actor: Actor, Query(at): Quer
                 } else {
                     "Out of Exchange"
                 },
-                tenant: flow.tenant_id,
+                tenant: names.of(&flow.tenant_id),
                 last: flow.last.map(when),
                 stalled: flow.stalled,
             })
@@ -106,7 +107,7 @@ pub async fn health(State(state): State<AppState>, actor: Actor, Query(at): Quer
             .directories
             .into_iter()
             .map(|sync| SyncLine {
-                tenant: sync.tenant_id,
+                tenant: names.of(&sync.tenant_id),
                 source: super::manage::platform_label(&sync.source),
                 at: when(sync.attempted_at),
                 addresses: grouped(sync.addresses as i64),
@@ -153,7 +154,11 @@ pub struct RemovalForm {
     pub internet_message_id: String,
     pub since: String,
     pub until: String,
+    pub since_at: String,
+    pub until_at: String,
     pub reason: String,
+    /// The preview was shown and accepted.
+    pub confirmed: Option<String>,
     pub state: String,
     pub before: Option<i64>,
     pub done: Option<String>,
@@ -180,7 +185,7 @@ struct RemovalsPage {
     rows: Vec<JobLine>,
     next: Option<String>,
     can_remove: bool,
-    outcome: Option<String>,
+    said: Said,
 }
 
 const JOBS: usize = 50;
@@ -195,15 +200,21 @@ fn job_label(state: &str) -> (&'static str, &'static str) {
     }
 }
 
-async fn show(
-    state: &AppState,
-    actor: &Actor,
-    search: RemovalForm,
+/// The tenant a form names. The person has to say "all" to mean all of them.
+const ALL: &str = "*";
+
+fn tenant_of(form: &RemovalForm) -> Option<String> {
+    text(&Some(form.tenant.clone())).filter(|tenant| tenant != ALL)
+}
+
+#[derive(Default)]
+struct Said {
     outcome: Option<String>,
-) -> Page {
-    let scope = actor
-        .narrow(text(&Some(search.tenant.clone())).as_deref())
-        .on(actor)?;
+    problem: Option<String>,
+}
+
+async fn show(state: &AppState, actor: &Actor, search: RemovalForm, said: Said) -> Page {
+    let scope = actor.narrow(tenant_of(&search).as_deref()).on(actor)?;
     let filter = removals::Filter {
         state: text(&Some(search.state.clone())),
         before: search.before,
@@ -247,7 +258,7 @@ async fn show(
         next,
         can_remove: actor.can(Permission::MessagesRemove),
         search,
-        outcome,
+        said,
     }))
 }
 
@@ -256,7 +267,7 @@ pub async fn removals(
     actor: Actor,
     Query(search): Query<RemovalForm>,
 ) -> Page {
-    show(&state, &actor, search, None).await
+    show(&state, &actor, search, Said::default()).await
 }
 
 fn count(number: usize, one: &str, many: &str) -> String {
@@ -285,6 +296,16 @@ fn outcome(found: &Queued) -> String {
     if parts.is_empty() {
         parts.push("No copy to remove was found.".into());
     }
+    let left = left_alone(found);
+    if !left.is_empty() {
+        parts.push(left);
+    }
+    parts.join(" ")
+}
+
+/// Matching copies that nothing is done to, and why.
+fn left_alone(found: &Queued) -> String {
+    let mut parts = Vec::new();
     for (number, what) in [
         (found.already_removed, "removed earlier"),
         (found.not_delivered, "never delivered"),
@@ -300,6 +321,99 @@ fn outcome(found: &Queued) -> String {
     parts.join(" ")
 }
 
+struct Found {
+    at: When,
+    sender: String,
+    recipient: String,
+    subject: String,
+    tenant: String,
+    waiting: bool,
+}
+
+/// What a removal would do, before anything is done.
+#[derive(Template)]
+#[template(path = "ui/removal.html")]
+struct RemovalPage {
+    ctx: Ctx,
+    form: RemovalForm,
+    /// `3 messages`
+    copies: String,
+    /// `Banksia Shire Council` or `2 tenants`
+    whose: String,
+    rows: Vec<Found>,
+    more: String,
+    skipped: String,
+}
+
+/// Rows shown of what a removal would take.
+const SHOWN: usize = 50;
+
+async fn confirm(
+    state: &AppState,
+    actor: &Actor,
+    mut form: RemovalForm,
+    search: removals::Search,
+) -> Page {
+    let (counts, rows) = match removals::preview(state, actor, &search).await {
+        Ok(found) => found,
+        Err(err) => {
+            let said = Said {
+                problem: fixable(&err),
+                ..Said::default()
+            };
+            if said.problem.is_none() {
+                return Err(err).on(actor);
+            }
+            return Ok(answered(show(state, actor, form, said).await?, &err));
+        }
+    };
+    if rows.is_empty() {
+        let said = Said {
+            problem: Some(outcome(&counts)),
+            ..Said::default()
+        };
+        return show(state, actor, form, said).await;
+    }
+    // Mail that arrives after this page was made is not what was agreed to.
+    if search.until.is_none() {
+        form.until_at = time::OffsetDateTime::now_utc().unix_timestamp().to_string();
+    }
+    let names = names(state, actor).await.on(actor)?;
+    let mut tenants: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.tenant_id.as_deref())
+        .collect();
+    tenants.sort_unstable();
+    tenants.dedup();
+    let whose = match tenants.as_slice() {
+        [only] => names.of(only),
+        many => count(many.len(), "tenant", "tenants"),
+    };
+    Ok(page(&RemovalPage {
+        ctx: Ctx::new(actor, "Check what will be removed", "/messages"),
+        copies: count(rows.len(), "message", "messages"),
+        whose,
+        more: match rows.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!("and {} more", grouped(more as i64)),
+        },
+        skipped: left_alone(&counts),
+        rows: rows
+            .into_iter()
+            .take(SHOWN)
+            .map(|row| Found {
+                at: when(row.received_at),
+                waiting: row.delivery.as_deref() != Some("delivered"),
+                tenant: names.of(row.tenant_id.as_deref().unwrap_or_default()),
+                sender: row.mail_from,
+                recipient: row.recipient,
+                subject: row.subject,
+            })
+            .collect(),
+        form,
+    }))
+}
+
 pub async fn remove(
     State(state): State<AppState>,
     actor: Actor,
@@ -310,17 +424,21 @@ pub async fn remove(
         recipient: text(&Some(form.recipient.clone())),
         subject: text(&Some(form.subject.clone())),
         internet_message_id: text(&Some(form.internet_message_id.clone())),
-        since: day(Some(&form.since), false).on(&actor)?,
-        until: day(Some(&form.until), true).on(&actor)?,
-        tenant: text(&Some(form.tenant.clone())),
+        since: day(&form.since, &form.since_at, false).on(&actor)?,
+        until: day(&form.until, &form.until_at, true).on(&actor)?,
+        tenant: tenant_of(&form),
         reason: form.reason.clone(),
+        preview: false,
     };
+    if form.confirmed.is_none() {
+        return confirm(&state, &actor, form, search).await;
+    }
     let found = removals::search(&state, &actor, search).await.on(&actor)?;
-    let kept = RemovalForm {
-        tenant: form.tenant,
-        ..RemovalForm::default()
+    let said = Said {
+        outcome: Some(outcome(&found)),
+        ..Said::default()
     };
-    show(&state, &actor, kept, Some(outcome(&found))).await
+    show(&state, &actor, RemovalForm::default(), said).await
 }
 
 // ------------------------------------------------------------------- trial
@@ -362,18 +480,8 @@ pub struct TrialSearch {
     pub tenant: String,
     pub since: String,
     pub until: String,
-}
-
-/// What enforcing would have done.
-fn would(verdict: &str) -> &'static str {
-    match verdict {
-        "deliver" => "Would be delivered",
-        "quarantine" => "Would be quarantined",
-        "reject" => "Would be rejected",
-        "discard" => "Would be discarded",
-        "defer" => "Not scanned in time",
-        other => verdict_label(other),
-    }
+    pub since_at: String,
+    pub until_at: String,
 }
 
 pub async fn trial(
@@ -384,8 +492,8 @@ pub async fn trial(
     let scope = actor
         .narrow(text(&Some(search.tenant.clone())).as_deref())
         .on(&actor)?;
-    let since = day(Some(&search.since), false).on(&actor)?;
-    let until = day(Some(&search.until), true).on(&actor)?;
+    let since = day(&search.since, &search.since_at, false).on(&actor)?;
+    let until = day(&search.until, &search.until_at, true).on(&actor)?;
     let found = reports::trial_of(&state, scope, since, until)
         .await
         .on(&actor)?;

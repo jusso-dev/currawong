@@ -1,4 +1,5 @@
 {% extends "ui/base.html" %}
+{% import "ui/parts.html" as p %}
 {% block main %}
 <div class="head"><div><div class="crumb"><a href="/users">Users</a></div><h1 class="wrap">{{ line.user.email }}</h1></div>{% if line.user.disabled %}<span class="tag bad">Disabled</span>{% endif %}</div>
 <div class="stack">
@@ -13,13 +14,15 @@
 {% for role in roles %}<option value="{{ role.value }}"{% if role.value == line.user.role.as_str() %} selected{% endif %}>{{ role.label }}</option>
 {% endfor %}</select></div>
 {% if !tenants.is_empty() %}<div><label for="tenant_id">Tenant</label><select id="tenant_id" name="tenant_id"><option value="">None (platform)</option>
-{% for tenant in tenants %}<option value="{{ tenant.id }}"{% if tenant.id == line.tenant %} selected{% endif %}>{{ tenant.name }}</option>
+{% for tenant in tenants %}<option value="{{ tenant.id }}"{% if line.user.tenant_id.as_deref() == Some(tenant.id.as_str()) %} selected{% endif %}>{{ tenant.name }}</option>
 {% endfor %}</select></div>{% endif %}</div>
-<div class="check"><input id="disabled" type="checkbox" name="disabled" value="1"{% if line.user.disabled %} checked{% endif %}><div><label for="disabled">Disabled</label><p class="hint">They cannot sign in, and their API tokens stop working.</p></div></div>{% endif %}
+{% endif %}
 <div class="buttons"><button class="main">Save details</button></div></form>
-{% if !own %}<section class="panel"><h2>Lost password or phone</h2><p>A reset gives them a one-time password and lets them set up a new authenticator. It signs them out everywhere.</p>
-<div class="buttons"><form method="post" action="/users/{{ line.user.id }}/reset" data-confirm="Reset this person's sign-in?"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button>Reset sign-in</button></form>
-<form method="post" action="/users/{{ line.user.id }}/delete" data-confirm="Delete this user?"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="danger">Delete user</button></form></div></section>{% endif %}
+{% if !own %}<section class="panel fields"><h2>Lost password or phone</h2><p>A reset gives them a one-time password and lets them set up a new authenticator. It signs them out everywhere.</p>
+{% call p::ask(format!("/users/{}/reset", self.line.user.id), ctx.csrf, "Reset sign-in", "", format!("Reset the sign-in of {}? Their password and authenticator stop working now.", self.line.user.email), "Reset it") %}{% endcall %}</section>
+<section class="panel fields"><h2>Stop access</h2><p>A disabled person cannot sign in and their API tokens stop working. You can enable them again. Deleting cannot be undone.</p>
+<div class="buttons">{% if line.user.disabled %}<form method="post" action="/users/{{ line.user.id }}/disable"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button>Enable</button></form>{% else %}{% call p::ask(format!("/users/{}/disable", self.line.user.id), ctx.csrf, "Disable", "danger", format!("Disable {}? They are signed out and cannot sign in.", self.line.user.email), "Disable them") %}<input type="hidden" name="off" value="1">{% endcall %}{% endif %}
+{% call p::ask(format!("/users/{}/delete", self.line.user.id), ctx.csrf, "Delete user", "danger", format!("Delete {}? This cannot be undone.", self.line.user.email), "Delete them") %}{% endcall %}</div></section>{% endif %}
 {% endif %}
 </div>
 {% endblock %}

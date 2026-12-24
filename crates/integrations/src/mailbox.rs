@@ -208,7 +208,7 @@ impl Router {
         let platforms = self
             .tenants
             .get(tenant)
-            .ok_or_else(|| refused(format!("tenant {tenant} is not configured")))?;
+            .ok_or_else(|| refused("no mailbox platform is set up for this tenant".into()))?;
         let known = self
             .directory
             .lookup(address)

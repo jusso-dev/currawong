@@ -13,9 +13,9 @@
 {% endfor %}</select></div>{% endif %}</div>
 <div class="check"><input id="sso_only" type="checkbox" name="sso_only" value="1"><label for="sso_only">Single sign-on only, without a password</label></div>
 <div class="buttons"><button class="main">Add user</button></div></form></details>{% endif %}
-<div class="scroll"><table><thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Tenant</th><th scope="col">Last sign-in</th><th scope="col">State</th></tr></thead><tbody>
-{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.user.email }}</a><span class="sub">{{ row.user.name }}</span></td><td>{{ row.role }}</td><td>{{ row.tenant }}</td>
-<td class="when">{% if let Some(at) = row.seen.as_ref() %}<time datetime="{{ at.iso }}">{{ at.text }}</time>{% else %}Never{% endif %}</td>
+<div class="scroll cards"><table><thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Tenant</th><th scope="col">Last sign-in</th><th scope="col">State</th></tr></thead><tbody>
+{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.user.email }}</a><span class="sub">{{ row.user.name }}</span></td><td>{{ row.role }}</td><td class="wrap" data-label="Tenant">{{ row.tenant }}</td>
+<td class="when" data-label="Last sign-in">{% if let Some(at) = row.seen.as_ref() %}<time datetime="{{ at.iso }}">{{ at.text }}</time>{% else %}Never{% endif %}</td>
 <td>{% if row.user.disabled %}<span class="tag bad">Disabled</span>{% else %}<span class="tag good">Active</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
 </div>

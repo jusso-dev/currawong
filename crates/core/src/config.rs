@@ -316,6 +316,9 @@ pub struct ResidencyApproval {
 #[serde(deny_unknown_fields, default)]
 pub struct GatewayConfig {
     pub hostname: String,
+    /// The addresses this gateway delivers from, as other servers see them.
+    /// Fills in the connector scripts in the admin UI; nothing else uses it.
+    pub addresses: Vec<std::net::IpAddr>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1353,6 +1356,7 @@ impl Default for GatewayConfig {
     fn default() -> Self {
         Self {
             hostname: "currawong.local".into(),
+            addresses: Vec::new(),
         }
     }
 }

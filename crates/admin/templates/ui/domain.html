@@ -1,4 +1,5 @@
 {% extends "ui/base.html" %}
+{% import "ui/parts.html" as p %}
 {% block main %}
 <div class="head"><div><div class="crumb"><a href="/domains">Domains</a></div><h1 class="wrap">{{ domain }}</h1></div><span class="tag {{ kind }}">{{ state }}</span></div>
 {% if managed %}<section class="panel"><p>This domain is set in the gateway's configuration file, so it is changed there.</p>
@@ -6,15 +7,17 @@
 {% else %}
 <ol class="steps">
 <li class="{% if verified.is_some() %}done{% else %}now{% endif %}"><h2>Prove you own it</h2>
+{% if let Some(text) = self.problem_in(Step::Prove) %}<div class="note bad" role="alert"><p>{{ text }}</p></div>{% endif %}
 {% if let Some(at) = verified.as_ref() %}<p>Confirmed <time datetime="{{ at.iso }}">{{ at.text }}</time>. You can remove the TXT record.</p>{% else %}
 <p>Add this TXT record where the domain's DNS is managed, then check it. New records can take a while to appear.</p>
-<dl class="facts"><dt>Name</dt><dd class="copy"><code id="txt-name">{{ txt_name }}</code><button type="button" class="small" data-copy="txt-name" hidden>Copy</button></dd>
-<dt>Value</dt><dd class="copy"><code id="txt-value">{{ txt_value }}</code><button type="button" class="small" data-copy="txt-value" hidden>Copy</button></dd></dl>
+<dl class="facts"><dt>Name</dt><dd class="copy"><code id="txt-name">{{ txt_name }}</code><button type="button" class="small" data-copy="txt-name" hidden><span>Copy</span></button></dd>
+<dt>Value</dt><dd class="copy"><code id="txt-value">{{ txt_value }}</code><button type="button" class="small" data-copy="txt-value" hidden><span>Copy</span></button></dd></dl>
 {% if can_write %}<form class="more" method="post" action="{{ path }}/verify"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button class="main">Check the record</button></form>{% endif %}{% endif %}</li>
 <li class="{% if route.is_some() %}done{% else if verified.is_some() %}now{% endif %}"><h2>Say where mail is delivered</h2>
+{% if let Some(text) = self.problem_in(Step::Route) %}<div class="note bad" role="alert"><p>{{ text }}</p></div>{% endif %}
 {% if let Some(route) = route.as_ref() %}<p class="wrap">{{ route }}</p>{% endif %}
 {% if let Some(setup) = setup.as_ref() %}<p><a href="{{ setup }}">Get the connector scripts</a></p>{% endif %}
-{% if can_write %}<details{% if route.is_none() %} open{% endif %}><summary>{% if route.is_some() %}Change the mail server{% else %}Mail server{% endif %}</summary>
+{% if can_write %}<details{% if route.is_none() || self.problem_in(Step::Route).is_some() %} open{% endif %}><summary>{% if route.is_some() %}Change the mail server{% else %}Mail server{% endif %}</summary>
 <form class="panel fields" method="post" action="{{ path }}/route"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}">
 <div><label for="platform">Mail platform</label><select id="platform" name="platform" data-shows>
 {% for (value, label) in [("m365", "Microsoft 365"), ("google_workspace", "Google Workspace"), ("exchange_onprem", "Exchange Server on premises"), ("smtp", "Another SMTP server")] %}<option value="{{ value }}"{% if form.platform == *value %} selected{% endif %}>{{ label }}</option>
@@ -29,17 +32,17 @@
 <div><label for="edge_hosts">Edge Transport servers</label><textarea id="edge_hosts" name="edge_hosts" rows="2" spellcheck="false" aria-describedby="edge-hint">{{ form.edge_hosts }}</textarea><p class="hint" id="edge-hint">If you have them, mail is delivered here instead of to the Mailbox servers.</p></div>
 <div><label for="exchange_online">Exchange Online host name</label><input id="exchange_online" type="text" name="exchange_online" value="{{ form.exchange_online }}" autocomplete="off" spellcheck="false" placeholder="example-com-au.mail.protection.outlook.com" aria-describedby="online-hint"><p class="hint" id="online-hint">For hybrid organisations. Mailboxes known to be in the cloud are delivered there directly.</p></div>
 <div><label for="tls_pins">Certificate pins</label><textarea id="tls_pins" name="tls_pins" rows="2" spellcheck="false" aria-describedby="pins-hint">{{ form.tls_pins }}</textarea><p class="hint" id="pins-hint">For a certificate that no public authority issued. Check the servers to see the pin to use.</p></div></div></details></div>
-<div class="buttons"><button class="main">Save mail server</button>{% if active %}<span class="hint">The domain stops accepting mail until you activate it again.</span>{% endif %}</div>
+<div class="buttons"><button class="main">Save mail server</button></div>{% if active %}<p class="hint">Mail goes to the new server from the moment you save. Exchange servers are checked first: if one fails, nothing changes.</p>{% endif %}
 </form></details>{% endif %}</li>
 <li class="{% if active %}done{% else if verified.is_some() && route.is_some() %}now{% endif %}"><h2>Activate, then point MX here</h2>
+{% if let Some(text) = self.problem_in(Step::Activate) %}<div class="note bad" role="alert"><p>{{ text }}</p></div>{% endif %}
 {% if let Some(check) = check.as_ref() %}{% if check.servers.is_empty() %}<div class="note" role="status"><p>Only Exchange servers can be checked from here.</p></div>{% else %}<div class="note {% if check.ok %}good{% else %}bad{% endif %}" role="status"><p>{% if check.ok %}Every server can take mail.{% else %}The domain cannot be activated until every server passes.{% endif %}</p></div>
 <div class="checked">{% include "ui/servers.html" %}</div>{% endif %}{% endif %}
-{% if can_write && exchange %}<form class="more" method="post" action="{{ path }}/check"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button>Check the servers</button> <span class="hint">Connects to each one without sending a message.</span></form>{% endif %}
 {% if active %}<p>Mail is accepted. The domain's MX record should be <code>{{ gateway }}</code>.</p>
-{% if can_write %}<form method="post" action="{{ path }}/deactivate" data-confirm="Stop accepting mail for this domain? Senders will get an error."><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button>Stop accepting mail</button></form>{% endif %}
-{% else %}<p>Activate the domain first, then change its MX record to <code>{{ gateway }}</code>.</p>
-{% if can_write && verified.is_some() && route.is_some() %}<form method="post" action="{{ path }}/activate"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button class="main">Activate domain</button></form>{% endif %}{% endif %}</li>
+<div class="buttons">{% if can_write && exchange %}<form method="post" action="{{ path }}/check"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button>Check the servers</button></form>{% endif %}{% if can_write %}{% call p::ask(format!("{}/deactivate", self.path), ctx.csrf, "Stop accepting mail", "danger", format!("Stop accepting mail for {}? Senders will get an error.", self.domain), "Stop accepting mail") %}<input type="hidden" name="tenant" value="{{ tenant }}">{% endcall %}{% endif %}</div>
+{% else %}<p>Activate the domain first, then change its MX record to <code>{{ gateway }}</code>.{% if exchange %} Activating checks that your servers take mail from Currawong. You can also check them now; no message is sent.{% endif %}</p>
+<div class="buttons">{% if can_write && verified.is_some() && route.is_some() %}<form method="post" action="{{ path }}/activate"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button class="main">Activate domain</button></form>{% endif %}{% if can_write && exchange %}<form method="post" action="{{ path }}/check"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button>Check the servers</button></form>{% endif %}</div>{% endif %}</li>
 </ol>
-{% if can_write %}<form class="more" method="post" action="{{ path }}/remove" data-confirm="Remove this domain? Mail for it will be refused."><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant" value="{{ tenant }}"><button class="danger">Remove domain</button></form>{% endif %}
+{% if can_write %}<div class="apart">{% call p::ask(format!("{}/remove", self.path), ctx.csrf, "Remove domain", "danger", format!("Remove {}? Mail for it will be refused, and you would have to prove that you own it again.", self.domain), "Remove it") %}<input type="hidden" name="tenant" value="{{ tenant }}">{% endcall %}</div>{% endif %}
 {% endif %}
 {% endblock %}

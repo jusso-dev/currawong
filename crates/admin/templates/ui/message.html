@@ -5,16 +5,16 @@
 <section class="panel"><dl class="facts">
 <dt>Received</dt><dd><time datetime="{{ first.at.iso }}">{{ first.at.text }}</time></dd>
 <dt>From</dt><dd>{{ first.sender }}</dd>
-<dt>Direction</dt><dd>{{ direction }}</dd>
+<dt>Direction</dt><dd>{% if direction == "outbound" %}Outbound{% else %}Inbound{% endif %}</dd>
 {% if let Some(score) = score %}<dt>Spam score</dt><dd>{{ score }}</dd>{% endif %}
 <dt>Message-ID</dt><dd class="mono">{% if internet_id.is_empty() %}None{% else %}{{ internet_id }}{% endif %}</dd>
 <dt>Gateway id</dt><dd class="mono">{{ id }}</dd>
 </dl></section>
-<div class="scroll"><table><thead><tr><th scope="col">Recipient</th><th scope="col">Verdict</th><th scope="col">Why</th><th scope="col">Delivery</th></tr></thead><tbody>
-{% for row in rows %}<tr><td class="wrap">{{ row.recipient }}</td><td><span class="tag {{ row.verdict }}">{{ row.verdict_label }}</span></td><td class="wrap">{{ row.reason }}</td><td>{{ row.delivery }}</td></tr>
+<div class="scroll cards"><table><thead><tr><th scope="col">Recipient</th><th scope="col">Verdict</th><th scope="col">Why</th><th scope="col">Delivery</th></tr></thead><tbody>
+{% for row in rows %}<tr><td class="people wrap">{{ row.line.recipient }}</td><td><span class="tag {{ row.line.verdict }}">{{ row.line.verdict_label }}</span></td><td class="wrap" data-label="Why">{{ row.line.reason }}</td><td class="wrap" data-label="Delivery">{% if row.line.exposed %}<span class="tag bad">{{ row.line.delivery }}</span>{% else %}{{ row.line.delivery }}{% endif %}{% if let Some(held) = row.held.as_ref() %}<span class="sub"><a href="{{ held }}">Review held message</a></span>{% endif %}{% if let Some(removal) = row.removal.as_ref() %}<span class="sub">{{ removal }}</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
 {% if can_remove %}
-<form class="panel fields" method="post" action="/messages/{{ id }}/remove" data-confirm="Remove this message from every mailbox it was delivered to?">
+<form class="panel fields" method="post" action="/messages/{{ id }}/remove">
 <input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
 <h2>Remove from mailboxes</h2>
 <p class="hint">Copies that are still queued are held in quarantine instead. <a href="/removals">See removal results</a></p>

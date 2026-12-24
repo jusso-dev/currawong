@@ -1,6 +1,6 @@
 {% extends "ui/base.html" %}
 {% block main %}
-<div class="head"><div><h1>Policies</h1><p>{% if platform %}These apply to every tenant's mail.{% else %}These apply to this tenant's mail, with the platform's policies.{% endif %} More specific scopes run first, then lower priorities.</p></div>
+<div class="head"><div><h1>Policies</h1><p>{% if platform %}These apply to every tenant's mail.{% else %}These apply to this tenant's mail, with the platform's policies.{% endif %} A policy for a person runs before one for a domain, and one for a domain before one for everybody. Within those, the lowest priority number runs first.</p></div>
 {% if can_write %}<a class="button main" href="{{ new_href }}">New policy</a>{% endif %}</div>
 {% if !tenants.is_empty() %}<form class="filters" method="get" action="/policies"><div><label for="f-tenant">Policies of</label><select id="f-tenant" name="tenant">
 {% if can_choose_platform %}<option value="">The platform</option>{% endif %}
@@ -8,8 +8,8 @@
 {% endfor %}</select></div><div><button>Show</button></div></form>{% endif %}
 {% if !editable %}<div class="note"><p>These come from the policy pack file. Set <code>policy.database</code> in the configuration to edit policies here.</p></div>{% endif %}
 {% if rows.is_empty() %}<div class="scroll empty"><p>No policies here yet.</p></div>{% else %}
-<div class="scroll"><table><thead><tr><th scope="col">Policy</th><th scope="col">Applies to</th><th scope="col" class="number">Priority</th><th scope="col">Then</th><th scope="col">State</th></tr></thead><tbody>
-{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.id }}</a></td><td class="wrap">{{ row.scope }}</td><td class="number">{{ row.priority }}</td><td class="wrap">{{ row.actions }}</td>
+<div class="scroll cards"><table><thead><tr><th scope="col">Policy</th><th scope="col">Applies to</th><th scope="col" class="number">Priority</th><th scope="col">Then</th><th scope="col">State</th></tr></thead><tbody>
+{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.id }}</a></td><td class="wrap" data-label="Applies to">{{ row.scope }}</td><td class="number" data-label="Priority">{{ row.priority }}</td><td class="wrap" data-label="Then">{{ row.actions }}</td>
 <td>{% if !row.enabled %}<span class="tag">Off</span>{% else if row.dry_run %}<span class="tag wait">Dry run</span>{% else %}<span class="tag good">On</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 {% endblock %}

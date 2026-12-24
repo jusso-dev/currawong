@@ -49,7 +49,7 @@ async fn show(
     state: &AppState,
     actor: &Actor,
     domain: &str,
-    options: setup::Options,
+    mut options: setup::Options,
     pasted: String,
     bypass: Option<BypassReport>,
 ) -> Page {
@@ -65,7 +65,18 @@ async fn show(
     );
     let onprem = matches!(route.platform, Some(MailboxPlatform::ExchangeOnPrem { .. }));
     let cloud = matches!(route.platform, Some(MailboxPlatform::M365));
-    let (scripts, problem) = if options.gateway_ips.trim().is_empty() {
+    let asked = !options.gateway_ips.trim().is_empty();
+    if !asked {
+        let known: Vec<String> = state
+            .cfg
+            .gateway
+            .addresses
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        options.gateway_ips = known.join(" ");
+    }
+    let (scripts, problem) = if !asked {
         (Vec::new(), None)
     } else {
         match setup::scripts(&state.cfg, &route, &options) {
@@ -146,7 +157,11 @@ pub async fn check(
     let found = setup::check(&state, &actor, at.tenant().tenant.as_deref(), &domain)
         .await
         .on(&actor)?;
-    manage::show_domain(&state, &actor, &domain, &at, Some(found)).await
+    let outcome = manage::Outcome {
+        check: Some(found),
+        ..manage::Outcome::default()
+    };
+    manage::show_domain(&state, &actor, &domain, &at, outcome).await
 }
 
 // ----------------------------------------------------------- mailbox access
@@ -230,6 +245,7 @@ struct JournalPage {
     ctx: Ctx,
     tenant: String,
     path: String,
+    back: String,
     address: String,
     monitored: bool,
     options: setup::JournalOptions,
@@ -264,6 +280,7 @@ pub async fn journal(
     Ok(page(&JournalPage {
         ctx: Ctx::new(&actor, "Trial through journaling", "/tenants"),
         path: format!("/tenants/{}", segment(&tenant.id)),
+        back: format!("/tenants/{}", segment(&tenant.id)),
         tenant: tenant.name,
         address: address.unwrap_or_default(),
         monitored: settings.is_some_and(|tenant| tenant.monitors()),

@@ -60,6 +60,7 @@ pub fn table() -> Vec<Route> {
         post "/tenants" TenantsWrite manage::add_tenant;
         get "/tenants/{id}" TenantsRead manage::tenant;
         post "/tenants/{id}" TenantsWrite manage::save_tenant;
+        post "/tenants/{id}/suspend" TenantsWrite manage::suspend_tenant;
         post "/tenants/{id}/delete" TenantsWrite manage::delete_tenant;
         post "/tenants/{id}/branding" TenantSettings manage::save_branding;
         get "/tenants/{id}/logo" TenantsRead manage::logo;
@@ -72,6 +73,7 @@ pub fn table() -> Vec<Route> {
         post "/users" UsersWrite access::add_user;
         get "/users/{id}" UsersRead access::user;
         post "/users/{id}" UsersWrite access::save_user;
+        post "/users/{id}/disable" UsersWrite access::disable_user;
         post "/users/{id}/reset" UsersWrite access::reset_user;
         post "/users/{id}/delete" UsersWrite access::delete_user;
         get "/audit" AuditRead access::audit;
@@ -145,6 +147,20 @@ impl Ctx {
         }
     }
 
+    /// The page the reader is on, for the closed menu on a phone.
+    pub fn here(&self) -> Option<&'static str> {
+        self.nav
+            .iter()
+            .find(|item| item.current)
+            .map(|item| item.label)
+    }
+
+    /// The address up to its `@` and the rest, so a line can break there.
+    pub fn email_parts(&self) -> (&str, &str) {
+        let at = self.email.find('@').map_or(0, |at| at + 1);
+        self.email.split_at(at)
+    }
+
     /// The confirmation after a redirect. Only known codes show anything, so
     /// a link cannot put words on the page.
     pub fn done(mut self, code: Option<&str>) -> Self {
@@ -202,7 +218,14 @@ pub fn segment(text: &str) -> String {
 #[derive(Template)]
 #[template(path = "ui/error.html")]
 struct ErrorPage {
-    ctx: Option<Ctx>,
+    ctx: Ctx,
+    message: String,
+}
+
+/// For someone who is not signed in.
+#[derive(Template)]
+#[template(path = "ui/error_door.html")]
+struct ErrorDoor {
     title: &'static str,
     message: String,
 }
@@ -216,12 +239,26 @@ pub fn error_page(actor: Option<&Actor>, err: &ApiError) -> Response {
         ApiError::TooManyRequests => "Too many attempts",
         ApiError::Internal => "Something went wrong",
     };
-    let page = ErrorPage {
-        ctx: actor.map(|actor| Ctx::new(actor, title, "")),
-        title,
-        message: err.message(),
-    };
-    with_status(err.status(), &page)
+    let message = err.message();
+    match actor {
+        Some(actor) => {
+            let ctx = Ctx::new(actor, title, "");
+            with_status(err.status(), &ErrorPage { ctx, message })
+        }
+        None => with_status(err.status(), &ErrorDoor { title, message }),
+    }
+}
+
+/// What to say on the page itself, when the person can put it right there.
+/// Any other error has a page of its own.
+pub fn fixable(err: &ApiError) -> Option<String> {
+    matches!(err, ApiError::Invalid(_) | ApiError::Conflict(_)).then(|| err.message())
+}
+
+/// `page` with the status of the error it shows.
+pub fn answered(mut page: Response, err: &ApiError) -> Response {
+    *page.status_mut() = err.status();
+    page
 }
 
 /// An error on a page for the actor.
@@ -286,7 +323,7 @@ pub fn grouped(count: i64) -> String {
 
 pub fn verdict_label(verdict: &str) -> &'static str {
     match verdict {
-        "deliver" => "Delivered",
+        "deliver" => "Allowed",
         "quarantine" => "Quarantined",
         "reject" => "Rejected",
         "discard" => "Discarded",
@@ -295,15 +332,68 @@ pub fn verdict_label(verdict: &str) -> &'static str {
     }
 }
 
-/// A date from a form, as Unix seconds at the start or end of that day, UTC.
-pub fn day(text: Option<&str>, end: bool) -> Result<Option<i64>, ApiError> {
-    let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) else {
-        return Ok(None);
-    };
+/// What enforcing would have done, for mail that was only watched.
+pub fn would(verdict: &str) -> &'static str {
+    match verdict {
+        "deliver" => "Would be allowed",
+        "quarantine" => "Would be quarantined",
+        "reject" => "Would be rejected",
+        "discard" => "Would be discarded",
+        "defer" => "Not scanned in time",
+        other => verdict_label(other),
+    }
+}
+
+/// An audit action in words. The audit log itself shows the action as stored.
+pub fn action_text(action: &str) -> String {
+    match action {
+        "remediation.search" => "searched for mail to remove".into(),
+        "remediation.remove" => "finished a mailbox removal".into(),
+        "verdict.change" => "changed the verdict on a message".into(),
+        "login" | "login.sso" => "signed in".into(),
+        "login.failed" => "failed to sign in".into(),
+        "login.enrolled" => "set up an authenticator".into(),
+        "directory.sync" => "read the directory of".into(),
+        "feed.import" => "imported the feed".into(),
+        "recipients.import" => "imported recipients for".into(),
+        "mailbox.secret" => "entered the mailbox secret for".into(),
+        "user.password" => "changed the password of".into(),
+        "user.reset" => "reset the sign-in of".into(),
+        other => match other.split_once('.') {
+            Some((thing, "create" | "add")) => format!("added {thing}"),
+            Some((thing, "delete" | "remove")) => format!("removed {thing}"),
+            Some((thing, "update")) => format!("changed {thing}"),
+            Some((thing, "release")) => format!("released from {thing}"),
+            Some((thing, "verify")) => format!("proved {thing}"),
+            Some((thing, "route")) => format!("set the mail server of {thing}"),
+            Some((thing, "activate")) => format!("activated {thing}"),
+            Some((thing, "deactivate")) => format!("switched off {thing}"),
+            Some((thing, "branding")) => format!("changed the branding of {thing}"),
+            _ => other.replace(['.', '_'], " "),
+        },
+    }
+}
+
+/// A date from a form, as Unix seconds at the start or end of that day. The
+/// page shows times in the reader's own zone, so `app.js` sends the moment
+/// their day starts or ends in `at`. Without it, days are in UTC, as the times
+/// then are. `at` alone is a moment from a link.
+pub fn day(text: &str, at: &str, end: bool) -> Result<Option<i64>, ApiError> {
+    /// Zones run from 12 hours behind UTC to 14 ahead.
+    const WIDEST: i64 = 14 * 3600;
+    let at: Option<i64> = at.trim().parse().ok();
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(at);
+    }
     let date = time::Date::parse(text, format_description!("[year]-[month]-[day]"))
         .map_err(|_| ApiError::Invalid(format!("{text:?} is not a date like 2026-12-24")))?;
     let start = date.midnight().assume_utc().unix_timestamp();
-    Ok(Some(if end { start + 86_399 } else { start }))
+    let day = if end { start + 86_399 } else { start };
+    // An older moment than the date beside it is left over from another date.
+    Ok(Some(
+        at.filter(|at| (at - day).abs() <= WIDEST).unwrap_or(day),
+    ))
 }
 
 pub fn text(value: &Option<String>) -> Option<String> {
@@ -323,6 +413,38 @@ pub fn link(path: &str, pairs: &[(&str, &str)]) -> String {
     match query.finish() {
         empty if empty.is_empty() => path.to_string(),
         query => format!("{path}?{query}"),
+    }
+}
+
+/// Tenant names by id, for showing instead of the id.
+pub struct Names(std::collections::HashMap<String, String>);
+
+impl Names {
+    pub fn of(&self, id: &str) -> String {
+        self.0.get(id).cloned().unwrap_or_else(|| id.to_string())
+    }
+}
+
+pub async fn names(state: &AppState, actor: &Actor) -> Result<Names, ApiError> {
+    let tenants = super::tenants::all(state, actor.scope.clone()).await?;
+    let pairs = tenants.into_iter().map(|tenant| (tenant.id, tenant.name));
+    Ok(Names(pairs.collect()))
+}
+
+/// A quarantine queue in words. Policy authors can make up others.
+pub fn queue_label(queue: &str) -> String {
+    match currawong_core::config::canonical_queue(queue).as_str() {
+        "bec" => "Impersonation".into(),
+        "dlp" => "Sensitive data".into(),
+        "pspf" => "Protective marking".into(),
+        "url-rewrite" => "Links not checked".into(),
+        other => {
+            let words = other.replace('-', " ");
+            let mut chars = words.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().collect::<String>() + chars.as_str()
+            })
+        }
     }
 }
 
@@ -383,10 +505,16 @@ mod tests {
         assert_eq!(grouped(999), "999");
         assert_eq!(grouped(1_234_567), "1,234,567");
         assert_eq!(when(1_798_070_400).text, "24 Dec 2026 00:00 UTC");
-        assert_eq!(day(Some("2026-12-24"), false).unwrap(), Some(1_798_070_400));
-        assert_eq!(day(Some("2026-12-24"), true).unwrap(), Some(1_798_156_799));
-        assert_eq!(day(Some(" "), false).unwrap(), None);
-        assert!(day(Some("24/12/2026"), false).is_err());
+        assert_eq!(day("2026-12-24", "", false).unwrap(), Some(1_798_070_400));
+        assert_eq!(day("2026-12-24", "", true).unwrap(), Some(1_798_156_799));
+        // Sydney is 11 hours ahead in December.
+        let sydney = 1_798_070_400 - 11 * 3600;
+        let at = sydney.to_string();
+        assert_eq!(day("2026-12-24", &at, false).unwrap(), Some(sydney));
+        assert_eq!(day("2026-12-26", &at, false).unwrap(), Some(1_798_243_200));
+        assert_eq!(day("", &at, false).unwrap(), Some(sydney));
+        assert_eq!(day(" ", "", false).unwrap(), None);
+        assert!(day("24/12/2026", "", false).is_err());
         assert_eq!(link("/x", &[("a", ""), ("b", "1 &2")]), "/x?b=1+%262");
         assert_eq!(segment("a b/c"), "a%20b%2Fc");
     }

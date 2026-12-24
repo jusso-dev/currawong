@@ -120,7 +120,7 @@ pub struct ExchangeHealthConfig {
 impl Default for ExchangeHealthConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             interval_secs: 300,
             fail_readiness: false,
             flow_window_mins: 120,
@@ -303,9 +303,9 @@ mod tests {
     }
 
     #[test]
-    fn health_and_callout_are_off_by_default_and_validated() {
+    fn health_is_on_and_callout_off_by_default_and_both_are_validated() {
         let mut cfg = Config::default();
-        assert!(!cfg.exchange.health.enabled && cfg.exchange.callout.domains.is_empty());
+        assert!(cfg.exchange.health.enabled && cfg.exchange.callout.domains.is_empty());
         cfg.exchange.validate(&cfg).unwrap();
         let check = |change: fn(&mut ExchangeConfig)| {
             let mut exchange = ExchangeConfig::default();

@@ -1,0 +1,291 @@
+//! What people meet in the web UI: errors that stay on the page, removals
+//! that show what they will take, and secrets that never come back.
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{admin, admin_with, Admin, Browser};
+use currawong_core::config::{DomainRoute, M365Config};
+use currawong_integrations::credentials::m365_secret;
+use currawong_quarantine::{ListQuery, Principal, Role};
+use currawong_store::{MessageQuery, Scope, TenantKind};
+
+fn exchange(domain: &str, host: &str) -> DomainRoute {
+    serde_json::from_value(serde_json::json!({
+        "domain": domain, "mailbox_platform": "exchange_onprem", "exchange_version": "2019",
+        "mailbox_hosts": [host], "tls_cert_name": host,
+    }))
+    .unwrap()
+}
+
+/// Tenant `acme` with a proved domain that delivers to Exchange.
+async fn acme() -> (Admin, Browser) {
+    let admin = admin().await;
+    admin.tenant("acme", TenantKind::Customer, None);
+    let tenants = &admin.state.store.tenants;
+    let claim = tenants.add_domain("acme", "acme.example").unwrap();
+    let proof = std::slice::from_ref(&claim.txt_value);
+    tenants
+        .verify_domain("acme", "acme.example", proof)
+        .unwrap();
+    let route = exchange("acme.example", "exch01.acme.example");
+    tenants
+        .set_route("acme", "acme.example", &route, false)
+        .unwrap();
+    let user = admin.user("jo@acme.example", Role::TenantAdmin, Some("acme"));
+    let browser = admin.browser(user);
+    (admin, browser)
+}
+
+fn accepts(admin: &Admin, domain: &str) -> bool {
+    admin.state.cfg.live().accepts(domain)
+}
+
+fn next_hop(admin: &Admin, domain: &str) -> Option<String> {
+    let route = admin.state.cfg.live().route_for(domain)?;
+    Some(route.platform?.delivery_hosts()[0].clone())
+}
+
+#[tokio::test]
+async fn ui_a_domain_is_activated_only_when_every_server_passes() {
+    let (admin, jo) = acme().await;
+    *admin.checks.problem.lock().unwrap() = Some("The server refused the connection.".into());
+    let refused = admin
+        .post(&jo, "/domains/acme.example/activate", "tenant=acme")
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    // On the domain's own page, beside the button.
+    assert!(refused.body.contains("The server refused the connection."));
+    assert!(refused.body.contains("Activate domain"));
+    assert!(!accepts(&admin, "acme.example"));
+    // A tenant set this route, so only public addresses may be probed.
+    assert_eq!(
+        *admin.checks.asked.lock().unwrap(),
+        [("acme.example".to_string(), false)]
+    );
+    let shown = admin
+        .post(&jo, "/domains/acme.example/check", "tenant=acme")
+        .await;
+    assert_eq!(shown.status, StatusCode::OK);
+    assert!(shown.body.contains("exch01.acme.example"));
+
+    *admin.checks.problem.lock().unwrap() = None;
+    let done = admin
+        .post(&jo, "/domains/acme.example/activate", "tenant=acme")
+        .await;
+    assert_eq!(done.status, StatusCode::SEE_OTHER, "{}", done.body);
+    assert!(accepts(&admin, "acme.example"));
+}
+
+#[tokio::test]
+async fn ui_an_active_domain_moves_to_new_servers_without_an_outage() {
+    let (admin, jo) = acme().await;
+    let path = "/api/v1/domains/acme.example";
+    let on = admin.post(&jo, &format!("{path}/activate"), "").await;
+    assert_eq!(on.status, StatusCode::OK, "{}", on.body);
+    let mut route = serde_json::to_value(exchange("acme.example", "exch02.acme.example")).unwrap();
+    route.as_object_mut().unwrap().remove("domain");
+    let put = |route: String| {
+        let (admin, jo, path) = (&admin, &jo, format!("{path}/route"));
+        async move { admin.call(Some(jo), Method::PUT, &path, &route).await }
+    };
+    *admin.checks.problem.lock().unwrap() = Some("It is down.".into());
+    let refused = put(route.to_string()).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(refused.body.contains("Nothing was changed. It is down."));
+    assert!(accepts(&admin, "acme.example"));
+    let old = Some("exch01.acme.example".to_string());
+    assert_eq!(next_hop(&admin, "acme.example"), old);
+
+    *admin.checks.problem.lock().unwrap() = None;
+    let moved = put(route.to_string()).await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(moved.json()["active"], true);
+    assert!(accepts(&admin, "acme.example"));
+    let new = Some("exch02.acme.example".to_string());
+    assert_eq!(next_hop(&admin, "acme.example"), new);
+}
+
+#[tokio::test]
+async fn ui_a_removal_shows_what_it_will_take_before_it_does() {
+    let (admin, jo) = acme().await;
+    admin.state.publish_tenants().await.unwrap();
+    admin.message("M1", Some("acme"), "sam@acme.example", "Your invoice");
+    admin.message("M2", Some("acme"), "kim@acme.example", "Your invoice");
+    let verdicts = || -> Vec<String> {
+        let log = &admin.state.store.messages;
+        let rows = log.list(&Scope::All, &MessageQuery::default()).unwrap();
+        rows.into_iter().map(|row| row.verdict).collect()
+    };
+    let form = "subject=invoice&recipient=&tenant=acme";
+    let preview = admin.post(&jo, "/removals", form).await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert!(preview.body.contains("2 messages found for acme name"));
+    assert!(preview.body.contains("sam@acme.example"));
+    assert_eq!(verdicts(), ["deliver", "deliver"]);
+    // Everything, and nothing at all, are answered on the form.
+    let all = admin.post(&jo, "/removals", "subject=+&tenant=acme").await;
+    assert_eq!(all.status, StatusCode::BAD_REQUEST);
+    assert!(all.body.contains("Find matching mail"));
+    let none = admin.post(&jo, "/removals", "subject=zebra").await;
+    assert!(none.body.contains("No copy to remove was found."));
+
+    let bare = admin
+        .post(&jo, "/removals", &format!("{form}&confirmed=1"))
+        .await;
+    assert_eq!(bare.status, StatusCode::BAD_REQUEST, "no reason was given");
+    let done = admin
+        .post(
+            &jo,
+            "/removals",
+            &format!("{form}&confirmed=1&reason=phish"),
+        )
+        .await;
+    assert!(done.body.contains("Removing 2 delivered copies."));
+    assert_eq!(verdicts(), ["quarantine", "quarantine"]);
+    // Condemned is not the same as gone.
+    let list = admin.get(&jo, "/messages").await;
+    assert_eq!(list.body.matches("Still in mailbox").count(), 2);
+    let page = admin.get(&jo, "/messages/M1").await;
+    assert!(page.body.contains("Removal waiting"), "{}", page.body);
+}
+
+#[tokio::test]
+async fn ui_a_secret_goes_in_and_never_comes_out() {
+    let admin = admin_with(|cfg| {
+        cfg.mailboxes.m365 = vec![M365Config {
+            tenant: "acme".into(),
+            directory_id: "acme.example".into(),
+            client_id: "an-app".into(),
+            client_secret_file: None,
+            sync_directory: true,
+            vip_group: None,
+            login_url: "https://login.example".into(),
+            graph_url: "https://graph.example".into(),
+            ca_file: None,
+        }];
+    })
+    .await;
+    admin.tenant("acme", TenantKind::Customer, None);
+    let jo = admin.browser(admin.user("jo@acme.example", Role::TenantAdmin, Some("acme")));
+    let page = admin.get(&jo, "/tenants/acme").await;
+    assert!(page.body.contains("Secret needed"));
+    let path = "/api/v1/tenants/acme/mailboxes/m365/secret";
+    let saved = admin
+        .call(
+            Some(&jo),
+            Method::PUT,
+            path,
+            r#"{"secret":"not-a-real-secret "}"#,
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
+    let store = &admin.state.store;
+    let sealed = store.secrets.get(&m365_secret("acme")).unwrap().unwrap();
+    assert_eq!(sealed.as_slice(), b"not-a-real-secret");
+    for path in [
+        "/tenants/acme",
+        "/api/v1/tenants/acme/mailboxes",
+        "/audit",
+        "/api/v1/audit",
+    ] {
+        let reply = admin.get(&jo, path).await;
+        assert_eq!(reply.status, StatusCode::OK, "{path}");
+        assert!(!reply.body.contains("not-a-real-secret"), "{path}");
+    }
+    // Only for a platform the configuration has.
+    let other = path.replace("m365", "exchange_ews");
+    let missing = admin
+        .call(Some(&jo), Method::PUT, &other, r#"{"secret":"x"}"#)
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn ui_recipients_are_imported_for_the_tenants_own_domains() {
+    let (admin, jo) = acme().await;
+    let file = "PrimarySmtpAddress,DisplayName\nsam@acme.example,Sam\nlee@elsewhere.example,Lee\n";
+    let form = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"r.csv\"\r\n\r\n{file}\r\n--b--\r\n"
+    );
+    let done = admin.post(&jo, "/tenants/acme/recipients", &form).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert!(done.body.contains("elsewhere.example: 1"), "{}", done.body);
+    let known = admin.state.store.recipients.list(&Scope::All, 10).unwrap();
+    assert_eq!(known.len(), 1);
+    assert_eq!(known[0].address, "sam@acme.example");
+}
+
+#[tokio::test]
+async fn ui_connector_scripts_put_dns_after_activation() {
+    let admin = admin_with(|cfg| {
+        cfg.gateway.hostname = "gw.currawong.example".into();
+        cfg.gateway.addresses = vec!["203.0.113.10".parse().unwrap()];
+        cfg.domains.routes = vec![exchange("acme.example", "exch01.acme.example")];
+        cfg.domains.accept = vec!["acme.example".into()];
+    })
+    .await;
+    let root = admin.browser(admin.user("root@example.com.au", Role::PlatformAdmin, None));
+    let setup = admin.get(&root, "/api/v1/domains/acme.example/setup").await;
+    assert_eq!(setup.status, StatusCode::OK, "{}", setup.body);
+    let scripts = setup.json()["scripts"].as_array().unwrap().clone();
+    let ids: Vec<&str> = scripts.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["receive", "send", "transport", "dns", "rollback"]);
+    assert!(scripts[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("203.0.113.10"));
+    let form = admin.get(&root, "/domains/acme.example/setup").await;
+    assert!(form.body.contains("value=\"203.0.113.10\""));
+    let page = admin
+        .get(
+            &root,
+            "/domains/acme.example/setup?gateway_ips=203.0.113.10",
+        )
+        .await;
+    let at = |text: &str| page.body.find(text).unwrap_or_else(|| panic!("no {text}"));
+    assert!(at("activate the domain") < at("DNS changes"));
+    // A typo is explained on the form.
+    let typo = admin
+        .get(&root, "/domains/acme.example/setup?gateway_ips=203.0.113")
+        .await;
+    assert!(typo.body.contains("is not an IP address"));
+    let pasted = "output=Count%2CName%0A3%2C198.51.100.7&gateway_ips=203.0.113.10";
+    let found = admin
+        .post(&root, "/domains/acme.example/bypass", pasted)
+        .await;
+    assert!(found.body.contains("went around Currawong"));
+    assert!(found.body.contains("198.51.100.7"));
+}
+
+#[tokio::test]
+async fn ui_suspicious_mail_is_reviewed_before_it_is_released() {
+    let (admin, jo) = acme().await;
+    for (n, queue) in ["spam", "bec"].into_iter().enumerate() {
+        let id = format!("01ARZ3NDEKTSV4RRFFQ69G5FA{n}");
+        admin
+            .hold(&id, Some("acme"), queue, "sam@acme.example", queue)
+            .await;
+    }
+    let list = admin.get(&jo, "/quarantine").await;
+    assert_eq!(list.body.matches("/release\"").count(), 1, "spam only");
+    assert!(list.body.contains(">Review<"));
+    assert!(list.body.contains("Impersonation"));
+    // Sam is told that there is more than they can see.
+    let sam = admin.browser(admin.user("sam@acme.example", Role::EndUser, Some("acme")));
+    let mine = admin.get(&sam, "/quarantine").await;
+    assert!(!mine.body.contains("Impersonation"));
+    let principal = Principal::in_tenant("sam@acme.example", Role::EndUser, Some("acme"));
+    let held = admin
+        .state
+        .quarantine
+        .list(&principal, &ListQuery::default());
+    let id = held.unwrap().items[0].id.clone();
+    let deleted = admin
+        .post(&sam, &format!("/quarantine/{id}/delete"), "")
+        .await;
+    assert_eq!(deleted.status, StatusCode::SEE_OTHER);
+    let empty = admin.get(&sam, "/quarantine").await;
+    assert!(empty
+        .body
+        .contains("only be released by your administrator"));
+}

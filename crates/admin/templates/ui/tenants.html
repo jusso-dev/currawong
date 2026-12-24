@@ -12,8 +12,8 @@
 <div><label for="networks">Networks that relay outbound mail (optional)</label><textarea id="networks" name="networks" rows="2" spellcheck="false" aria-describedby="net-hint"></textarea><p class="hint" id="net-hint">One address or network per line. Mail from these is sent as the tenant without a password.</p></div>{% endif %}
 <div class="buttons"><button class="main">Add tenant</button></div></form></details>{% endif %}
 {% if rows.is_empty() %}<div class="scroll empty"><p>No tenants yet.</p></div>{% else %}
-<div class="scroll"><table><thead><tr><th scope="col">Tenant</th><th scope="col">Id</th><th scope="col">Kind</th><th scope="col">Managed by</th><th scope="col">State</th></tr></thead><tbody>
-{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.tenant.name }}</a></td><td class="mono">{{ row.tenant.id }}</td><td>{% if row.tenant.kind.as_str() == "msp" %}MSP{% else %}Customer{% endif %}</td><td>{{ row.tenant.parent_id.as_deref().unwrap_or("") }}</td>
+<div class="scroll cards"><table><thead><tr><th scope="col">Tenant</th><th scope="col">Id</th><th scope="col">Kind</th><th scope="col">Managed by</th><th scope="col">State</th></tr></thead><tbody>
+{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.tenant.name }}</a></td><td class="mono">{{ row.tenant.id }}</td><td>{% if row.tenant.kind.as_str() == "msp" %}MSP{% else %}Customer{% endif %}</td><td class="wrap" data-label="Managed by">{{ row.parent }}</td>
 <td>{% if row.tenant.suspended %}<span class="tag bad">Suspended</span>{% else %}<span class="tag good">Active</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 </div>

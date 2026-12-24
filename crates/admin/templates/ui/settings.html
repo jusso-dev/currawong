@@ -2,6 +2,6 @@
 {% block main %}
 <div class="head"><div><h1>Settings</h1><p>{{ hostname }}, version {{ version }}</p></div></div>
 <div class="stack"><div class="note"><p>This is what the gateway is running with, from its configuration file and <code>CURRAWONG_</code> variables. Change it there and restart. Secrets read <code>***</code>.</p></div>
-{% for (name, value) in sections %}<details class="panel"><summary>{{ name }}</summary><pre>{{ value }}</pre></details>
-{% endfor %}</div>
+<div class="panel folds">{% for (name, value) in sections %}<details><summary>{{ name }}</summary><pre tabindex="0">{{ value }}</pre></details>
+{% endfor %}</div></div>
 {% endblock %}
