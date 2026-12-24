@@ -1467,6 +1467,7 @@ dependencies = [
  "currawong-auth",
  "currawong-core",
  "currawong-dlp",
+ "currawong-integrations",
  "currawong-parser-worker",
  "currawong-scan",
  "currawong-smtp",
@@ -1479,6 +1480,7 @@ dependencies = [
 name = "currawong-integrations"
 version = "0.0.1"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "aws-lc-rs",
  "base64 0.22.1",
@@ -1486,8 +1488,11 @@ dependencies = [
  "currawong-store",
  "hex",
  "hmac 0.12.1",
+ "ipnet",
  "metrics",
+ "psl",
  "quick-xml 0.42.0",
+ "rand 0.8.8",
  "rcgen 0.13.2",
  "reqwest",
  "rusqlite",
@@ -1744,6 +1749,7 @@ name = "currawong-testkit"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "axum",
  "currawong-auth",
  "currawong-core",
  "currawong-integrations",

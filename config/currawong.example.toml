@@ -384,6 +384,8 @@ forward_domains = []
 #   line; `warn <entry>` shows a warning page instead, `allow <entry>` marks a known
 #   site. Read again when it changes, so a link blocked after delivery is refused at
 #   its next click.
+#   `allow` also keeps threat feeds ([[feeds]]) from blocking a site, in new mail and at
+#   click time.
 # url_rewrite.warn_unknown: links to sites without an `allow` line get the warning page.
 # url_rewrite.click_log: one JSON object per click (time, message id, recipients, link,
 #   action), mode 0600, rotated to <click_log>.1 past click_log_max_bytes. Clicks also go
@@ -496,6 +498,38 @@ message_retention_days = 90
 #   nothing about are not affected.
 [recipients]
 validate = false
+
+# feeds: threat intelligence downloads, one [[feeds]] entry each. None by default. See
+#   docs/integrations/threat-feeds.md for ACSC CTIS and every setting.
+# feeds.kind: "taxii" (a TAXII 2.1 collection of STIX indicators), "plain" (one domain,
+#   URL, address or SHA-256 per line) or "csv" (the same, from `column`).
+# feeds.url: https only, except addresses in residency.allowed_cidrs. `{token}` in it is
+#   replaced with the content of token_file.
+# feeds.confidence: 0 to 100, for indicators that do not state one. Listed links and
+#   attachments are quarantined by the default policy pack; a connection is refused only
+#   at reject_confidence or above.
+# [[feeds]]
+# name = "ctis"
+# kind = "taxii"
+# url = "https://taxii.example/api/"
+# collection = "00000000-0000-0000-0000-000000000000"
+# username = "gateway"
+# password_file = "/etc/currawong/ctis.password"
+# client_cert = "/etc/currawong/ctis.pem"
+# client_key = "/etc/currawong/ctis.key"
+# interval_minutes = 60
+# lifetime_days = 30
+# min_confidence = 30
+# reject_confidence = 80
+#
+# [[feeds]]
+# name = "urlhaus"
+# kind = "csv"
+# url = "https://urlhaus-api.abuse.ch/v2/files/exports/{token}/recent.csv"
+# token_file = "/etc/currawong/urlhaus.key"
+# column = 3
+# confidence = 70
+# interval_minutes = 30
 
 # mailboxes: the mailbox platforms behind the gateway. Used to remove mail that turns out
 #   to be malicious after delivery, and to learn which addresses exist. Off until a

@@ -4,6 +4,7 @@ pub mod dkim;
 mod dmarc;
 mod encrypt;
 pub mod exchange;
+mod feeds;
 mod health;
 mod llm;
 mod periodic;
@@ -16,6 +17,7 @@ mod state;
 
 pub use dmarc::{is_public, send_dmarc_reports, supervise, BimiJob, BimiWorker, BIMI_QUEUE};
 pub use encrypt::SpoolMailer;
+pub use feeds::ThreatIntel;
 
 pub use health::{
     checks_for, reload_certificates, ClamdReady, SignaturesReady, SpoolWritable, WorkerReady,
@@ -66,6 +68,7 @@ pub fn check_config(path: &Path) -> Result<CoreConfig, String> {
     let guard = Arc::new(guard);
     remediation::check(&cfg, &guard)?;
     yara_summary(&cfg)?;
+    currawong_integrations::feeds::check_files(&cfg.feeds)?;
     check_scan_services(&cfg, guard)?;
     if cfg.url_rewrite.enabled {
         url_rewriter(&cfg)?;
@@ -102,17 +105,23 @@ pub fn url_protection(cfg: &CoreConfig) -> Result<(UrlRewriter, ClickState), Str
     let urls = &cfg.url_rewrite;
     let rewriter = url_rewriter(cfg)?;
     let signer = rewriter.signer().clone();
-    let list = match &urls.blocklist {
-        Some(path) => LocalBlocklist::from_file(path),
-        None => LocalBlocklist::from_entries(""),
-    };
-    let reputation: Arc<dyn UrlReputation> = Arc::new(list.with_warn_unknown(urls.warn_unknown));
+    let reputation: Arc<dyn UrlReputation> = Arc::new(local_blocklist(cfg));
     let log = ClickLog::open(&urls.click_log, urls.click_log_max_bytes)
         .map_err(|err| format!("click log {}: {err}", urls.click_log.display()))?;
     Ok((
         rewriter,
         ClickState::new(signer, reputation, log, click_limits(cfg)?),
     ))
+}
+
+/// The operator's own list, `url_rewrite.blocklist`.
+fn local_blocklist(cfg: &CoreConfig) -> LocalBlocklist {
+    let urls = &cfg.url_rewrite;
+    match &urls.blocklist {
+        Some(path) => LocalBlocklist::from_file(path),
+        None => LocalBlocklist::from_entries(""),
+    }
+    .with_warn_unknown(urls.warn_unknown)
 }
 
 fn click_limits(cfg: &CoreConfig) -> Result<ClickLimits, String> {

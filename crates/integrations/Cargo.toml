@@ -37,6 +37,10 @@ tokio-rustls = { workspace = true }
 tokio-util = { workspace = true }
 webpki-roots = { workspace = true }
 reqwest = { workspace = true }
+arc-swap = { workspace = true }
+ipnet = { workspace = true }
+psl = { workspace = true }
+rand = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

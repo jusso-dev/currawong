@@ -1,4 +1,7 @@
-use currawong_core::{AuthMethodResult, AuthResults, Direction, MessageId, ScanReport, Verdict};
+use currawong_core::{
+    AuthMethodResult, AuthResults, Direction, IndicatorKind, IntelTarget, MessageId, ScanReport,
+    ThreatIntelMatch, Verdict,
+};
 use currawong_policy::{
     decide, default_pack, evaluate, evaluate_signals, Action, Condition, Context, Policy,
     PolicySet, PolicyStore, Scope, Signals,
@@ -88,6 +91,28 @@ fn default_pack_and_floor_cover_each_signal() {
         default_verdict(&flagged("defer")),
         Verdict::Defer { .. }
     ));
+    for (target, expected) in [
+        (IntelTarget::Url, quarantine("threat-intel-url")),
+        (
+            IntelTarget::Attachment,
+            quarantine("threat-intel-attachment"),
+        ),
+        // Too weak to refuse the connection, so left to local policy.
+        (IntelTarget::Connection, Verdict::Deliver),
+    ] {
+        let mut listed = report();
+        listed.threat_intel = vec![ThreatIntelMatch {
+            source: "ctis".into(),
+            kind: IndicatorKind::Domain,
+            indicator: "evil.example".into(),
+            target,
+            confidence: 60,
+        }];
+        let signals = Signals::from_report(&listed);
+        assert_eq!(default_verdict(&signals), expected, "{target:?}");
+        assert_eq!(signals.scores["threat_intel"], 60.0);
+        assert!(signals.flags.contains("threat_intel.feed.ctis"));
+    }
     let mut spoof = report();
     spoof.auth = Some(spoofed());
     assert_eq!(

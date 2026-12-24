@@ -13,7 +13,8 @@ use currawong_store::State;
 use currawongd::{
     check_config, checks_for, classify_pending, purge_messages, report_signing_key,
     residency_reports, send_dmarc_reports, spool_depth, supervise, BimiWorker, DirectoryVerifier,
-    LogDeliveries, Pipeline, Recall, ReportHealth, SpoolMailer, BIMI_QUEUE, REPORT_CHECK,
+    LogDeliveries, Pipeline, Recall, ReportHealth, SpoolMailer, ThreatIntel, BIMI_QUEUE,
+    REPORT_CHECK,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
@@ -167,6 +168,10 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         checks =
             checks.with_recipient_verifier(Arc::new(DirectoryVerifier(state.recipients.clone())));
     }
+    let intel = ThreatIntel::open(&cfg, &state).await?;
+    if let Some(intel) = &intel {
+        checks = checks.with_check(intel.clone());
+    }
     let checks = Arc::new(currawongd::exchange::with_callout(
         checks,
         &cfg,
@@ -193,6 +198,9 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         readiness,
     )
     .map_err(|err| format!("metrics.listen {}: {err}", cfg.metrics.listen))?;
+    if let Some(intel) = &intel {
+        intel.spawn(&shutdown).await;
+    }
     if let Some(monitor) = exchange {
         monitor.spawn(shutdown.clone());
     }
@@ -203,6 +211,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     checks.spawn_housekeeping();
     let mut pipeline = Pipeline::new(Arc::clone(&cfg), auth)
         .with_checks(Arc::clone(&checks))
+        .with_threat_intel(intel.clone())
         .with_state(state.clone());
     let staff = pipeline.classifier.as_ref().map(|c| c.staff());
     let remediation = currawongd::remediation::start(&cfg, &guard, &state, staff, &shutdown)?;
@@ -271,7 +280,10 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         });
     }
     if cfg.url_rewrite.enabled {
-        let (rewriter, clicks) = currawongd::url_protection(&cfg)?;
+        let (rewriter, mut clicks) = currawongd::url_protection(&cfg)?;
+        if let Some(intel) = &intel {
+            clicks.reputation = intel.clone();
+        }
         pipeline = pipeline.with_url_rewriter(rewriter);
         let listener = TcpListener::bind(&cfg.url_rewrite.listen)
             .await

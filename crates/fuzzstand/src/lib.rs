@@ -23,6 +23,8 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("clamd_address", clamd_address),
     ("parser_ipc", parser_ipc),
     ("spool_envelope", spool_envelope),
+    ("stix_pattern", stix_pattern),
+    ("feed_list", feed_list),
 ];
 
 fn cap(data: &[u8], max: usize) -> &[u8] {
@@ -113,6 +115,16 @@ pub fn spool_envelope(data: &[u8]) {
     let _ = serde_json::from_slice::<currawong_spool::Envelope>(cap(data, 256 * 1024));
 }
 
+/// A STIX pattern, and the same bytes as a TAXII envelope.
+pub fn stix_pattern(data: &[u8]) {
+    currawong_integrations::feeds::fuzz::stix_pattern(cap(data, 256 * 1024));
+}
+
+/// A plain or CSV threat feed.
+pub fn feed_list(data: &[u8]) {
+    currawong_integrations::feeds::fuzz::feed_list(cap(data, 256 * 1024));
+}
+
 #[cfg(test)]
 mod tests {
     use super::TARGETS;
@@ -151,6 +163,13 @@ mod tests {
             b"see https://example.test/a?b=c and http://x.test".to_vec(),
             b"{\\rtf1\\object\\objdata 0102}".to_vec(),
             b"PK\x03\x04".to_vec(),
+            b"[domain-name:value = 'evil.example' OR (file:hashes.'SHA-256' = 'ab')]".to_vec(),
+            b"([url:value = 'https://evil.example/a\\'b'] AND [ipv4-addr:value IN ('203.0.113.9')])"
+                .to_vec(),
+            br#"{"more":true,"next":"2","objects":[{"type":"indicator","id":"indicator--1","pattern":"[url:value = 'https://evil.example/']","pattern_type":"stix","valid_from":"2026-01-01T00:00:00Z","confidence":80}]}"#
+                .to_vec(),
+            b"# id,dateadded,url\r\n\"1\",\"2026-01-01\",\"https://evil.example/a,\"\"b\"\r\n203.0.113.9\n"
+                .to_vec(),
             b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1".to_vec(),
             vec![0, 1, 2, 255, 10, 13],
         ];

@@ -22,13 +22,18 @@
 //!   `sandbox_pending` while a message is held for results, `sandbox.no_result`
 //!   when it is handled without one and `sandbox.skipped` when an attachment
 //!   was too large to submit.
+//!   Threat feeds add `threat_intel` with `threat_intel.url` (a link, by its
+//!   URL, domain or address), `threat_intel.attachment` (by SHA-256) or
+//!   `threat_intel.connection` (the sending address, listed too weakly to be
+//!   refused), and `threat_intel.feed.<name>` for each feed that matched.
 //! - marking: the PSPF classification (`PROTECTED`, `OFFICIAL:Sensitive`...),
 //!   for the `marking` and `marking_at_least` conditions.
-//! - counts: `parts`, `urls`, `yara` (matches), and distinct identifiers
+//! - counts: `parts`, `urls`, `yara` (matches), `threat_intel` (matches), and distinct identifiers
 //!   found by DLP as `dlp.tfn`, `dlp.medicare`, `dlp.abn`, `dlp.acn`,
 //!   `dlp.driver_licence`, `dlp.card` (present only when found).
 //! - scores: `spam` (the classify total: Bayes points plus rule scores) and
-//!   `lookalike` (the strongest finding, 0 to 1); `bec` (0 to 1, inbound only)
+//!   `lookalike` (the strongest finding, 0 to 1); `threat_intel` (the highest
+//!   confidence of a match, 0 to 100); `bec` (0 to 1, inbound only)
 //!   with flags `bec.<reason>` such as `bec.display_name_spoof`,
 //!   `bec.payment_change` and `bec.language_model` (the optional `[llm]`
 //!   classifier agreed and raised the score).
@@ -123,6 +128,15 @@ impl Signals {
         }
         for tag in report.yara.iter().flat_map(|hit| &hit.tags) {
             signals.flag(&format!("yara.{tag}"));
+        }
+        if let Some(highest) = report.threat_intel.iter().map(|hit| hit.confidence).max() {
+            signals.flag("threat_intel");
+            signals.score("threat_intel", f64::from(highest));
+            signals.count("threat_intel", report.threat_intel.len() as u64);
+        }
+        for hit in &report.threat_intel {
+            signals.flag(&format!("threat_intel.{}", hit.target.as_str()));
+            signals.flag(&format!("threat_intel.feed.{}", hit.source));
         }
         signals
     }

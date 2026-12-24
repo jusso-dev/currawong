@@ -3,6 +3,7 @@ pub mod config;
 pub mod content;
 pub mod csv;
 pub mod directory;
+pub mod net;
 pub mod remediation;
 pub mod report;
 pub mod residency;
@@ -13,8 +14,9 @@ pub use config::{Config, ConfigError};
 pub use remediation::{VerdictChange, VerdictSink};
 pub use report::{
     AuthMethodResult, AuthResults, BecReason, BecReport, Classification, DlpKind, DlpReport,
-    DlpSample, EngineFinding, FoundUrl, LookalikeFinding, LookalikeTechnique, MarkingReport,
-    PartFlag, PartInfo, RuleHit, ScanReport, SpamReport, UrlSource, YaraMatch, SANDBOX_PENDING,
+    DlpSample, EngineFinding, FoundUrl, IndicatorKind, IntelTarget, LookalikeFinding,
+    LookalikeTechnique, MarkingReport, PartFlag, PartInfo, RuleHit, ScanReport, SpamReport,
+    ThreatIntelMatch, UrlSource, YaraMatch, SANDBOX_PENDING,
 };
 pub use residency::{ResidencyError, ResidencyGuard, SignedReport};
 pub use secret::Secret;
