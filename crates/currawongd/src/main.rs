@@ -12,8 +12,9 @@ use currawong_spool::Spool;
 use currawong_store::State;
 use currawongd::{
     check_config, checks_for, classify_pending, purge_messages, report_signing_key,
-    residency_reports, send_dmarc_reports, spool_depth, supervise, BimiWorker, DirectoryVerifier,
-    LogDeliveries, Pipeline, ReportHealth, SpoolMailer, BIMI_QUEUE, REPORT_CHECK,
+    residency_reports, send_dmarc_reports, spool_depth, start_monitoring, supervise, BimiWorker,
+    DirectoryLocator, DirectoryVerifier, LogDeliveries, Pipeline, ReportHealth, SpoolMailer,
+    BIMI_QUEUE, REPORT_CHECK,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
@@ -151,6 +152,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         cfg.state.message_retention_days,
         shutdown.clone(),
     ));
+    start_monitoring(&cfg, &spool, shutdown.clone());
     let dns = HickoryDns::system().map_err(|err| err.to_string())?;
     let mut checks =
         CheckStack::from_checks(&cfg.checks, Arc::new(dns)).map_err(|err| err.to_string())?;
@@ -294,7 +296,11 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             Arc::clone(&cfg),
             Arc::new(delivery_dns.map_err(|err| err.to_string())?),
         )
-        .with_observer(Arc::new(LogDeliveries(state.messages.clone()))),
+        .with_observer(Arc::new(LogDeliveries(state.messages.clone())))
+        .with_locator(Arc::new(DirectoryLocator::new(
+            state.recipients.clone(),
+            &cfg,
+        ))),
     );
     let poll = Duration::from_secs(cfg.delivery.poll_secs.max(1));
     // Classification, delivery and TLS-RPT each run on their own loop, so a

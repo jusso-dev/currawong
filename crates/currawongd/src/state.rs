@@ -41,6 +41,7 @@ pub(crate) async fn record_verdict(
         rcpt_to,
         verdict,
         reason,
+        monitor,
         ..
     } = event.kind.clone()
     else {
@@ -59,7 +60,7 @@ pub(crate) async fn record_verdict(
             internet_message_id: &internet_message_id,
             verdict: &verdict,
             reason: reason.as_deref().unwrap_or_default(),
-            monitor: false,
+            monitor,
             score,
             received_at: env.received_at.unix_timestamp(),
         })

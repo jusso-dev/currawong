@@ -3,9 +3,12 @@ pub mod dkim;
 mod dmarc;
 mod encrypt;
 mod health;
+mod hybrid;
+mod journal;
 mod periodic;
 mod pipeline;
 mod scheduler;
+mod stamp;
 mod state;
 
 pub use dmarc::{is_public, send_dmarc_reports, supervise, BimiJob, BimiWorker, BIMI_QUEUE};
@@ -14,6 +17,8 @@ pub use encrypt::SpoolMailer;
 pub use health::{
     checks_for, reload_certificates, ClamdReady, SignaturesReady, SpoolWritable, WorkerReady,
 };
+pub use hybrid::DirectoryLocator;
+pub use journal::{purge_journal_copies, start_monitoring};
 pub use periodic::{
     config_digest, prune_reports, record_spool_depth, report_due, report_signing_key, report_tick,
     residency_reports, spool_depth, write_report, LastReport, ReportHealth, REPORT_CHECK,

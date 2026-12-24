@@ -26,7 +26,7 @@ use currawong_scan::{
 use currawong_smtp::checks::{CheckStack, VerdictSignal};
 use currawong_spool::Envelope;
 use currawong_store::State;
-use std::{path::Path, sync::Arc};
+use std::{borrow::Cow, path::Path, sync::Arc};
 use tracing::Instrument;
 
 /// Policy flag: some links in an inbound message were left as they were.
@@ -219,9 +219,10 @@ impl Pipeline {
         if env.direction == Direction::Inbound {
             if report.modified {
                 if let Some(sealer) = self.arc_sealer().await {
+                    let seen = self.sender_view(env, raw);
                     let sealed = self
                         .auth
-                        .seal_delivered(raw, delivered.unwrap_or(raw), env, &sealer)
+                        .seal_delivered(raw, delivered.unwrap_or(raw), &seen, &sealer)
                         .await;
                     return Ok(vec![sealed.header]);
                 }
@@ -294,7 +295,7 @@ impl Pipeline {
         report: &mut ScanReport,
     ) -> Option<Vec<u8>> {
         let rewriter = Arc::clone(self.url_rewriter.as_ref()?);
-        if env.direction != Direction::Inbound {
+        if env.direction != Direction::Inbound || crate::journal::is_journal(env) {
             return None;
         }
         // A link read from a QR code is pixels in an image: it cannot be
@@ -477,8 +478,14 @@ impl Pipeline {
         body_path: Option<&Path>,
     ) -> (ScanReport, MessageDecision, Option<Vec<u8>>) {
         let mut report = ScanReport::new(env.id.clone());
-        let wants_event = self.dmarc_events.is_some() && env.direction == Direction::Inbound;
-        let auth = self.auth.evaluate(raw, env, wants_event).await;
+        let seen = self.sender_view(env, raw);
+        // Journal copies and mail another server took in were not sent to
+        // this gateway, so they are not ours to report to the domain owner.
+        let wants_event = self.dmarc_events.is_some()
+            && env.direction == Direction::Inbound
+            && matches!(seen, Cow::Borrowed(_))
+            && !crate::journal::is_journal(env);
+        let auth = self.auth.evaluate(raw, &seen, wants_event).await;
         // Recorded once per message id, however often a deferred message is
         // classified again.
         if let (Some(store), Some(event)) = (&self.dmarc_events, &auth.dmarc_event) {
@@ -610,6 +617,9 @@ impl Pipeline {
     /// Tenant and direction per recipient: a message can reach several tenants,
     /// and submitted mail to a local mailbox is decided for that mailbox.
     fn decide(&self, env: &Envelope, report: &ScanReport) -> MessageDecision {
+        if crate::journal::is_journal(env) {
+            return self.decide_journal(env, report);
+        }
         let tenants = &self.cfg.relay.tenants;
         let tenant_of = |domain: &str| tenant_owning(tenants, domain).map(|t| t.id.as_str());
         let is_local = |domain: &str| {
@@ -654,6 +664,22 @@ impl Pipeline {
             })
             .collect();
         let mut decision = evaluate_message(report, &contexts, &self.policies);
+        let monitors = |id: &Option<String>| {
+            tenants
+                .iter()
+                .any(|t| t.monitors() && Some(&t.id) == id.as_ref())
+        };
+        decision.decisions = decision
+            .decisions
+            .into_iter()
+            .map(|d| {
+                if monitors(&d.tenant_id) {
+                    d.into_monitor()
+                } else {
+                    d
+                }
+            })
+            .collect();
         if !tenants.is_empty() {
             for d in decision
                 .decisions

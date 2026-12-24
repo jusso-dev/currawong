@@ -337,6 +337,20 @@ impl Spool {
         Ok(())
     }
 
+    /// Delete a finished message and its envelope. One in any other state is
+    /// still to be delivered and is refused. The eml goes first: a crash here
+    /// leaves a JSON with no eml, which recovery drops.
+    pub async fn remove_done(&self, id: &MessageId) -> Result<()> {
+        let env = self.load(id).await?;
+        if env.state != SpoolState::Done {
+            return Err(SpoolError::NotFound(id.0.clone()));
+        }
+        let dir = self.state_dir(SpoolState::Done);
+        remove_if_present(&dir.join(format!("{id}.eml"))).await?;
+        remove_if_present(&dir.join(format!("{id}.json"))).await?;
+        sync_dir(&dir).await
+    }
+
     pub async fn update(&self, env: &Envelope) -> Result<()> {
         if !is_safe_id(env.id.as_str()) {
             return Err(SpoolError::UnsafeId(env.id.0.clone()));
