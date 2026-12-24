@@ -60,7 +60,7 @@ pub enum EventKind {
     MessageRemediated {
         message_id: String,
         recipient: String,
-        /// `m365`, `google_workspace` or `exchange_ews`.
+        /// `m365`, `google_workspace`, `exchange_ews`, or `none`.
         provider: String,
         /// `removed`, `not_found` or `failed`.
         outcome: String,

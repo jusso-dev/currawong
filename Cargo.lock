@@ -1479,12 +1479,17 @@ name = "currawong-integrations"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
+ "base64 0.22.1",
  "currawong-core",
+ "currawong-store",
  "hex",
  "hmac 0.12.1",
  "metrics",
+ "quick-xml 0.42.0",
  "rcgen 0.13.2",
  "reqwest",
+ "rusqlite",
  "rustls",
  "rustls-pemfile",
  "serde",
@@ -1495,11 +1500,13 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "toml",
  "tracing",
  "ulid",
  "url",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -1722,8 +1729,10 @@ dependencies = [
 name = "currawong-testkit"
 version = "0.0.1"
 dependencies = [
+ "async-trait",
  "currawong-auth",
  "currawong-core",
+ "currawong-integrations",
  "currawong-quarantine",
  "currawong-scan",
  "currawong-smtp",
@@ -1731,11 +1740,17 @@ dependencies = [
  "currawong-store",
  "currawongd",
  "mail-send",
+ "rcgen 0.13.2",
  "rustls",
+ "serde_json",
  "tempfile",
+ "time",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "toml",
+ "ulid",
+ "url",
 ]
 
 [[package]]
