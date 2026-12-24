@@ -67,6 +67,8 @@ fn hybrid(cfg: &mut Config) {
             ca_file: None,
             client_cert: None,
             client_key: None,
+            exchange_edge: None,
+            tls_pins: Vec::new(),
         }),
     }];
 }

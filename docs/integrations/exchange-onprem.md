@@ -4,7 +4,8 @@ Currawong can sit in front of an on-premises Exchange organisation running
 Exchange Server 2016, Exchange Server 2019 or Exchange Server Subscription
 Edition (SE). Currawong becomes the MX. It relays inbound mail to Exchange
 through a dedicated Receive connector, and Exchange sends outbound mail
-through a Send connector that uses Currawong as its smart host.
+through a Send connector that uses Currawong as its smart host. If you keep
+Edge Transport servers in the DMZ, see [Edge Transport](#edge-transport).
 
 Exchange 2013 and earlier are out of support and are not covered.
 
@@ -26,10 +27,12 @@ Exchange ("Currawong Outbound" Send connector) --25 or 587, TLS required--> Curr
 ## 1. Configure the domain in Currawong
 
 Add the domain to `domains.accept` and give it an `exchange_onprem` route.
-Inbound mail goes to the listed Mailbox servers in order; if a server refuses
-the connection or fails the session (including a failed TLS handshake), the
-next one is tried. A host whose name does not resolve is skipped with a
-warning in the log. TLS is always required on this route, and the Exchange
+New messages are spread over the listed Mailbox servers in turn. If a server
+refuses the connection or fails the session (including a failed TLS
+handshake), the next one is tried, and every server is tried before a message
+is deferred. A server that fails is tried last for the next minute, so an
+outage does not slow every message. A host whose name does not resolve is
+skipped with a warning in the log. TLS is always required on this route, and the Exchange
 certificate must be valid for `tls_cert_name`. The domain is matched without
 regard to case or a trailing dot, the same way for the hosts and for the TLS
 rule. Host entries and `tls_cert_name` are checked when the configuration
@@ -49,6 +52,7 @@ exchange_version = "2019"            # "2016", "2019" or "se"
 mailbox_hosts = ["exch01.agency.example", "exch02.agency.example"]
 tls_cert_name = "mail.agency.example"
 # ca_file = "/etc/currawong/agency-ca.pem"   # internal CA, see Certificates
+# tls_pins = ["spki-sha256:..."]             # or pin it, see Certificates
 # client_cert = "/etc/currawong/exchange-client.pem"  # opt in: domain secure
 # client_key = "/etc/currawong/exchange-client.key"
 
@@ -75,10 +79,6 @@ only; those routes still deliver to their `next_hop` like a plain smart host.
 ## 2. Run the onboarding wizard
 
 > Screenshot placeholder: wizard step "Exchange on-premises", values form.
-
-The wizard page and its verify button are pending the admin UI (#39). Until
-then `currawong_admin::onboarding::exchange::render_scripts` renders the same
-scripts, from `ExchangeOnboarding::from_config`.
 
 The wizard renders PowerShell from the tenant's real values: Currawong's host
 name and addresses, the domains, the Exchange Mailbox server names and
@@ -137,9 +137,26 @@ mechanisms to it before its `all` term rather than publishing a second one.
 
 > Screenshot placeholder: wizard verify step.
 
-The verify step will run the Exchange connector health checks (#52) and mark
-the domain active only when they pass. The step waits for the admin UI (#39)
-and the checks are not built yet, so for now check by hand:
+The verify step connects to every server mail for the domain would go to,
+exactly as delivery does, and marks the domain active only when all of them
+pass. It never sends a message. The same check runs from the command line:
+
+```
+currawongd --config /etc/currawong/currawong.toml exchange verify agency.example
+```
+
+Each problem has its own message:
+
+| Result | Usual cause |
+| --- | --- |
+| Could not look up or connect to the server | DNS, a firewall, or the server is down. |
+| Connected, but no greeting | `RemoteIPRanges` does not list Currawong's address. |
+| STARTTLS not offered | No certificate is assigned to the SMTP service. |
+| Certificate expired, for another name, not trusted, or not the pinned one | See [Certificates](#certificates). The message quotes the names on the certificate, or the pin to use. |
+| Sender refused | The connector's `PermissionGroups`. |
+| `postmaster@` the domain refused | The domain is not an accepted domain in Exchange, or no mailbox has the postmaster address, which every mail domain must have. |
+
+To compare the connectors with what the scripts set:
 
 ```powershell
 Get-ReceiveConnector "EXCH01\Currawong Inbound" | fl RemoteIPRanges,RequireTLS,PermissionGroups,MaxMessageSize
@@ -151,6 +168,159 @@ Then send a test message in each direction and check the Exchange protocol
 log (`-ProtocolLoggingLevel Verbose` is set on the Receive connector) shows
 TLS.
 
+### Is any mail going around Currawong?
+
+A day after the MX change, run this in the Exchange Management Shell and paste
+the output into the wizard:
+
+```powershell
+Get-TransportService | Get-MessageTrackingLog -EventId RECEIVE -Start (Get-Date).AddHours(-24) -ResultSize Unlimited | Where-Object { $_.ConnectorId -notlike '*Currawong*' -and $_.Source -eq 'SMTP' } | Group-Object ClientIp | Select-Object Count,Name | ConvertTo-Csv -NoTypeInformation
+```
+
+It lists who delivered to Exchange over SMTP other than through a Currawong
+connector. The wizard sorts the addresses into internet hosts that bypass
+Currawong, your own private and trusted ranges, and Currawong itself using
+the wrong connector. The table that `group ClientIp` prints on its own is read
+too, but it cuts long IPv6 addresses short; those lines are shown back to you
+and not guessed at. To close a bypass, lock down Default Frontend (above) or
+block port 25 from the internet at the firewall.
+
+Check on a server you know that `ClientIp` shows the original sender: if mail
+passes through the Front End Transport service first, it may show an Exchange
+server's own address.
+
+## Health checks
+
+```toml
+[exchange.health]
+enabled = true
+```
+
+Currawong then runs the check above against every Exchange server every five
+minutes. With an Edge route it checks the Edge servers, since those are the
+ones it delivers to.
+
+- **Metrics.** `currawong_exchange_probe_ok{host}` is 1 or 0, and
+  `currawong_exchange_cert_expiry_days{host}` counts down (negative once
+  expired). `currawong_exchange_last_flow_age_seconds{tenant,direction}` is the
+  time since mail last flowed.
+- **Events.** `exchange_health_changed` is sent to the SIEM when a server starts
+  or stops failing, and when its certificate comes within 30 and then 7 days of
+  expiry. Nothing is sent while the state stays the same.
+- **Mail flow.** When a tenant that has had mail gets none for
+  `flow_window_mins` (default 120) of business hours, one event is sent, with
+  the host `inbound-flow` or `outbound-flow`, and another when mail returns.
+  Business hours are 8 am to 6 pm, Monday to Friday, on the clock in Sydney
+  including daylight saving. Public holidays count as working days, so expect
+  an alert on them, or raise the window. Set it to 0 to turn this off for
+  low-volume sites. A tenant with no mail in the message log yet is not judged.
+- **`/readyz`.** A failing server adds `degraded: exchange` to the body and
+  `/readyz` still answers 200. One customer's Exchange outage must not take a
+  gateway that serves others out of a load balancer, and mail for the failing
+  server is held and retried regardless. For a gateway with a single customer,
+  `fail_readiness = true` makes it answer 503. The body never names the server:
+  the log and metrics do.
+
+## Recipient validation
+
+Without a recipient list, Currawong accepts mail for any address in the domain
+and Exchange bounces the unknown ones later. There are two ways to refuse
+them at `RCPT TO`. Use the first if you can.
+
+**Import a list.** Run this in the Exchange Management Shell and upload the
+file in the wizard:
+
+```powershell
+Get-Recipient -ResultSize Unlimited | Select-Object PrimarySmtpAddress,DisplayName,@{Name='EmailAddresses';Expression={$_.EmailAddresses -join ';'}} | Export-Csv -Path currawong-recipients.csv -NoTypeInformation -Encoding UTF8
+```
+
+A plain list with one address per line works too, with or without `SMTP:` and
+`smtp:` prefixes, in UTF-8 or UTF-16. Each import replaces the last one; a file
+with no usable address changes nothing. Addresses in domains the tenant does
+not own are left out and counted. Then set `recipients.validate = true`. The
+list is a snapshot: import it again when people join, or their mail is refused.
+
+**Ask Exchange (callout).** For domains with no list:
+
+```toml
+[exchange.callout]
+domains = ["agency.example"]
+```
+
+For an address it has not seen, Currawong opens a TLS session to the next hop
+under the same rules as delivery, sends `MAIL FROM:<>` and `RCPT TO`, and
+hangs up. Only a `550 5.1.1` or `550 5.1.10` answer refuses the address. Any
+other answer, a timeout or a server that is down accepts it, so trouble at
+Exchange never refuses mail.
+
+- An address that exists is remembered for an hour, and one that does not for
+  10 minutes. The second is shorter because a stale refusal bounces mail to a
+  mailbox created since, where a stale acceptance only means a later bounce.
+- Someone guessing addresses does not reach Exchange at their own speed: at
+  most 60 probes a minute and 4 at once go to one domain's servers. Beyond
+  that, addresses are accepted unchecked. After every server fails, none is
+  asked for a minute.
+- **Mailbox servers usually accept every recipient** at `RCPT TO` and check
+  only after the message is sent. Currawong tests for this with a made-up
+  address and, when it is accepted, logs a warning and gives no opinion for an
+  hour. Callout is therefore mostly useful with Edge Transport and recipient
+  filtering turned on. Check it there with
+  `Get-RecipientFilterConfig | fl Enabled,RecipientValidationEnabled`.
+- Exchange delays each refusal by 5 seconds (`TarpitInterval`). The connector
+  accepts only Currawong, so
+  `Set-ReceiveConnector "Currawong Inbound" -TarpitInterval 00:00:00` is safe
+  there and speeds this up.
+
+## Edge Transport
+
+```
+Internet --25--> Currawong --25, TLS required--> Edge Transport --EdgeSync connectors--> Mailbox servers
+Mailbox servers --> Edge Transport --25, TLS required--> Currawong --> Internet
+```
+
+Currawong can sit in front of the Edge servers for inbound mail (preferred),
+carry their outbound mail, or both. EdgeSync stays as it is.
+
+```toml
+[[domains.routes]]
+domain = "agency.example"
+mailbox_platform = "exchange_onprem"
+exchange_version = "2019"
+tls_cert_name = "mail.agency.example"     # the name on the Edge certificate
+exchange_edge = { edge_hosts = ["edge01.agency.example", "edge02.agency.example"] }
+```
+
+`edge_hosts` replaces `mailbox_hosts` as the next hop, with the same turns,
+failover, TLS and pin rules. `mailbox_hosts` may be left out: Currawong neither
+delivers to the Mailbox servers nor checks them, as they are behind the Edge.
+For outbound mail, put the Edge servers' addresses in the tenant's
+`trusted_cidrs`.
+
+| Script | Run | What it does |
+| --- | --- | --- |
+| `receive.ps1` | On each Edge server | Creates "Currawong Inbound", TLS required, limited to Currawong's addresses. EdgeSync does not copy Receive connectors, so every Edge server needs it. |
+| `send.ps1` | On one Mailbox server | Points the EdgeSync Send connector (`EdgeSync - <site> to Internet`) at Currawong over TLS, saves its previous settings first, and starts a synchronisation. |
+| `rollback_edge.ps1` | On each Edge server | Removes the Receive connector. |
+| `rollback_mailbox.ps1` | On the Mailbox server that ran `send.ps1` | Puts the Send connector's saved settings back and synchronises. |
+
+> **Make the outbound change on the Mailbox side.** EdgeSync owns that Send
+> connector and overwrites the copy on the Edge server, so a change made on the
+> Edge itself is lost at the next synchronisation.
+
+- The site name is part of the connector's name. The wizard starts with
+  `Default-First-Site-Name`; correct it if `Get-SendConnector` shows another.
+- `send.ps1` turns `DomainSecureEnabled` off on that connector, because Exchange
+  allows it only with DNS routing.
+- The Edge servers' own anti-spam agents now see all mail coming from Currawong.
+  Add Currawong's addresses with
+  `Set-TransportConfig -InternalSMTPServers @{Add="203.0.113.10"}` on a Mailbox
+  server, so connection filtering and Sender ID look past them.
+- If the organisation's size limits are below Currawong's, run `transport.ps1`
+  from the Mailbox scripts as well.
+
+Recipient validation works without access to Active Directory: import a list,
+or use callout, which suits an Edge with recipient filtering.
+
 ## Certificates
 
 Both directions require TLS and check names, so both sides need certificates
@@ -161,13 +331,34 @@ the other trusts.
   server is valid for `tls_cert_name` and chains to a trusted root. Public CA
   certificates work with the built-in WebPKI roots. For an internal enterprise
   CA, put that CA's certificate (PEM) in `ca_file`; it is trusted in addition
-  to the WebPKI roots, for this route only. A self-signed Exchange
-  certificate is not supported: issue one from your CA. Certificate pinning
-  is not supported. TLS verification cannot be turned off. If a Mailbox server
+  to the WebPKI roots, for this route only. For a self-signed certificate, or
+  when you have no CA file, pin the certificate (below). TLS verification
+  cannot be turned off. If a Mailbox server
   does not offer STARTTLS, or its certificate does not verify, the message is
   deferred with the reason and retried, never sent in plaintext. The CA file
   and client certificate are re-read only when one of the files changes, so a
   renewed certificate is picked up without a restart.
+- **Pinning.** `tls_pins` lists the certificates to accept, in place of a chain
+  to a trusted authority. Nothing else is relaxed: TLS is still required, the
+  certificate must still name `tls_cert_name`, and it must be in date. A route
+  takes `ca_file` or `tls_pins`, not both. Read the current values with:
+
+  ```
+  $ currawongd --config /etc/currawong/currawong.toml exchange pin exch01.agency.example
+  exch01.agency.example presents a certificate for mail.agency.example, valid until 2028-02-01.
+  Check it with the Exchange administrator before you pin it.
+  public key (kept if a renewal reuses the key):
+    spki-sha256:5f0c...
+  this certificate only:
+    cert-sha256:91ab...
+  ```
+
+  This reads whatever answers at that address, so confirm the value from the
+  server's side the first time, for example with `openssl x509 -noout
+  -fingerprint -sha256` on the exported certificate (that is the `cert-sha256`
+  value; the colons may stay). To rotate, list the new pin beside the old one,
+  restart Currawong, renew the certificate, then drop the old pin. If each
+  server has its own certificate, list a pin for each.
 - **Currawong's certificate, checked by Exchange.** The Send connector uses
   `-TlsAuthLevel DomainValidation -TlsDomain <Currawong host name>`, so
   Exchange must trust the certificate configured in `tls.cert`. For a domain
@@ -181,11 +372,14 @@ the other trusts.
 ## Rollback
 
 1. Point the MX records back at the previous host and wait for the old TTL.
-2. Run `rollback.ps1` in the Exchange Management Shell.
+2. Run `rollback.ps1` in the Exchange Management Shell, or the two Edge
+   rollback scripts.
 3. Remove the `exchange_onprem` route and the tenant's trusted CIDRs from
    Currawong.
 
 ## Not verified
 
-These scripts were generated and checked against golden files, but have not
-been run against a lab Exchange server. See `docs/VALIDATION.md`.
+Nothing here has been run against a real Exchange server. The scripts are
+compared with golden files, parsed by PowerShell, and run against stand-ins for
+the Exchange cmdlets that accept only documented parameters. Try them in a lab
+first. See `docs/VALIDATION.md`.

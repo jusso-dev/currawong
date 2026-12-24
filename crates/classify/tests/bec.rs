@@ -1,7 +1,7 @@
 use currawong_classify::bec::{BecContext, SenderHistory};
 use currawong_classify::spam::{RuleSet, SpamClassifier};
 use currawong_classify::{Classifier, TenantContext};
-use currawong_core::directory::CsvDirectory;
+use currawong_core::directory::{CsvDirectory, Person};
 use currawong_core::BecReason;
 use std::sync::Arc;
 
@@ -54,6 +54,28 @@ fn bec_ceo_gift_cards_scores_over_threshold_with_display_name_spoof() {
         "{bec:?}"
     );
     assert!(bec.reasons.contains(&BecReason::GiftCard), "{bec:?}");
+}
+
+#[test]
+fn bec_uses_people_from_a_directory_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = currawong_core::Config::default();
+    cfg.classify.bayes_database = dir.path().join("bayes.sqlite");
+    cfg.classify.history_database = dir.path().join("history.sqlite");
+    let classifier = Classifier::from_config(&cfg).unwrap();
+    let spoofed = || {
+        let mail = fixture("ceo-gift-cards.eml");
+        let result = classifier.classify_with(&tenant(), &mail, "", &[], inbound());
+        let bec = result.bec.unwrap();
+        bec.reasons.contains(&BecReason::DisplayNameSpoof)
+    };
+    assert!(!spoofed());
+    classifier.staff().set_synced(vec![Person {
+        email: "jane.smith@acme.test".into(),
+        name: "Jane Smith".into(),
+        vip: true,
+    }]);
+    assert!(spoofed());
 }
 
 #[test]

@@ -25,6 +25,32 @@ async fn unknown_recipients_are_refused_once_the_directory_covers_the_domain() {
 }
 
 #[tokio::test]
+async fn a_trusted_relay_is_told_about_unknown_local_recipients_too() {
+    let gateway = spawn_gateway(|cfg| {
+        cfg.recipients.validate = true;
+        cfg.relay.tenants = vec![currawong_core::config::TenantConfig {
+            id: "tenant-a".into(),
+            domains: vec!["example.test".into()],
+            trusted_cidrs: vec!["127.0.0.1/32".into()],
+            ..Default::default()
+        }];
+    })
+    .await;
+    gateway
+        .state
+        .recipients
+        .replace("tenant-a", "csv", &[Recipient::new("sam@example.test")])
+        .unwrap();
+    let addr = gateway.addr;
+    let send =
+        |to: &'static str| async move { send_eml(addr, "sam@example.test", &[to], EML).await.code };
+    assert_eq!(send("nobody@example.test").await, 550);
+    assert_eq!(send("sam@example.test").await, 250);
+    // Mail to other organisations is not checked against our directory.
+    assert_eq!(send("anyone@outside.test").await, 250);
+}
+
+#[tokio::test]
 async fn validation_is_off_unless_configured() {
     let gateway = spawn_gateway(|_| {}).await;
     gateway

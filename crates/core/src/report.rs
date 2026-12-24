@@ -148,6 +148,8 @@ pub enum BecReason {
     FirstTimeSender,
     /// DMARC failed for the From domain.
     AuthFailure,
+    /// The optional language model (`[llm]`) called it BEC.
+    LanguageModel,
 }
 
 impl BecReason {
@@ -163,6 +165,7 @@ impl BecReason {
             Self::Secrecy => "secrecy",
             Self::FirstTimeSender => "first_time_sender",
             Self::AuthFailure => "auth_failure",
+            Self::LanguageModel => "language_model",
         }
     }
 }
@@ -201,6 +204,81 @@ pub struct FoundUrl {
     pub url: String,
     pub source: UrlSource,
 }
+
+/// What a threat intelligence indicator names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorKind {
+    Domain,
+    Url,
+    Ipv4,
+    Ipv6,
+    Sha256,
+}
+
+impl IndicatorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Domain => "domain",
+            Self::Url => "url",
+            Self::Ipv4 => "ipv4",
+            Self::Ipv6 => "ipv6",
+            Self::Sha256 => "sha256",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [
+            Self::Domain,
+            Self::Url,
+            Self::Ipv4,
+            Self::Ipv6,
+            Self::Sha256,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == text)
+    }
+}
+
+/// The part of a message an indicator matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntelTarget {
+    /// A link, by its URL, domain or address.
+    Url,
+    /// An attachment or archive member, by SHA-256.
+    Attachment,
+    /// The address that sent the message.
+    Connection,
+}
+
+impl IntelTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Url => "url",
+            Self::Attachment => "attachment",
+            Self::Connection => "connection",
+        }
+    }
+}
+
+/// A threat intelligence indicator that matched the message. For the scan
+/// report and policy only: a feed's terms can forbid telling the sender or
+/// the recipient what it lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreatIntelMatch {
+    /// The feed's name in `[[feeds]]`.
+    pub source: String,
+    pub kind: IndicatorKind,
+    pub indicator: String,
+    pub target: IntelTarget,
+    /// 0 to 100.
+    pub confidence: u8,
+}
+
+/// Report flag, policy floor rule and deferral reason of a message held until
+/// the sandbox has results for its attachments.
+pub const SANDBOX_PENDING: &str = "sandbox_pending";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScanReport {
@@ -245,6 +323,9 @@ pub struct ScanReport {
     /// and the subject. `None` when markings were not inspected.
     #[serde(default)]
     pub marking: Option<MarkingReport>,
+    /// Links, attachments and the sending address listed by `[[feeds]]`.
+    #[serde(default)]
+    pub threat_intel: Vec<ThreatIntelMatch>,
 }
 
 /// PSPF security classifications, lowest first, so `Ord` compares levels.
@@ -383,6 +464,7 @@ impl ScanReport {
             flags: Vec::new(),
             marking: None,
             modified: false,
+            threat_intel: Vec::new(),
         }
     }
 }

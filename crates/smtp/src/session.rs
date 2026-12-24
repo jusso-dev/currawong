@@ -581,6 +581,14 @@ impl Session<'_> {
                 return Ok(Flow::Continue);
             }
         }
+        if local {
+            let result = self.ctx.checks.on_recipient(&address).await;
+            if let Some(line) = check_reply(&result) {
+                metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
+                conn.reply(&line).await?;
+                return Ok(Flow::Continue);
+            }
+        }
         if self.auth.is_none() {
             let result = self
                 .ctx

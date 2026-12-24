@@ -22,6 +22,7 @@ askama = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+currawong-store = { path = "../store" }
 tempfile = { workspace = true }
 tower = { workspace = true }
 mail-parser = { workspace = true }

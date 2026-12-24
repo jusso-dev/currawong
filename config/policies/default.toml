@@ -16,6 +16,23 @@
 # The `spam` score is the classify stage's total: Bayes points (-5 to +5, 0
 # until a tenant has trained) plus the weighted rules in rules/spam/.
 
+# Threat intelligence feeds (`[[feeds]]` in the main config). An attachment or
+# archive member whose SHA-256 is listed is known malware; a listed link is
+# usually phishing or a download. The `threat_intel` score is the highest
+# confidence that matched (0 to 100), and `threat_intel.feed.<name>` names the
+# feed, for policies that trust some feeds more than others.
+[[policy]]
+id = "threat-intel-attachment"
+priority = 20
+conditions = [{ flag = "threat_intel.attachment" }]
+actions = [{ quarantine = "malware" }]
+
+[[policy]]
+id = "threat-intel-url"
+priority = 21
+conditions = [{ flag = "threat_intel.url" }]
+actions = [{ quarantine = "phishing" }]
+
 [[policy]]
 id = "active-content"
 priority = 30

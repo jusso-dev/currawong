@@ -25,6 +25,8 @@ jobs:
           - clamd_address
           - parser_ipc
           - spool_envelope
+          - stix_pattern
+          - feed_list
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

@@ -1,12 +1,19 @@
 //! Verifying TLS clients for exporters. There is no option to turn verification off.
 use super::ExportError;
 use currawong_core::ResidencyGuard;
-use rustls::{ClientConfig, RootCertStore};
+use rustls::{client::WantsClientCert, ClientConfig, ConfigBuilder, RootCertStore};
 use std::{path::Path, sync::Arc, time::Duration};
 use url::Url;
 
 /// Public web roots plus an optional private CA (PEM), common for on-premises SIEMs.
 pub fn client_config(ca_file: Option<&Path>) -> Result<ClientConfig, ExportError> {
+    Ok(verifying(ca_file)?.with_no_client_auth())
+}
+
+/// [`client_config`] before the choice of a client certificate.
+pub fn verifying(
+    ca_file: Option<&Path>,
+) -> Result<ConfigBuilder<ClientConfig, WantsClientCert>, ExportError> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if let Some(path) = ca_file {
@@ -21,12 +28,10 @@ pub fn client_config(ca_file: Option<&Path>) -> Result<ClientConfig, ExportError
         }
     }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = ClientConfig::builder_with_provider(provider)
+    Ok(ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|err| ExportError::Config(err.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(config)
+        .with_root_certificates(roots))
 }
 
 /// HTTPS only, no proxies, and every redirect target goes through the residency guard.

@@ -6,6 +6,8 @@ pub mod command;
 pub mod data;
 pub mod delivery;
 pub mod dns;
+pub mod exchange_health;
+pub mod exchange_probe;
 pub mod fuzz;
 pub mod hops;
 pub mod journal;

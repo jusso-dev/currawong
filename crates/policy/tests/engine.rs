@@ -1,4 +1,7 @@
-use currawong_core::{AuthMethodResult, AuthResults, Direction, MessageId, ScanReport, Verdict};
+use currawong_core::{
+    AuthMethodResult, AuthResults, Direction, IndicatorKind, IntelTarget, MessageId, ScanReport,
+    ThreatIntelMatch, Verdict,
+};
 use currawong_policy::{
     decide, default_pack, evaluate, evaluate_signals, Action, Condition, Context, Policy,
     PolicySet, PolicyStore, Scope, Signals,
@@ -88,6 +91,28 @@ fn default_pack_and_floor_cover_each_signal() {
         default_verdict(&flagged("defer")),
         Verdict::Defer { .. }
     ));
+    for (target, expected) in [
+        (IntelTarget::Url, quarantine("threat-intel-url")),
+        (
+            IntelTarget::Attachment,
+            quarantine("threat-intel-attachment"),
+        ),
+        // Too weak to refuse the connection, so left to local policy.
+        (IntelTarget::Connection, Verdict::Deliver),
+    ] {
+        let mut listed = report();
+        listed.threat_intel = vec![ThreatIntelMatch {
+            source: "ctis".into(),
+            kind: IndicatorKind::Domain,
+            indicator: "evil.example".into(),
+            target,
+            confidence: 60,
+        }];
+        let signals = Signals::from_report(&listed);
+        assert_eq!(default_verdict(&signals), expected, "{target:?}");
+        assert_eq!(signals.scores["threat_intel"], 60.0);
+        assert!(signals.flags.contains("threat_intel.feed.ctis"));
+    }
     let mut spoof = report();
     spoof.auth = Some(spoofed());
     assert_eq!(
@@ -265,6 +290,36 @@ fn floor_cannot_be_overridden_by_tenant_policies_or_an_operator_pack() {
     assert!(blanket.validate().is_ok());
     blanket.override_floor = vec!["everything".into()];
     assert!(blanket.validate().is_err());
+}
+
+/// A held message waits before any policy can deliver it, but one that is
+/// quarantined whatever the sandbox says does not wait.
+#[test]
+fn mail_waiting_for_the_sandbox_is_deferred_after_the_other_floor_rules() {
+    let deliver = policy("all", Scope::Tenant, 1, vec![Action::Deliver]);
+    let pack = set(vec![deliver]);
+    let waiting = || flagged(currawong_core::SANDBOX_PENDING);
+    let verdict = |signals: &Signals, pack: &PolicySet| {
+        evaluate(signals, &ctx("user@example.com.au"), pack).verdict
+    };
+    let defer = |reason: &str| Verdict::Defer {
+        reason: reason.into(),
+    };
+    assert_eq!(verdict(&waiting(), &pack), defer("sandbox_pending"));
+    for (flag, expected) in [
+        ("malware", quarantine("malware")),
+        ("defer", defer("scan-deferred")),
+        ("fail_closed", quarantine("scan-failed")),
+    ] {
+        let mut both = waiting();
+        both.flag(flag);
+        assert_eq!(verdict(&both, &pack), expected);
+    }
+    let mut exempt = policy("no-wait", Scope::Global, 1, vec![Action::Deliver]);
+    exempt.override_floor = vec!["sandbox_pending".into()];
+    exempt.conditions = vec![Condition::Recipient("user@example.com.au".into())];
+    assert!(exempt.validate().is_ok());
+    assert_eq!(verdict(&waiting(), &set(vec![exempt])), Verdict::Deliver);
 }
 
 #[test]

@@ -7,6 +7,7 @@ description = "Fuzz entry points for fuzz/ and their cargo test stand-in. Does n
 
 [dependencies]
 currawong-core = { path = "../core" }
+currawong-integrations = { path = "../integrations" }
 currawong-smtp = { path = "../smtp" }
 currawong-parser-worker = { path = "../parser-worker" }
 currawong-scan = { path = "../scan" }

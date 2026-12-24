@@ -37,12 +37,15 @@ impl Sealer {
                 fs::create_dir_all(parent).map_err(|err| fail(err.to_string()))?;
             }
             let sealer = Self::random();
-            create_private(path)
-                .and_then(|mut file| {
-                    file.write_all(sealer.key.as_ref().as_ref())?;
-                    file.sync_all()
-                })
-                .map_err(|err| fail(err.to_string()))?;
+            let mut file = create_private(path).map_err(|err| fail(err.to_string()))?;
+            let written = file
+                .write_all(sealer.key.as_ref().as_ref())
+                .and_then(|_| file.sync_all());
+            if let Err(err) = written {
+                // A short key file would be refused on every later start.
+                let _ = fs::remove_file(path);
+                return Err(fail(err.to_string()));
+            }
             return Ok(sealer);
         }
         #[cfg(unix)]

@@ -1,5 +1,17 @@
 //! Typed TOML configuration. Unknown keys fail closed so a typo cannot
 //! silently disable a control.
+mod feeds;
+
+pub use feeds::*;
+mod exchange;
+
+pub use exchange::*;
+mod llm;
+mod sandbox;
+
+pub use llm::*;
+pub use sandbox::*;
+
 use crate::{residency::ResidencyGuard, secret::Secret};
 use figment::{
     providers::{Env, Format, Toml},
@@ -15,6 +27,8 @@ use std::{
 mod hybrid;
 mod monitor;
 pub use monitor::*;
+mod mailboxes;
+pub use mailboxes::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -51,6 +65,11 @@ pub struct Config {
     pub events: EventsConfig,
     pub state: StateConfig,
     pub recipients: RecipientsConfig,
+    pub feeds: Vec<FeedConfig>,
+    pub mailboxes: MailboxesConfig,
+    pub exchange: ExchangeConfig,
+    pub sandbox: SandboxConfig,
+    pub llm: LlmConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -322,7 +341,8 @@ pub enum MailboxPlatform {
     GoogleWorkspace,
     ExchangeOnPrem {
         version: ExchangeVersion,
-        /// Exchange Mailbox servers, `host` or `host:port`, tried in order.
+        /// Exchange Mailbox servers, `host` or `host:port`, used in turn. Not
+        /// used for delivery when `exchange_edge` is set.
         mailbox_hosts: Vec<String>,
         /// Name the Exchange certificate must carry. Delivery requires TLS.
         tls_cert_name: String,
@@ -337,10 +357,29 @@ pub enum MailboxPlatform {
         /// client authentication usage Exchange needs.
         client_cert: Option<PathBuf>,
         client_key: Option<PathBuf>,
+        /// Deliver to these Edge Transport servers instead.
+        exchange_edge: Option<EdgeConfig>,
+        /// Accept only a certificate matching one of these, in place of
+        /// building a chain. The name and dates are still checked. Two allow
+        /// for a renewal.
+        tls_pins: Vec<CertPin>,
     },
 }
 
 impl MailboxPlatform {
+    /// The servers an Exchange route delivers to: the Edge servers when set,
+    /// else the Mailbox servers. Empty for other platforms.
+    pub fn delivery_hosts(&self) -> &[String] {
+        match self {
+            Self::ExchangeOnPrem {
+                exchange_edge: Some(edge),
+                ..
+            } => &edge.edge_hosts,
+            Self::ExchangeOnPrem { mailbox_hosts, .. } => mailbox_hosts,
+            _ => &[],
+        }
+    }
+
     /// The certificate and key Currawong presents to an Exchange route, set
     /// explicitly on the route. `None` means the connector is not domain secure.
     pub fn client_identity(&self) -> Option<(&Path, &Path)> {
@@ -457,6 +496,11 @@ struct DomainRouteToml {
     client_key: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exchange_online: Option<String>,
+    // Kept last: an inline table must follow the plain values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tls_pins: Vec<CertPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exchange_edge: Option<EdgeConfig>,
 }
 
 impl TryFrom<DomainRouteToml> for DomainRoute {
@@ -476,13 +520,18 @@ impl TryFrom<DomainRouteToml> for DomainRoute {
             || raw.ca_file.is_some()
             || raw.client_cert.is_some()
             || raw.client_key.is_some()
-            || raw.exchange_online.is_some();
+            || raw.exchange_online.is_some()
+            || !raw.tls_pins.is_empty()
+            || raw.exchange_edge.is_some();
         let platform = match raw.mailbox_platform {
             Some(PlatformKind::ExchangeOnprem) => {
                 let version = raw.exchange_version.ok_or_else(|| {
                     format!("route {domain}: exchange_onprem needs exchange_version \"2016\", \"2019\" or \"se\"")
                 })?;
-                if raw.mailbox_hosts.is_empty() {
+                if let Some(edge) = &raw.exchange_edge {
+                    edge.check()
+                        .map_err(|err| format!("route {domain}: {err}"))?;
+                } else if raw.mailbox_hosts.is_empty() {
                     return Err(format!(
                         "route {domain}: exchange_onprem needs at least one mailbox_hosts entry"
                     ));
@@ -505,6 +554,19 @@ impl TryFrom<DomainRouteToml> for DomainRoute {
                         "route {domain}: set both client_cert and client_key, or neither"
                     ));
                 }
+                if raw.ca_file.is_some() && !raw.tls_pins.is_empty() {
+                    return Err(format!(
+                        "route {domain}: set ca_file or tls_pins, not both: a pin replaces the CA check"
+                    ));
+                }
+                if let Some(pin) = raw
+                    .tls_pins
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, pin)| raw.tls_pins[..i].contains(pin).then_some(pin))
+                {
+                    return Err(format!("route {domain}: tls_pins lists {pin} twice"));
+                }
                 if !raw.next_hop.is_empty() {
                     return Err(format!(
                         "route {domain}: exchange_onprem uses mailbox_hosts, not next_hop"
@@ -524,6 +586,8 @@ impl TryFrom<DomainRouteToml> for DomainRoute {
                         ca_file: raw.ca_file,
                         client_cert: raw.client_cert,
                         client_key: raw.client_key,
+                        exchange_edge: raw.exchange_edge,
+                        tls_pins: raw.tls_pins,
                     }),
                 });
             }
@@ -533,7 +597,7 @@ impl TryFrom<DomainRouteToml> for DomainRoute {
         };
         if exchange_only {
             return Err(format!(
-                "route {domain}: exchange_version, mailbox_hosts, tls_cert_name, ca_file, client_cert, client_key and exchange_online need mailbox_platform = \"exchange_onprem\""
+                "route {domain}: exchange_version, mailbox_hosts, tls_cert_name, ca_file, client_cert, client_key, tls_pins, exchange_edge and exchange_online need mailbox_platform = \"exchange_onprem\""
             ));
         }
         if raw.next_hop.trim().is_empty() {
@@ -560,6 +624,8 @@ impl From<DomainRoute> for DomainRouteToml {
             client_cert: None,
             client_key: None,
             exchange_online: None,
+            tls_pins: Vec::new(),
+            exchange_edge: None,
         };
         match route.platform {
             None => {}
@@ -574,6 +640,8 @@ impl From<DomainRoute> for DomainRouteToml {
                 ca_file,
                 client_cert,
                 client_key,
+                exchange_edge,
+                tls_pins,
             }) => {
                 raw.mailbox_platform = Some(PlatformKind::ExchangeOnprem);
                 raw.exchange_version = Some(version);
@@ -584,6 +652,8 @@ impl From<DomainRoute> for DomainRouteToml {
                 raw.client_key = client_key;
                 raw.exchange_online =
                     (!raw.next_hop.is_empty()).then(|| std::mem::take(&mut raw.next_hop));
+                raw.exchange_edge = exchange_edge;
+                raw.tls_pins = tls_pins;
             }
         }
         raw
@@ -843,7 +913,8 @@ pub struct ClassifyConfig {
     /// names resemble a tenant's.
     pub allowed_domains: Vec<String>,
     /// Staff directory CSV (`email,name[,vip]`) used to spot display-name
-    /// impersonation. Unset disables that check.
+    /// impersonation, added to the people directory sync finds. With neither,
+    /// only a tenant address written into the name is spotted.
     pub directory_csv: Option<PathBuf>,
     /// SQLite file recording who has had mail delivered to whom, for
     /// first-time sender checks.
@@ -1433,6 +1504,11 @@ impl Default for Config {
             events: EventsConfig::default(),
             state: StateConfig::default(),
             recipients: RecipientsConfig::default(),
+            feeds: Vec::new(),
+            mailboxes: MailboxesConfig::default(),
+            exchange: ExchangeConfig::default(),
+            sandbox: SandboxConfig::default(),
+            llm: LlmConfig::default(),
         }
     }
 }
@@ -1621,6 +1697,9 @@ impl Config {
                 "scanner.worker_uid and scanner.worker_gid must be set together".into(),
             ));
         }
+        self.mailboxes.validate(&self.relay.tenants)?;
+        self.sandbox.validate(self.scanner.enabled)?;
+        self.llm.validate(self.classify.enabled)?;
         // Every destination for message content, including clamd, must pass
         // the residency guard before the daemon starts.
         ResidencyGuard::from_config(&self.residency)
@@ -1728,7 +1807,9 @@ impl Config {
                 }
             }
         }
+        self.exchange.validate(self)?;
         self.events.validate()?;
+        feeds::validate(&self.feeds, &self.residency)?;
         if self.state.message_retention_days == 0 {
             return Err(ConfigError::Invalid(
                 "state.message_retention_days must be at least 1".into(),
@@ -1905,6 +1986,8 @@ mod tests {
                 ca_file: None,
                 client_cert: None,
                 client_key: None,
+                exchange_edge: None,
+                tls_pins: Vec::new(),
             })
         );
         assert_eq!(routes[1].platform, None);
@@ -1998,6 +2081,8 @@ mod tests {
             ca_file: Some(dir.path().join(ca)),
             client_cert: cert.map(|c| dir.path().join(c)),
             client_key: cert.map(|_| dir.path().join("client.key")),
+            exchange_edge: None,
+            tls_pins: Vec::new(),
         };
         std::fs::write(dir.path().join("ca.pem"), "x").unwrap();
         std::fs::write(dir.path().join("client.pem"), "x").unwrap();
@@ -2027,6 +2112,8 @@ mod tests {
             ca_file: None,
             client_cert: cert.map(PathBuf::from),
             client_key: cert.map(|_| PathBuf::from("/route.key")),
+            exchange_edge: None,
+            tls_pins: Vec::new(),
         };
         // The gateway's tls.cert is never used as the client certificate.
         assert_eq!(route(None).client_identity(), None);

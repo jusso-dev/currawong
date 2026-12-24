@@ -66,6 +66,18 @@ actions = [{ add_header = { name = "X-Protective-Marking", value = "VER=2018.6, 
 # ---- Default pack policies (keep identical to default.toml) ----
 
 [[policy]]
+id = "threat-intel-attachment"
+priority = 20
+conditions = [{ flag = "threat_intel.attachment" }]
+actions = [{ quarantine = "malware" }]
+
+[[policy]]
+id = "threat-intel-url"
+priority = 21
+conditions = [{ flag = "threat_intel.url" }]
+actions = [{ quarantine = "phishing" }]
+
+[[policy]]
 id = "active-content"
 priority = 30
 conditions = [{ flag = "active_content" }]

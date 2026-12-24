@@ -1,4 +1,5 @@
-//! Click-time URL reputation. A threat-intel feed implements the same trait.
+//! Click-time URL reputation. `currawongd`'s threat intelligence implements the
+//! same trait on top of the local list.
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 use std::{
@@ -31,8 +32,8 @@ const REREAD: Duration = Duration::from_secs(5);
 /// Operator list, one entry per line: a domain (which also covers its
 /// subdomains) or a URL prefix starting with `http://` or `https://`. A bare
 /// entry blocks; `warn <entry>` shows the warning page; `allow <entry>`
-/// marks a known site when unknown sites get the warning page. `#` starts a
-/// comment. Domains are IDNA-normalised. The file is read again when it
+/// marks a known site when unknown sites get the warning page, and keeps
+/// threat feeds from blocking it. `#` starts a comment. Domains are IDNA-normalised. The file is read again when it
 /// changes, so a link blocked after delivery is refused on its next click.
 /// A file that has never been read lists nothing; once a list has loaded, a
 /// missing or zero-byte file keeps it.
@@ -127,6 +128,22 @@ impl LocalBlocklist {
     pub fn with_warn_unknown(mut self, warn: bool) -> Self {
         self.warn_unknown = warn;
         self
+    }
+
+    /// Whether an `allow` line covers `url`. It wins over a threat feed: a
+    /// feed's mistake is undone here.
+    pub async fn allows(&self, url: &str) -> bool {
+        let Ok(parsed) = url::Url::parse(url) else {
+            return false;
+        };
+        self.reload().await;
+        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state
+            .entries
+            .allow
+            .matches(&host, parsed.as_str())
+            .is_some()
     }
 
     /// Re-read the file without blocking the runtime. The lock is never

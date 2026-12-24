@@ -10,7 +10,7 @@ use tokio::{
     net::TcpStream,
     time::timeout,
 };
-use tokio_rustls::TlsConnector;
+use tokio_rustls::{client::TlsStream, TlsConnector};
 
 /// RFC 5321 section 4.5.3.2 timeouts, connect excepted.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -135,8 +135,7 @@ where
 {
     let greeting = read_reply_timed(&mut conn, COMMAND_TIMEOUT).await?;
     expect_2xx(&greeting, "greeting")?;
-    let ehlo = command(&mut conn, &format!("EHLO {}\r\n", tx.helo)).await?;
-    expect_2xx(&ehlo, "EHLO")?;
+    let ehlo = ehlo(&mut conn, tx.helo, "EHLO").await?;
     let Some(starttls) = tls else {
         return finish(conn, tx, false).await;
     };
@@ -164,6 +163,33 @@ where
         cleartext_fallback(starttls, "starttls_refused", &reason);
         return finish(conn, tx, false).await;
     }
+    let conn = handshake(conn, tx.helo, starttls).await?;
+    finish(conn, tx, true).await
+}
+
+pub(crate) async fn ehlo<S>(
+    conn: &mut BufReader<S>,
+    helo: &str,
+    stage: &str,
+) -> Result<Reply, HostFailure>
+where
+    S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let reply = command(conn, &format!("EHLO {helo}\r\n")).await?;
+    expect_2xx(&reply, stage)?;
+    Ok(reply)
+}
+
+/// The TLS handshake once the server has said 220 to STARTTLS, and the EHLO
+/// that follows it.
+pub(crate) async fn handshake<S>(
+    conn: BufReader<S>,
+    helo: &str,
+    starttls: &Starttls,
+) -> Result<BufReader<TlsStream<S>>, HostFailure>
+where
+    S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
+{
     // Bytes already buffered arrived before TLS; reading them as if they
     // came over TLS is the classic STARTTLS injection.
     if !conn.buffer().is_empty() {
@@ -190,9 +216,8 @@ where
         }
     };
     let mut conn = BufReader::new(stream);
-    let ehlo = command(&mut conn, &format!("EHLO {}\r\n", tx.helo)).await?;
-    expect_2xx(&ehlo, "EHLO after STARTTLS")?;
-    finish(conn, tx, true).await
+    ehlo(&mut conn, helo, "EHLO after STARTTLS").await?;
+    Ok(conn)
 }
 
 /// Every message that leaves without TLS is logged and counted.
@@ -201,7 +226,7 @@ pub fn cleartext_fallback(starttls: &Starttls, reason: &'static str, detail: &st
     metrics::counter!("currawong_delivery_tls_fallback_total", "reason" => reason).increment(1);
 }
 
-fn offers(ehlo: &Reply, keyword: &str) -> bool {
+pub(crate) fn offers(ehlo: &Reply, keyword: &str) -> bool {
     ehlo.lines.iter().skip(1).any(|line| {
         line.split_whitespace()
             .next()
@@ -307,7 +332,7 @@ fn all(rcpts: &[String], outcome: DeliveryOutcome) -> Vec<(String, DeliveryOutco
         .collect()
 }
 
-fn expect_2xx(reply: &Reply, stage: &str) -> Result<(), HostFailure> {
+pub(crate) fn expect_2xx(reply: &Reply, stage: &str) -> Result<(), HostFailure> {
     if (200..300).contains(&reply.code) {
         Ok(())
     } else {
@@ -327,7 +352,7 @@ where
     read_reply_timed(conn, COMMAND_TIMEOUT).await
 }
 
-async fn quit<S>(conn: &mut BufReader<S>)
+pub(crate) async fn quit<S>(conn: &mut BufReader<S>)
 where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {

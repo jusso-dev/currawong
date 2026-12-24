@@ -197,7 +197,7 @@ pub struct Policy {
     #[serde(default, skip_serializing_if = "is_false")]
     pub mandatory: bool,
     /// Platform global policies only: floor rules (`malware`, `scan-deferred`,
-    /// `scan-failed`) that do not apply to mail this policy matches.
+    /// `scan-failed`, `sandbox_pending`) that do not apply to mail this policy matches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub override_floor: Vec<String>,
     #[serde(default)]
@@ -239,7 +239,12 @@ const PROTECTED_HEADERS: &[&str] = &[
 ];
 
 /// Floor rule ids, in the order the engine applies them.
-pub const FLOOR_RULES: [&str; 3] = ["malware", "scan-deferred", "scan-failed"];
+pub const FLOOR_RULES: [&str; 4] = [
+    "malware",
+    "scan-deferred",
+    "scan-failed",
+    currawong_core::SANDBOX_PENDING,
+];
 
 /// Policy ids and queue names appear in logs, headers and the quarantine index.
 pub fn valid_name(name: &str) -> bool {

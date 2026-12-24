@@ -21,6 +21,14 @@ pub struct Hop {
     pub canonical: Option<String>,
 }
 
+/// `host:port`, which tells apart two servers behind one name.
+impl std::fmt::Display for Hop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let port = self.addrs.first().map_or(25, SocketAddr::port);
+        write!(f, "{}:{port}", self.host)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     pub hops: Vec<Hop>,
@@ -68,17 +76,17 @@ pub async fn resolve_route(
     let domain_l = normalise(domain);
     if let Some(route) = cfg.domains.route_for(&domain_l) {
         let hops = match &route.platform {
-            // One hop per Mailbox server, in order. A server whose name does
+            // One hop per Mailbox or Edge server. A server whose name does
             // not resolve is skipped, with a warning; delivery fails over to
             // the next.
-            Some(MailboxPlatform::ExchangeOnPrem { mailbox_hosts, .. }) => {
+            Some(platform @ MailboxPlatform::ExchangeOnPrem { .. }) => {
                 let mut hops = Vec::new();
                 let mut last = None;
-                for host in mailbox_hosts {
+                for host in platform.delivery_hosts() {
                     match resolve_hop(host, dns).await {
                         Ok(hop) => hops.push(hop),
                         Err(err) => {
-                            tracing::warn!(domain = %domain_l, %host, ?err, "Exchange Mailbox server skipped");
+                            tracing::warn!(domain = %domain_l, %host, ?err, "Exchange server skipped");
                             last = Some(err);
                         }
                     }
@@ -256,7 +264,7 @@ pub fn is_public(ip: &IpAddr) -> bool {
     }
 }
 
-async fn resolve_hop(next_hop: &str, dns: &dyn DnsLookup) -> Result<Hop, RouteError> {
+pub(crate) async fn resolve_hop(next_hop: &str, dns: &dyn DnsLookup) -> Result<Hop, RouteError> {
     if let Ok(addr) = next_hop.parse::<SocketAddr>() {
         return Ok(Hop {
             host: addr.ip().to_string(),

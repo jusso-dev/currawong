@@ -2,11 +2,14 @@
 //! always verified: against WebPKI roots, or against DANE TLSA records.
 use super::{
     dane::DaneVerifier,
+    pin::PinVerifier,
     route::{is_public, valid_domain},
 };
 use crate::dns::Tlsa;
+use currawong_core::config::CertPin;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use rustls::{
+    client::{danger::ServerCertVerifier, WebPkiServerVerifier},
     crypto::CryptoProvider,
     pki_types::ServerName,
     version::{TLS12, TLS13},
@@ -94,6 +97,22 @@ impl OutboundTls {
             .with_client_auth_cert(certs, key)
             .map_err(|err| format!("4.7.5 client certificate: {err}"))?;
         Ok(Arc::new(config))
+    }
+
+    /// The check a server certificate gets on an Exchange route: a chain to
+    /// these roots or, when there are pins, a match with one of them.
+    pub fn verifier(&self, pins: &[CertPin]) -> Result<Arc<dyn ServerCertVerifier>, String> {
+        if !pins.is_empty() {
+            let provider = Arc::clone(&self.provider);
+            return Ok(Arc::new(PinVerifier::new(pins.to_vec(), provider)));
+        }
+        let verifier = WebPkiServerVerifier::builder_with_provider(
+            Arc::clone(&self.roots),
+            Arc::clone(&self.provider),
+        )
+        .build()
+        .map_err(|err| err.to_string())?;
+        Ok(verifier)
     }
 
     /// DANE: the chain must match one of `records` (already filtered to the

@@ -114,4 +114,18 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "stix_pattern"
+path = "fuzz_targets/stix_pattern.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feed_list"
+path = "fuzz_targets/feed_list.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
