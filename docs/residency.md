@@ -39,6 +39,10 @@ Webhooks (#42), Graph (#41), the sandbox (#28) and the LLM classifier (#32) impl
 
 Traffic to hosts that the recipient's DNS chooses is outside the residency guard by design: SMTP delivery to the MX, MTA-STS policy fetches, TLS-RPT uploads and DMARC aggregate reports. It carries no stored customer content beyond what delivery itself sends, and the destination is not ours to choose. SSRF protection still applies: those names must resolve to public addresses (unless `delivery.allow_private_mx` is set), and policy fetches and report uploads use only `https` on port 443 with a plain host name, no address literal and no user information.
 
+## Threat intelligence feeds
+
+`[[feeds]]` downloads (see `docs/integrations/threat-feeds.md`) are outside the guard too. They fetch published lists and send nothing about any message, so they are not content endpoints, may be overseas and are not in the report. They must use `https` with a verified certificate. Plain `http` is accepted only for an address inside `allowed_cidrs`, or a name in `allowed_names` that resolves only to such addresses.
+
 ## Overrides and `mode = "off"`
 
 An override is an exact URL plus a `reason` and an `approved_by`. Both must be non-empty or startup fails. The first use of each override is logged at warn level and recorded once in the audit log, so repeated use does not grow memory. Every configured override is listed in the report, used or not.

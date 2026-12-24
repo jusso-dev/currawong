@@ -185,7 +185,7 @@ Known limits, not done:
 - Bare URLs in HTML text (which some clients turn into links), links in attached messages and HTML attachments are not rewritten. UTF-16 and ISO-2022-JP parts are flagged, not transcoded.
 - Links read from QR codes (#27) are in images, so they cannot be rewritten and get no click-time check. The scan report notes how many; they do not set `url_rewrite.skipped` (QR codes are common in legitimate mail), and a pack that wants them held can use the `qr_url` flag. Tested with `urls_qr_code_links_are_noted_not_rewritten`.
 - One body serves every recipient of a copy, so the token's recipient field lists them all (left empty past 256 bytes), and it can be read by anyone holding the link.
-- Reputation at click time is the local list only. The `UrlReputation` trait is where a threat-intel feed plugs in.
+- Reputation at click time is the local list, and threat feeds when `[[feeds]]` is set (#43).
 - The block list fails closed: after one good load, a missing file or a zero-byte file keeps the last good list (logged), so delete-and-recreate or a half-written file never unblocks everything. A file with only comments clears it. Entries that are neither a domain nor an http(s) URL (`evil.test:8080`, `evil.test/path`) are logged and ignored; `*.domain` means the domain and its subdomains.
 - Full URLs, including query strings, go to the click log and the event bus.
 - A crash after the envelope update but before the saved original is removed leaves `spool/rewrite/<id>.eml`; nothing sweeps it yet.
@@ -234,3 +234,18 @@ Official ClamAV signatures are the baseline only. See `docs/adr/0005-malware-eng
 - The verdict event now carries the recipient's tenant for inbound mail (it was empty before), reports the verdict that was applied when a message was held after too many deferrals, and is emitted for encrypted mail too.
 - The audit log is a chain of HMAC-SHA256 values keyed from `state.key_path`, with a MACed head record. Tests change every field, delete rows from the middle and the end, and move the head. Someone who holds the key, or who restores a complete older copy of the file, is not detected; export `admin_action` events to a SIEM for that.
 - `recipients.validate` refuses unknown addresses at `RCPT TO` only for domains the directory covers. A directory that cannot be read refuses nothing.
+
+## Threat intelligence feeds (#43)
+
+`cargo test -p currawong-integrations feeds`, `cargo test -p currawong-testkit --test feeds`, `cargo test -p currawongd --test feeds` and `cargo test -p currawong-core feeds` cover it.
+
+- TAXII is tested against an in-process HTTPS server: paging by `next` and by `X-TAXII-Date-Added-Last`, `added_after` on the next import and after a restart, basic, bearer and client certificate authentication, revoked and changed indicators, and a server that repeats a page or does not say how to go on.
+- Not run: ACSC CTIS, any other real TAXII server, and a real URLhaus download. There are no CTIS partner credentials or abuse.ch key here. The CTIS steps in `docs/integrations/threat-feeds.md` come from public descriptions of the service; the partner portal's own instructions were not available. The URLhaus test uses the documented CSV layout with example data.
+- Expiry is tested by moving the time given to a lookup, with no import in between. Dates come from the system clock in the daemon, so a gateway whose clock is wrong expires indicators at the wrong time.
+- The pipeline tests send mail over SMTP to an in-process gateway, whose feed comes over plain HTTP from loopback, and check the default pack's verdict for a listed link and for a listed file inside a zip. The `currawongd` test starts the real binary with an overdue feed, waits for the scheduled download, and checks clicks and the metrics.
+- A refused connection is tested on the check stack, not over a socket: a test client connects from loopback, which can never be an indicator.
+- Links are matched as the parser worker reports them. It reads lower-case `http://` and `https://` links in the first 256 KiB of a part, 32 per part, and does not decode HTML character references other than `&amp;` here. A link it misses is still checked when clicked, if `url_rewrite` rewrote it.
+- URL indicators match the whole URL, apart from the scheme, user information and fragment. A changed query string or path does not match; a domain indicator does.
+- Documentation addresses (`203.0.113.0/24` and the like) are accepted as indicators, unlike other reserved ranges. No real host uses them, and the tests do.
+- The list of very common hosts is short and hand picked. It does not replace `allow` lines for the sites your organisation depends on.
+- Import speed and memory at `max_entries` were not measured.

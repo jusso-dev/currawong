@@ -59,7 +59,7 @@ internet -> [smtp listener] -> [spool (durable queue)] -> [pipeline workers]
 | `crates/policy` | Policy engine and scoring |
 | `crates/quarantine` | Quarantine store and digests |
 | `crates/admin` | axum admin API and UI |
-| `crates/integrations` | Event export: syslog (RFC 5424, CEF), signed webhooks and Wedgetail. See [docs/events.md](docs/events.md) |
+| `crates/integrations` | Event export: syslog (RFC 5424, CEF), signed webhooks and Wedgetail ([docs/events.md](docs/events.md)). Threat intelligence feeds: TAXII 2.1 and lists ([docs/integrations/threat-feeds.md](docs/integrations/threat-feeds.md)) |
 | `crates/currawongd` | The daemon binary |
 | `crates/setup-tui` | `currawong-setup`, the first-run wizard |
 
