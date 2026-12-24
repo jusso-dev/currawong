@@ -45,6 +45,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 rcgen = { workspace = true }
 rustls = { workspace = true }
+currawong-store = { path = "../store" }
 tempfile = { workspace = true }
 tower = { workspace = true }
 mail-parser = { workspace = true }

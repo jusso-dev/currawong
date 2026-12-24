@@ -255,10 +255,10 @@ async fn password(
 fn at_stage(
     session: Option<Extension<PartialSession>>,
     stage: Stage,
-) -> Result<crate::auth::users::Session, Response> {
+) -> Result<crate::auth::users::Session, Redirect> {
     match session {
         Some(Extension(PartialSession(session))) if session.stage == stage => Ok(session),
-        _ => Err(Redirect::to("/login").into_response()),
+        _ => Err(Redirect::to("/login")),
     }
 }
 
@@ -272,7 +272,7 @@ async fn code_form(
             next: safe_next(&query.next),
             error: None,
         }),
-        Err(away) => away,
+        Err(away) => away.into_response(),
     }
 }
 
@@ -313,7 +313,7 @@ async fn code(
 ) -> Response {
     let (session, token) = match (at_stage(session, Stage::Totp), token) {
         (Ok(session), Some(Extension(SessionToken(token)))) => (session, token),
-        (Err(away), _) => return away,
+        (Err(away), _) => return away.into_response(),
         _ => return Redirect::to("/login").into_response(),
     };
     let user = session.user;
@@ -417,7 +417,7 @@ async fn enrol_form(
         (Ok(session), Some(Extension(SessionToken(token)))) => {
             enrol_page(&state, &session, token, &query.next, None).await
         }
-        (Err(away), _) => away,
+        (Err(away), _) => away.into_response(),
         _ => Redirect::to("/login").into_response(),
     }
 }
@@ -431,7 +431,7 @@ async fn enrol(
 ) -> Response {
     let (session, token) = match (at_stage(session, Stage::Enrol), token) {
         (Ok(session), Some(Extension(SessionToken(token)))) => (session, token),
-        (Err(away), _) => return away,
+        (Err(away), _) => return away.into_response(),
         _ => return Redirect::to("/login").into_response(),
     };
     let (who, given, held) = (session.user.clone(), form.code.clone(), token.clone());
@@ -462,7 +462,7 @@ async fn replace_form(
             next: safe_next(&query.next),
             error: None,
         }),
-        Err(away) => away,
+        Err(away) => away.into_response(),
     }
 }
 
@@ -490,7 +490,7 @@ async fn replace(
 ) -> Response {
     let session = match at_stage(session, Stage::ChangePassword) {
         Ok(session) => session,
-        Err(away) => return away,
+        Err(away) => return away.into_response(),
     };
     let again = |message: String| {
         with_status(

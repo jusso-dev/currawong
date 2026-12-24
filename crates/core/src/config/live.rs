@@ -95,6 +95,16 @@ impl LiveView<'_> {
             .and_then(|d| d.route.clone())
     }
 
+    /// Every route in use, configured ones first.
+    pub fn routes(&self) -> Vec<DomainRoute> {
+        let mut out = self.cfg.domains.routes.clone();
+        let added = self.overlay.domains.iter().filter(|live| {
+            live.route.is_some() && self.cfg.domains.route_for(&live.domain).is_none()
+        });
+        out.extend(added.filter_map(|live| live.route.clone()));
+        out
+    }
+
     /// Whether the route for `domain` may lead to a private address.
     pub fn route_vetted(&self, domain: &str) -> bool {
         let domain = normalise_domain(domain);
@@ -153,6 +163,7 @@ impl LiveView<'_> {
                     id: live.id.clone(),
                     domains: Vec::new(),
                     trusted_cidrs: nets.collect(),
+                    ..TenantConfig::default()
                 }),
             }
         }
@@ -160,6 +171,17 @@ impl LiveView<'_> {
             tenant.domains = self.domains_of(&tenant.id);
         }
         out
+    }
+
+    pub fn tenant(&self, id: &str) -> Option<TenantConfig> {
+        self.tenants().into_iter().find(|tenant| tenant.id == id)
+    }
+
+    /// Whether the tenant's mail is only watched. Set in the configuration
+    /// file, never in the admin UI.
+    pub fn monitors(&self, tenant: &str) -> bool {
+        let mut tenants = self.cfg.relay.tenants.iter();
+        tenants.any(|t| t.id == tenant && t.monitors())
     }
 
     /// Whether any tenant is configured. With none, the gateway runs as a
@@ -237,6 +259,7 @@ mod tests {
         assert!(live.accepts("B.example."));
         assert!(live.accepts("example.test"));
         assert_eq!(live.route_for("b.example").unwrap().next_hop, "10.2.0.5");
+        assert_eq!(live.routes().len(), 1);
         assert_eq!(live.owner("b.example").as_deref(), Some("b"));
         assert_eq!(live.domains_of("b"), ["b.example"]);
         assert_eq!(live.tenants()[0].trusted_cidrs, ["10.2.0.0/16"]);
@@ -249,7 +272,7 @@ mod tests {
         cfg.relay.tenants = vec![TenantConfig {
             id: "a".into(),
             domains: vec!["b.example".into()],
-            trusted_cidrs: Vec::new(),
+            ..TenantConfig::default()
         }];
         cfg.overlay.set(Overlay {
             suspended: vec!["a".into()],

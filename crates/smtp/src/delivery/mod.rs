@@ -4,14 +4,20 @@ pub mod client;
 pub mod dane;
 mod dsn;
 mod exchange;
+mod hybrid;
 pub mod mta_sts;
 pub mod outbound_tls;
+pub mod pin;
+mod rotation;
 pub mod route;
 
 use crate::{dns::DnsLookup, tlsrpt::TlsRpt};
 pub use dsn::{build_dsn, status_code};
 pub use exchange::check_exchange_tls;
+pub(crate) use exchange::{record, ExchangeTlsCache, ExchangeTlsFiles};
+pub use hybrid::MailboxLocator;
 pub use outbound_tls::OutboundTls;
+pub(crate) use rotation::HostRotation;
 pub use route::{resolve_route, RouteError};
 
 use crate::tlsrpt::{PolicyDetails, PolicyType, ResultType};
@@ -81,11 +87,28 @@ const TEMP: &str = "temp";
 const PERM: &str = "perm";
 const BOUNCED: &str = "bounced";
 const DELIVERED: &str = "delivered";
+/// Held instead of sent, because the verdict changed while it was queued.
+const RECALLED: &str = "recalled";
 
 /// Told about each recipient's delivery result, once it is on disk.
 pub trait DeliveryObserver: Send + Sync {
-    /// `status` is `delivered`, `temp`, `perm` or `bounced`.
+    /// `status` is `delivered`, `temp`, `perm`, `bounced` or `recalled`.
     fn delivery(&self, env: &Envelope, recipient: &str, status: &str, detail: &str);
+}
+
+/// Asked just before a message is sent, in case its verdict changed while it
+/// was queued.
+#[async_trait::async_trait]
+pub trait RecallCheck: Send + Sync {
+    /// Hold the message for whichever of `recipients` must not get it now,
+    /// and return them. They are not sent to and nobody is told. An error
+    /// leaves the whole message for the next pass.
+    async fn recall(
+        &self,
+        env: &Envelope,
+        body: &[u8],
+        recipients: &[String],
+    ) -> Result<Vec<String>, String>;
 }
 
 pub struct Deliverer<D: DnsLookup> {
@@ -108,7 +131,12 @@ pub struct Deliverer<D: DnsLookup> {
     /// DSNs sent this hour, per sender address and per sender domain.
     dsn_counts: Mutex<HashMap<String, (Instant, u32)>>,
     exchange_tls: exchange::ExchangeTlsCache,
+    /// Turns among each Exchange route's servers.
+    exchange_hosts: HostRotation,
     observer: Option<Arc<dyn DeliveryObserver>>,
+    /// For hybrid routes. Without one, every recipient goes on-premises.
+    locator: Option<Arc<dyn MailboxLocator>>,
+    recall: Option<Arc<dyn RecallCheck>>,
 }
 
 /// The TLS rule for one MX host, chosen in RFC 7672 / RFC 8461 order.
@@ -118,8 +146,8 @@ enum Plan {
     Sts(Arc<mta_sts::Policy>),
     Opportunistic,
     /// An Exchange on-premises route: STARTTLS required, the certificate
-    /// valid for `name` and trusted by WebPKI or the route's `ca_file`, and
-    /// a client certificate presented when one is configured.
+    /// valid for `name` and trusted by WebPKI, the route's `ca_file` or its
+    /// `tls_pins`, and a client certificate presented when one is configured.
     Exchange {
         name: String,
         files: exchange::ExchangeTlsFiles,
@@ -171,8 +199,21 @@ impl<D: DnsLookup> Deliverer<D> {
             destinations: dashmap::DashMap::new(),
             dsn_counts: Mutex::new(HashMap::new()),
             exchange_tls: exchange::ExchangeTlsCache::default(),
+            exchange_hosts: HostRotation::default(),
             observer: None,
+            locator: None,
+            recall: None,
         }
+    }
+
+    pub fn with_locator(mut self, locator: Arc<dyn MailboxLocator>) -> Self {
+        self.locator = Some(locator);
+        self
+    }
+
+    pub fn with_recall(mut self, recall: Arc<dyn RecallCheck>) -> Self {
+        self.recall = Some(recall);
+        self
     }
 
     pub fn with_observer(mut self, observer: Arc<dyn DeliveryObserver>) -> Self {
@@ -226,12 +267,26 @@ impl<D: DnsLookup> Deliverer<D> {
             }
         }
         let mut seen = env.rcpt_status.clone();
-        let pending: Vec<String> = env
+        let mut pending: Vec<String> = env
             .rcpt_status
             .iter()
             .filter(|status| status.status == PENDING || status.status == TEMP)
             .map(|status| status.address.clone())
             .collect();
+        if let (Some(recall), false) = (&self.recall, pending.is_empty()) {
+            let recalled = recall.recall(&env, &body, &pending).await?;
+            if !recalled.is_empty() {
+                for rcpt in &recalled {
+                    set_status(&mut env, rcpt, RECALLED, "verdict changed before delivery");
+                }
+                pending.retain(|rcpt| !recalled.contains(rcpt));
+                self.spool
+                    .update(&env)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                self.observe(&env, &mut seen);
+            }
+        }
         let max_age = Duration::from_secs(self.cfg.delivery.max_age_days.saturating_mul(86_400));
         let age = self.clock.now() - env.received_at;
         let expired = age > time::Duration::try_from(max_age).unwrap_or(time::Duration::days(5));
@@ -254,8 +309,14 @@ impl<D: DnsLookup> Deliverer<D> {
         } else if !pending.is_empty() {
             let message = outbound(&env, &body, &self.cfg.gateway.hostname);
             let deadline = Instant::now() + DELIVER_TIMEOUT;
+            let mut groups = Vec::new();
             for (domain, rcpts) in group_by_domain(&pending) {
-                let attempt = self.deliver_domain(&env, &message, &domain, &rcpts);
+                for (online, rcpts) in self.halves(&env, &body, &domain, rcpts).await {
+                    groups.push((domain.clone(), online, rcpts));
+                }
+            }
+            for (domain, online, rcpts) in groups {
+                let attempt = self.deliver_domain(&env, &message, &domain, online, &rcpts);
                 let results = match tokio::time::timeout_at(deadline, attempt).await {
                     Ok(results) => results,
                     Err(_) => rcpts
@@ -443,6 +504,7 @@ impl<D: DnsLookup> Deliverer<D> {
         env: &Envelope,
         message: &Outbound,
         domain: &str,
+        online: bool,
         rcpts: &[String],
     ) -> Vec<(String, DeliveryOutcome)> {
         let all = |outcome: DeliveryOutcome| {
@@ -468,7 +530,19 @@ impl<D: DnsLookup> Deliverer<D> {
                 "4.3.0 delivery shutting down".into(),
             ));
         };
-        let route = match resolve_route(domain, &self.cfg, self.dns.as_ref()).await {
+        let route = if online {
+            route::resolve_online_route(domain, &self.cfg, self.dns.as_ref()).await
+        } else {
+            resolve_route(domain, &self.cfg, self.dns.as_ref()).await
+        };
+        // Exchange Online always offers TLS with a public certificate, so
+        // anything less there is not Exchange Online.
+        let wanted = if online {
+            env.tls.max(TlsRequirement::Required)
+        } else {
+            env.tls
+        };
+        let mut route = match route {
             Ok(mut route) => {
                 if route.via_mx {
                     for addr in route.hops.iter_mut().flat_map(|hop| hop.addrs.iter_mut()) {
@@ -480,6 +554,12 @@ impl<D: DnsLookup> Deliverer<D> {
             Err(RouteError::Temp(detail)) => return all(DeliveryOutcome::TempFail(detail)),
             Err(RouteError::Perm(detail)) => return all(DeliveryOutcome::PermFail(detail)),
         };
+        let exchange = matches!(route.platform, Some(MailboxPlatform::ExchangeOnPrem { .. }));
+        if exchange {
+            route.hops = self
+                .exchange_hosts
+                .order(domain, route.hops, |hop| hop.to_string());
+        }
         let report = !message.is_report;
         let sts = match (&self.mta_sts, route.via_mx) {
             (Some(sts), true) => {
@@ -499,7 +579,7 @@ impl<D: DnsLookup> Deliverer<D> {
         let mut last = HostFailure::temp(format!("4.4.1 no host accepted mail for {domain}"));
         let mut all_permanent = true;
         'hosts: for hop in &route.hops {
-            let plan = match self.plan(domain, &route, hop, &sts, env.tls, report).await {
+            let plan = match self.plan(domain, &route, hop, &sts, wanted, report).await {
                 Ok(plan) => plan,
                 Err(failure) => {
                     tracing::info!(host = %hop.host, detail = %failure.detail, "MX host ruled out");
@@ -518,10 +598,13 @@ impl<D: DnsLookup> Deliverer<D> {
                     message: &message.rest,
                 };
                 match self
-                    .attempt(domain, hop, *addr, &plan, env.tls, &tx, report)
+                    .attempt(domain, hop, *addr, &plan, wanted, &tx, report)
                     .await
                 {
                     Ok(results) => {
+                        if exchange {
+                            self.exchange_hosts.record(&hop.to_string(), true);
+                        }
                         all_permanent = false;
                         remaining.clear();
                         for (rcpt, outcome) in results {
@@ -545,6 +628,9 @@ impl<D: DnsLookup> Deliverer<D> {
                         last = failure;
                     }
                 }
+            }
+            if exchange {
+                self.exchange_hosts.record(&hop.to_string(), false);
             }
         }
         for rcpt in remaining {
@@ -703,7 +789,9 @@ impl<D: DnsLookup> Deliverer<D> {
                     .exchange_tls
                     .config(&self.tls, files)
                     .await
-                    .map_err(HostFailure::temp)?;
+                    .map_err(HostFailure::temp)?
+                    .config
+                    .clone();
                 let server_name = ServerName::try_from(name.clone()).map_err(|_| {
                     HostFailure::temp(format!("4.7.5 bad tls_cert_name {name} for {domain}"))
                 })?;

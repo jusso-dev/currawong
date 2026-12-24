@@ -1104,12 +1104,48 @@ dependencies = [
  "currawong-auth",
  "currawong-core",
  "currawong-dlp",
+ "currawong-integrations",
  "currawong-parser-worker",
  "currawong-scan",
  "currawong-smtp",
  "currawong-spool",
  "serde_json",
  "tokio-util",
+]
+
+[[package]]
+name = "currawong-integrations"
+version = "0.0.1"
+dependencies = [
+ "arc-swap",
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "currawong-core",
+ "currawong-store",
+ "hex",
+ "hmac 0.12.1",
+ "ipnet",
+ "metrics",
+ "psl",
+ "rand 0.8.8",
+ "reqwest",
+ "rusqlite",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "ulid",
+ "url",
+ "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -1155,23 +1191,33 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "currawong-core",
+ "currawong-dlp",
  "currawong-parser-worker",
+ "currawong-store",
  "encoding_rs",
  "futures",
  "hmac 0.12.1",
  "libc",
  "lol_html",
  "mail-parser",
+ "metrics",
  "notify",
+ "rand 0.8.8",
+ "reqwest",
+ "rusqlite",
+ "rustls",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tokio-util",
  "tracing",
  "url",
+ "webpki-roots",
  "yara-x",
 ]
 
@@ -1186,6 +1232,7 @@ dependencies = [
  "bytes",
  "currawong-auth",
  "currawong-core",
+ "currawong-integrations",
  "currawong-spool",
  "dashmap",
  "flate2",
@@ -1199,6 +1246,7 @@ dependencies = [
  "libc",
  "mail-auth",
  "mail-builder 0.4.4",
+ "mail-parser",
  "metrics",
  "pin-project-lite",
  "rand 0.8.8",
@@ -1234,6 +1282,26 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
+]
+
+[[package]]
+name = "currawong-store"
+version = "0.0.1"
+dependencies = [
+ "aes-gcm",
+ "currawong-core",
+ "hex",
+ "hmac 0.12.1",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -3140,6 +3208,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
+name = "mime_guess"
+version = "2.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
+dependencies = [
+ "mime",
+ "unicase",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3795,6 +3873,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "psl"
+version = "2.1.241"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7319b480e204d67e759cad7886178335d26324c7c8573c126cc9dfa7350d064"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
+
+[[package]]
 name = "pulley-interpreter"
 version = "48.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4066,6 +4159,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -4074,6 +4168,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "rustls",
@@ -4881,7 +4976,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -5290,6 +5385,12 @@ checksum = "e1b88fcfe09e89d3866a5c11019378088af2d24c3fbd4f0543f96b479ec90697"
 dependencies = [
  "version_check",
 ]
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-bidi"

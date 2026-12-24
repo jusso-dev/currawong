@@ -17,7 +17,9 @@ use currawong_policy::{
     canonical_domain, default_pack, evaluate_message, Context, MessageDecision, PolicySet,
 };
 use currawong_scan::engines::yara::{self, CompiledRules, PollWatcher};
+use currawong_scan::llm::Reviewer;
 use currawong_scan::pool::{display_name, sweep};
+use currawong_scan::sandbox::Detonator;
 use currawong_scan::urls::{Delivery, UrlRewriter};
 use currawong_scan::{
     combine, ClamdAddress, ClamdClient, EngineOutput, ScanOutcome, WorkerPool, YaraEngine,
@@ -25,7 +27,7 @@ use currawong_scan::{
 use currawong_smtp::checks::{CheckStack, VerdictSignal};
 use currawong_spool::Envelope;
 use currawong_store::State;
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, path::Path, sync::Arc};
 use tracing::Instrument;
 
 /// Policy flag: some links in an inbound message were left as they were.
@@ -60,9 +62,15 @@ pub struct Pipeline {
     /// Secure portal for `encrypt` and `encrypt_portal`. `None` when
     /// `encrypt.portal.enabled` is off: such mail is quarantined instead.
     pub portal: Option<Arc<PortalStore>>,
+    /// Threat intelligence from `[[feeds]]`. `None` when there are none.
+    pub threat_intel: Option<Arc<crate::ThreatIntel>>,
     /// Message log and the rest of the state database. `None` in tests that
     /// do not look at it.
     pub state: Option<State>,
+    /// Detonates attachments. `None` when `sandbox.enabled` is off.
+    pub sandbox: Option<Arc<Detonator>>,
+    /// Second opinion on suspected BEC. `None` when `llm.enabled` is off.
+    pub llm: Option<Arc<Reviewer>>,
 }
 
 impl Pipeline {
@@ -118,12 +126,30 @@ impl Pipeline {
             classifier,
             classify_error,
             portal: None,
+            threat_intel: None,
             state: None,
+            sandbox: None,
+            llm: None,
         }
+    }
+
+    pub fn with_sandbox(mut self, sandbox: Arc<Detonator>) -> Self {
+        self.sandbox = Some(sandbox);
+        self
+    }
+
+    pub fn with_llm(mut self, llm: Reviewer) -> Self {
+        self.llm = Some(Arc::new(llm));
+        self
     }
 
     pub fn with_state(mut self, state: State) -> Self {
         self.state = Some(state);
+        self
+    }
+
+    pub fn with_threat_intel(mut self, intel: Option<Arc<crate::ThreatIntel>>) -> Self {
+        self.threat_intel = intel;
         self
     }
 
@@ -218,9 +244,10 @@ impl Pipeline {
         if env.direction == Direction::Inbound {
             if report.modified {
                 if let Some(sealer) = self.arc_sealer().await {
+                    let seen = self.sender_view(env, raw);
                     let sealed = self
                         .auth
-                        .seal_delivered(raw, delivered.unwrap_or(raw), env, &sealer)
+                        .seal_delivered(raw, delivered.unwrap_or(raw), &seen, &sealer)
                         .await;
                     return Ok(vec![sealed.header]);
                 }
@@ -293,7 +320,7 @@ impl Pipeline {
         report: &mut ScanReport,
     ) -> Option<Vec<u8>> {
         let rewriter = Arc::clone(self.url_rewriter.as_ref()?);
-        if env.direction != Direction::Inbound {
+        if env.direction != Direction::Inbound || crate::journal::is_journal(env) {
             return None;
         }
         // A link read from a QR code is pixels in an image: it cannot be
@@ -476,8 +503,14 @@ impl Pipeline {
         body_path: Option<&Path>,
     ) -> (ScanReport, MessageDecision, Option<Vec<u8>>) {
         let mut report = ScanReport::new(env.id.clone());
-        let wants_event = self.dmarc_events.is_some() && env.direction == Direction::Inbound;
-        let auth = self.auth.evaluate(raw, env, wants_event).await;
+        let seen = self.sender_view(env, raw);
+        // Journal copies and mail another server took in were not sent to
+        // this gateway, so they are not ours to report to the domain owner.
+        let wants_event = self.dmarc_events.is_some()
+            && env.direction == Direction::Inbound
+            && matches!(seen, Cow::Borrowed(_))
+            && !crate::journal::is_journal(env);
+        let auth = self.auth.evaluate(raw, &seen, wants_event).await;
         // Recorded once per message id, however often a deferred message is
         // classified again.
         if let (Some(store), Some(event)) = (&self.dmarc_events, &auth.dmarc_event) {
@@ -510,6 +543,9 @@ impl Pipeline {
             };
             self.scan_dlp(env, &text, &mut report);
             self.classify(env, raw, &mut report).await;
+            if let Some(intel) = &self.threat_intel {
+                intel.check_message(env, &mut report).await;
+            }
             let rewritten = self.rewrite_urls(env, raw, &mut report).await;
             let decision = self.decide(env, &report);
             self.feedback(env, &report, &decision.verdict());
@@ -586,6 +622,7 @@ impl Pipeline {
                 }
             }
         }
+        outputs.extend(self.detonate(env, &outputs, &mut report).await);
         let combined = combine(&outputs, parser_failed);
         report.malware = combined.malware;
         report.active_content = report.active_content || combined.active_content;
@@ -600,6 +637,9 @@ impl Pipeline {
             });
         }
         self.classify(env, raw, &mut report).await;
+        if let Some(intel) = &self.threat_intel {
+            intel.check_message(env, &mut report).await;
+        }
         let rewritten = self.rewrite_urls(env, raw, &mut report).await;
         let decision = self.decide(env, &report);
         self.feedback(env, &report, &decision.verdict());
@@ -609,6 +649,9 @@ impl Pipeline {
     /// Tenant and direction per recipient: a message can reach several tenants,
     /// and submitted mail to a local mailbox is decided for that mailbox.
     fn decide(&self, env: &Envelope, report: &ScanReport) -> MessageDecision {
+        if crate::journal::is_journal(env) {
+            return self.decide_journal(env, report);
+        }
         let live = self.cfg.live();
         // Owned names, so the contexts below can borrow them.
         let owners: HashMap<String, Option<String>> = env
@@ -656,6 +699,14 @@ impl Pipeline {
             })
             .collect();
         let mut decision = evaluate_message(report, &contexts, &self.policies);
+        decision.decisions = decision
+            .decisions
+            .into_iter()
+            .map(|d| match &d.tenant_id {
+                Some(id) if live.monitors(id) => d.into_monitor(),
+                _ => d,
+            })
+            .collect();
         if live.has_tenants() {
             for d in decision
                 .decisions
@@ -725,6 +776,8 @@ impl Pipeline {
                     .is_some_and(|auth| auth.dmarc.result.eq_ignore_ascii_case("fail")),
                 ..Default::default()
             });
+        // Only copied when a language model is configured.
+        let for_llm = self.llm.as_ref().map(|_| raw.clone()).unwrap_or_default();
         match tokio::task::spawn_blocking(move || {
             classifier.classify_with(&tenant, &raw, &sender, &urls, bec)
         })
@@ -740,9 +793,37 @@ impl Pipeline {
                 report.bec = result.bec;
                 report.flags.extend(result.flags);
                 report.notes.extend(result.notes);
+                if let Some(llm) = &self.llm {
+                    crate::llm::review(llm, for_llm, report).await;
+                }
             }
             Err(err) => report.notes.push(format!("classifier failed: {err}")),
         }
+    }
+
+    /// What the sandbox says about the extracted parts. Known malware is not
+    /// sent: its verdict is settled.
+    async fn detonate(
+        &self,
+        env: &Envelope,
+        outputs: &[EngineOutput],
+        report: &mut ScanReport,
+    ) -> Option<EngineOutput> {
+        let sandbox = self.sandbox.as_ref()?;
+        let known = outputs
+            .iter()
+            .any(|output| matches!(output.result, currawong_scan::EngineResult::Malware { .. }));
+        if known {
+            return None;
+        }
+        let found = sandbox.check(env.id.as_str(), &report.parts).await;
+        report.flags.extend(found.flags);
+        report.notes.extend(found.notes);
+        Some(EngineOutput {
+            name: "sandbox".into(),
+            result: found.result?,
+            required: found.required,
+        })
     }
 
     /// Part flags from the parser worker become the M1 verdict inputs.

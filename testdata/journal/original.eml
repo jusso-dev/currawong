@@ -1,0 +1,19 @@
+Received: from mail.supplier.example (93.184.216.34) by EXCH01.agency.example
+ (10.20.0.11) with Microsoft SMTP Server (version=TLS1_2,
+ cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384) id 15.2.1544.11; Wed, 14 Oct 2026
+ 11:00:00 +1100
+From: Accounts <accounts@supplier.example>
+To: Sam <sam@agency.example>, <projects@agency.example>
+Cc: Lee <lee@agency.example>
+Subject: Invoice 1042 for October
+Date: Wed, 14 Oct 2026 10:59:58 +1100
+Message-ID: <invoice-1042@supplier.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="us-ascii"
+X-MS-Exchange-Organization-AuthAs: Anonymous
+
+Hi Sam,
+
+The October invoice is on the portal.
+
+Accounts

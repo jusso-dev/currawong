@@ -806,6 +806,7 @@ mod tests {
             id: id.into(),
             domains: Vec::new(),
             trusted_cidrs: Vec::new(),
+            ..TenantConfig::default()
         };
         store.sync_managed(&[configured("agency")]).unwrap();
         assert!(store.get("agency").unwrap().managed);

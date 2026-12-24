@@ -47,7 +47,7 @@ The fake clamd tests cover a reply of `INSTREAM size limit exceeded` sent before
 - Live MTA-STS fetch. The policy fetcher is a fake in tests. `HttpsFetcher` (reqwest, WebPKI roots, no redirects, 64 KiB cap, `text/plain` only) was not run against a real `mta-sts.` host. Cache and `max_age` handling are tested against SQLite.
 - TLS-RPT `https:` upload. Mail `rua`s are tested through the spool. The HTTPS POST was not run against a real collector. The public-address filter on outbound HTTP is tested against `localhost` and URL checks only. The core residency guard is not wired in yet; `residency_check` in `delivery/outbound_tls.rs` is the marked call site.
 - DNSSEC proof edge cases from a live validator: CNAME expansion, indeterminate proofs and validated NODATA are tested with constructed hickory lookups and `MapDns`, not with a signed zone. Delivery to an IPv6 MX is exercised over `::1`.
-- Exchange Server on-premises (#47). No lab Exchange 2016, 2019 or SE server was available, so none of the rendered PowerShell (`New-ReceiveConnector`, `Set-ReceiveConnector`, `New-SendConnector`, `Set-TransportConfig`, the rollback and the `Export-Clixml` size backup) has been run, and `Get-ReceiveConnector "Currawong Inbound" | fl RemoteIPRanges,RequireTLS,PermissionGroups` was not checked. In particular it is not confirmed on Exchange that a Partner (domain secure) connector accepts Currawong's client certificate, that the re-run guards and `Export-Clixml`/`Import-Clixml` backups behave as written, or that `AcceptCloudServicesMail` is the right `TlsDomainCapabilities` value for a third-party gateway. The client certificate itself is tested: `exchange_delivery_presents_the_route_client_certificate` uses a fake Exchange server that requires one and checks it receives the route's certificate, not `tls.cert`. Whether Exchange accepts a given certificate's extended key usage, and `-DomainSecureEnabled $true` on the Partner connector, were not checked on a lab server. `cargo test -p currawong-admin onboarding_exchange` compares the scripts for two fixture tenants with golden files, checks they hold no template markers and that values that could inject PowerShell are refused. Delivery to Exchange (`cargo test -p currawong-smtp --test outbound_tls exchange`) runs against in-process STARTTLS sinks: TLS is real, Exchange is not. Outbound relay from the Exchange source addresses (`cargo test -p currawongd --test exchange`) is driven by an in-process SMTP client. Not built: the admin UI wizard page and its verify button (pending the admin UI, #39; `ExchangeOnboarding::from_config` and `render_scripts` are the wizard's back end), the Exchange health checks it should run before a domain is marked active (#52), certificate pinning (only a CA file is supported), and round robin across Mailbox servers (they are tried in configured order).
+- Exchange Server on-premises (#47). No lab Exchange 2016, 2019 or SE server was available, so none of the rendered PowerShell (`New-ReceiveConnector`, `Set-ReceiveConnector`, `New-SendConnector`, `Set-TransportConfig`, the rollback and the `Export-Clixml` size backup) has been run on Exchange (it does run against stand-ins, see the Exchange section at the end), and `Get-ReceiveConnector "Currawong Inbound" | fl RemoteIPRanges,RequireTLS,PermissionGroups` was not checked. In particular it is not confirmed on Exchange that a Partner (domain secure) connector accepts Currawong's client certificate, that the re-run guards and `Export-Clixml`/`Import-Clixml` backups behave there as written, or that `AcceptCloudServicesMail` is the right `TlsDomainCapabilities` value for a third-party gateway. The client certificate itself is tested: `exchange_delivery_presents_the_route_client_certificate` uses a fake Exchange server that requires one and checks it receives the route's certificate, not `tls.cert`. Whether Exchange accepts a given certificate's extended key usage, and `-DomainSecureEnabled $true` on the Partner connector, were not checked on a lab server. `cargo test -p currawong-admin onboarding_exchange` compares the scripts for two fixture tenants with golden files, checks they hold no template markers and that values that could inject PowerShell are refused. Delivery to Exchange (`cargo test -p currawong-smtp --test outbound_tls exchange`) runs against in-process STARTTLS sinks: TLS is real, Exchange is not. Outbound relay from the Exchange source addresses (`cargo test -p currawongd --test exchange`) is driven by an in-process SMTP client. The wizard page and its verify button belong to the admin UI (#39); `ExchangeOnboarding::from_config`, `render_scripts` and `verify_domain` are its back end.
 - Spam accuracy on real mail. `cargo test -p currawong-classify spam` trains on 200 spam and 200 ham messages generated from word lists with a fixed seed and checks held-out accuracy over 90% (it measured 99.5%). That proves the Robinson-Fisher classifier learns and generalises. It is not a measure of accuracy on real traffic, which needs a labelled Australian corpus that is not in the repository.
 - Spam training from the daemon. `Classifier::learn` takes a quarantine release or a user report, keyed by message id so repeated feedback is idempotent and a later report reverses exactly the token hashes recorded the first time (records expire after 180 days). Token rows are capped per tenant and the rarest are evicted in bounded batches; scoring reads through a second WAL connection so training does not hold it up. The eviction stall under load was reasoned about and unit tested with a held writer lock, not measured at 500,000 rows. A release from the spam queue trains it as `Feedback::Released` when the scheduler hands the released message to delivery (releases from other queues do not), keyed by the released message's id (so each recipient's release counts once). User reporting does not exist yet, and a fresh tenant scores Bayes 0.5 until it is trained. Rules and lookalikes score from the first message. Razor and Pyzor have no hook.
 - Classify tenancy. Inbound mail is classified for the relay tenant that owns the first recipient domain it claims, else for that recipient domain alone (its own Bayes store and protected domain). A message to recipients in two tenants is classified once, for the first. Per-recipient tenancy is the policy engine's job.
@@ -185,7 +185,7 @@ Known limits, not done:
 - Bare URLs in HTML text (which some clients turn into links), links in attached messages and HTML attachments are not rewritten. UTF-16 and ISO-2022-JP parts are flagged, not transcoded.
 - Links read from QR codes (#27) are in images, so they cannot be rewritten and get no click-time check. The scan report notes how many; they do not set `url_rewrite.skipped` (QR codes are common in legitimate mail), and a pack that wants them held can use the `qr_url` flag. Tested with `urls_qr_code_links_are_noted_not_rewritten`.
 - One body serves every recipient of a copy, so the token's recipient field lists them all (left empty past 256 bytes), and it can be read by anyone holding the link.
-- Reputation at click time is the local list only. The `UrlReputation` trait is where a threat-intel feed plugs in.
+- Reputation at click time is the local list, and threat feeds when `[[feeds]]` is set (#43).
 - The block list fails closed: after one good load, a missing file or a zero-byte file keeps the last good list (logged), so delete-and-recreate or a half-written file never unblocks everything. A file with only comments clears it. Entries that are neither a domain nor an http(s) URL (`evil.test:8080`, `evil.test/path`) are logged and ignored; `*.domain` means the domain and its subdomains.
 - Full URLs, including query strings, go to the click log and the event bus.
 - A crash after the envelope update but before the saved original is removed leaves `spool/rewrite/<id>.eml`; nothing sweeps it yet.
@@ -235,3 +235,129 @@ Official ClamAV signatures are the baseline only. See `docs/adr/0005-malware-eng
 - The audit log is a chain of HMAC-SHA256 values keyed from `state.key_path`, with a MACed head record. Tests change every field, delete rows from the middle and the end, and move the head. Someone who holds the key, or who restores a complete older copy of the file, is not detected; export `admin_action` events to a SIEM for that.
 - `recipients.validate` refuses unknown local addresses at `RCPT TO`, from outside senders and authenticated ones alike, only for domains the directory covers. A directory that cannot be read refuses nothing.
 - On a Mac with Microsoft Defender, tests that write the EICAR string to disk (`extracted_parts_are_sent_to_clamd`, and the two `yara_matches_*` pipeline tests) fail with "Operation not permitted", because Defender blocks the file. They pass in CI on Linux.
+
+## Exchange hybrid and loop prevention (#48)
+
+`cargo test -p currawong-smtp loop`, `cargo test -p currawong-smtp hybrid`, `cargo test -p currawongd stamp` and `cargo test -p currawong-admin --test onboarding_hybrid_journal` cover it.
+
+- Loop guard: a message is delivered by the gateway, given Exchange's own `Received` field (which names the gateway in its `from` clause) and sent back in. Passes one to three are accepted and the fourth gets `554 5.4.6`, with one `routing_loop` event and nothing left in the spool. The event's `own_hops` is the number of our fields the message arrived with, so 3. Only a `by` clause that names `gateway.hostname` counts. 51 `Received` fields are refused and 50 are not, also when the message has no empty line after its header. Counting reads one header field at a time, at most 4 KiB of each.
+- Scan stamp, through the daemon's pipeline with a policy that holds everything it looks at. Skipped, counted and relayed twice on one stamp: a genuine stamp from the tenant's trusted address, after refolding, added trace fields and extra empty lines at the end. Removed and scanned: a forged stamp, a stamp moved to another message, a genuine one from an untrusted address or from another tenant's server, for a recipient the first scan did not have (alone or among others), for another tenant's mailbox, for a recipient outside, and after the verdict was changed. Unit tests change the body, each kind of covered header, the tenant, key, id, time and HMAC. Each of the trusted-address, message-log, verdict, body-digest and TLS conditions was removed in turn to confirm that a test then fails.
+- Outbound policy: a message with the ATO's sample TFN that was scanned on the way in (inbound DLP off) and is sent out again with its stamp is held by the outbound DLP policy. One without it leaves DKIM signed and with no stamp.
+- Hybrid routing, against two STARTTLS sinks: recipients are split by location; without a directory all go on-premises; mail that has been through the tenant's Exchange Online goes on-premises, told apart from mail sent by other Microsoft 365 customers; an Exchange Online host that offers no TLS gets nothing. Exchange Online is recognised by a `.outlook.com` host in a `Received` `by` clause, so the sovereign clouds, which use other names, are not recognised.
+- PowerShell: golden files for topologies A, B (with and without Enhanced Filtering) and C, parsed by PowerShell with `pwsh scripts/check-powershell.ps1` (not part of CI). By hand, the scripts were also run in PowerShell 7 against stub cmdlets that keep state: setup twice then rollback, addresses that were allowed before, and each warning.
+
+Not run, and why: there is no Exchange server or Microsoft 365 tenant here. So the scripts have not met the real cmdlets, and the claim that Exchange leaves the body of a relayed message alone rests on how DKIM signatures fare through it, not on a test. If it is wrong for some mail, that mail is scanned twice; it is not let through.
+
+## Monitor mode and journaling (#50)
+
+`cargo test -p currawong-smtp journal`, `cargo test -p currawong-policy monitor`, `cargo test -p currawongd --test monitor`, `cargo test -p currawong-store trial` and `cargo test -p currawong-admin --test onboarding_hybrid_journal` cover it.
+
+- Unwrapping: the fixture in `testdata/journal/` gives the original byte for byte (apart from line endings at the end) and all five recipients, from `To`, `Cc`, `Bcc`, `Expanded` and `Forwarded` lines. Also base64 originals, folded lines, quoted names, `<>` senders, and translated labels, where a line counts as a recipient only after the message id. Reports with no original, sender or recipients, with more than 5,000 recipients, or nested past 32 attached messages or 512 multiparts are errors. The deepest report allowed parses on a 2 MiB stack. The `journal_unwrap` fuzz target runs in the stable stand-in.
+- Unwrapping parses MIME with `mail-parser` in the supervisor, not the parser worker (ADR 0002), behind a byte scan for nesting and on a blocking thread, as link rewriting does. The original is then scanned in the worker like any message.
+- SMTP: reports are accepted from the tenant's Exchange address over TLS with any sender. Refused: any other address, another tenant's Exchange, an SMTP AUTH login from elsewhere, no TLS, and a transaction with another recipient. In these tests the TLS state is handed to the session; the handshake itself is tested elsewhere.
+- Nothing leaves: a journal copy with the EICAR file, found by a fake clamd, ends as the only message in the spool, in `done`, with nothing held, and one exported event with `monitor` and the original sender and recipients.
+- Mail through the gateway for a monitored tenant is delivered with its body unchanged and one added header for would-be quarantine (EICAR), reject, discard, defer, encrypt, redirect and require TLS. On a message shared with an enforcing tenant, only that tenant's copy has rewritten links or is held.
+- Scanner outage: monitored mail is delivered at once; a journal copy waits, and is recorded as `defer` after the last try.
+- The fixture's SPF result comes from the host in Exchange's `Received` field: it passes with that address in the record and fails with Exchange's own.
+- Copies older than the retention are deleted, unreadable ones too, and other finished mail is not. The daily timer itself is not tested.
+- PowerShell: as for #48, for a journal rule and for database journaling, including a database that already journals to an archive.
+
+Not run, and why: no Exchange server here. The fixture is written from Microsoft's description of a journal report, not captured, and translated labels are guesses at the form. Exchange Online journaling is not supported (`docs/integrations/exchange-journaling.md` says why). The trial report has no page yet; the library function is tested.
+
+## Threat intelligence feeds (#43)
+
+`cargo test -p currawong-integrations feeds`, `cargo test -p currawong-testkit --test feeds`, `cargo test -p currawongd --test feeds` and `cargo test -p currawong-core feeds` cover it.
+
+- TAXII is tested against an in-process HTTPS server: paging by `next` and by `X-TAXII-Date-Added-Last`, `added_after` on the next import and after a restart, basic, bearer and client certificate authentication, revoked and changed indicators, and a server that repeats a page or does not say how to go on.
+- Not run: ACSC CTIS, any other real TAXII server, and a real URLhaus download. There are no CTIS partner credentials or abuse.ch key here. The CTIS steps in `docs/integrations/threat-feeds.md` come from public descriptions of the service; the partner portal's own instructions were not available. The URLhaus test uses the documented CSV layout with example data.
+- Expiry is tested by moving the time given to a lookup, with no import in between. Dates come from the system clock in the daemon, so a gateway whose clock is wrong expires indicators at the wrong time.
+- The pipeline tests send mail over SMTP to an in-process gateway, whose feed comes over plain HTTP from loopback, and check the default pack's verdict for a listed link and for a listed file inside a zip. The `currawongd` test starts the real binary with an overdue feed, waits for the scheduled download, and checks clicks and the metrics.
+- A refused connection is tested on the check stack, not over a socket: a test client connects from loopback, which can never be an indicator.
+- Links are matched as the parser worker reports them. It reads lower-case `http://` and `https://` links in the first 256 KiB of a part, 32 per part, and does not decode HTML character references other than `&amp;` here. A link it misses is still checked when clicked, if `url_rewrite` rewrote it.
+- URL indicators match the whole URL, apart from the scheme, user information and fragment. A changed query string or path does not match; a domain indicator does.
+- Documentation addresses (`203.0.113.0/24` and the like) are accepted as indicators, unlike other reserved ranges. No real host uses them, and the tests do.
+- The list of very common hosts is short and hand picked. It does not replace `allow` lines for the sites your organisation depends on.
+- Import speed and memory at `max_entries` were not measured.
+- Fuzzing: the stable stand-in runs both new targets. On macOS (arm64) no libFuzzer target in `fuzz/` links at present, old or new: `ld` rejects `yara-x` built with AddressSanitizer ("initializer pointer has no target"). The two new entry points were run there from a temporary package that depends on `currawong-integrations` only, 60 seconds each (about 179,000 and 150,000 runs), without a crash. `fuzz.yml` on Linux was not run.
+
+## Mailbox platforms and post-delivery removal (#41, #51)
+
+Covered by `cargo test -p currawong-integrations --features ews`, `cargo test -p currawong-testkit --test remediation`, `cargo test -p currawongd --test remediation`, `cargo test -p currawong-core mailboxes`, `cargo test -p currawong-classify --test bec` and `pwsh -NoProfile -File scripts/m365/test-connectors.ps1`.
+
+**Not run against a real service.** No Microsoft 365 tenant, Google Workspace or Exchange Server was available. Every provider test talks HTTPS to an in-process server written from the vendors' documentation, so the tests prove what the gateway sends and how it treats each reply, not that the vendor accepts it. Check these on a live system first:
+
+- Graph matches `proxyAddresses/any(p:p eq 'smtp:...')` without regard to case, so that a primary address (stored as `SMTP:`) is found. The fake assumes it does. The fallback is a lookup by sign-in name.
+- Whether Graph's `/messages` covers hidden folders is not documented. The provider handles both, and the fake takes the harder case.
+- Exchange Server accepts `MoveItem` into `recoverableitemsdeletions`, and `CreateFolder` with `PidTagAttributeHidden`. The replies in `testdata/ews/` were written from Microsoft's EWS reference, not captured.
+- What an on-premises server answers when asked to act as a mailbox that has moved to Exchange Online. `ErrorNonExistentMailbox` is assumed. Any other answer means the job is retried and ends as `failed`, not that Graph is asked.
+
+What the tests show:
+
+- A verdict that changes while a message is queued: the deliverer asks before each attempt, holds the message in the `recalled` queue for the recipients concerned, and sends to the rest (`cargo test -p currawongd --test recall`). A copy whose delivery was under way at that moment is reported for removal once it arrives.
+- Clawback through the fake Graph moves the message out of all three recipients' mailboxes, updates the message log, and writes one audit row and one `message_remediated` event each. A second change asks nothing of the platform. The EWS equivalent finds the message by `PidTagInternetMessageId` in a nested folder and moves it for each of two recipients.
+- Jobs survive a restart: the state file is closed after a failed attempt and reopened with a new engine, which finishes the removal. A crash was not simulated. A crash between the platform's move and our write repeats the attempt, which finds the copy already in quarantine; in `recoverable_items` mode it reports `not_found` and says an earlier attempt may have removed it.
+- One platform being down costs a tenant at most four attempts per round, and another tenant's removal finishes in the same pass.
+- Only items whose Message-ID is exactly the one asked for are removed, checked again after the platform's own search. A copy that arrived more than an hour before the gateway took the message in is left alone. Within that hour, a sender who reuses the Message-ID of a message they know about can still have that message moved to quarantine too.
+- A directory sync that fails on any page, cannot see aliases, or finds nobody in the tenant's domains leaves the previous list. A guest from another tenant's domain does not make the directory answer for that domain.
+- With `ews` off, `strings` finds no `ExchangeImpersonation` in the `currawongd` binary, and it does with the feature on (debug builds, macOS). A configuration with `mailboxes.exchange_ews` is then refused. The release image was not built, so its size with the feature is not measured.
+- Secrets, tokens and passwords do not appear in the errors and `Debug` output the tests provoke.
+- The connector script was parsed and run with stand-in cmdlets, and the rendered impersonation script was parsed. Neither was run against Exchange.
+
+Known limits:
+
+- The sandbox and the admin API report changed verdicts. A link that click-time checks block does not: the block is on the click, and the message stays.
+- S/MIME and portal copies are delivered under derived ids, so removal does not find them from the original's id.
+- Mail from Microsoft 365 out through the gateway is not safe to turn on: the gateway cannot tell one Microsoft 365 customer from another. The script leaves that connector disabled (`docs/integrations/m365.md`).
+- No restore: putting a message back is done by hand.
+
+## Exchange round robin, pins, Edge Transport and health checks (#47, #49, #52)
+
+**No Exchange server was available.** Nothing in this section has been run against Exchange 2016, 2019 or SE, Mailbox or Edge. Every server below is an in-process stand-in (`crates/smtp/tests/common/fake_exchange.rs`) with real TLS and scripted replies. Check these on a lab server before release:
+
+- that the connector cmdlets accept the rendered values, in particular `Set-SendConnector` on the EdgeSync connector and passing `$null` for `TlsAuthLevel` and `TlsDomain` in its rollback;
+- that `Start-EdgeSynchronization` carries the Send connector change to the Edge server;
+- the exact replies an Edge gives for an unknown recipient. `550 5.1.1` and `550 5.1.10` are taken as "no such recipient" and everything else is not;
+- what `ClientIp` holds in `Get-MessageTrackingLog` for mail that came through the Front End Transport service. If it is an Exchange server's own address, the bypass check will miss that mail.
+
+What is tested:
+
+- `cargo test -p currawong-smtp --test exchange`: messages take turns over the servers, a failed one is tried last for a minute, and all are tried before a message defers. Pins on the certificate or its key are accepted without a CA file, either of two pins works, and a pin does not excuse a wrong key, name, date or missing STARTTLS. Edge hosts replace Mailbox hosts. Callout refuses unknown recipients, caches answers, never refuses on a temporary failure, an unrelated refusal or an untrusted certificate, gives no opinion on a server that accepts everyone, and passes on at most its limits of 200 simultaneous guesses. Each health failure (lookup, connect, silence, greeting, STARTTLS, expired, wrong name, untrusted, wrong pin, sender, recipient, back pressure, dropped connection) has its own message, and `DATA` is never sent.
+- `cargo test -p currawongd --test exchange_health`: metrics on the `/metrics` output, events only on change, alerts at 30 and 7 days, `/readyz` with and without `fail_readiness`, the mail flow alert over a daylight saving weekend, callout at `RCPT TO` in a real SMTP session, and the `exchange` commands. The one-hour cache lifetime is checked as a setting and expiry is checked with a one-second lifetime; no test waits an hour.
+- `cargo test -p currawongd --lib business_hours`: Sydney's offset to the second on both sides of the changeovers in 2026, 2027 and 2028. The rule (first Sundays of October and April) is written in code, since nothing in the workspace carries a time zone database. If New South Wales changes it, the code must change. Public holidays count as working days.
+- `cargo test -p currawong-store import`: `Export-Csv` files and plain lists in UTF-8 and UTF-16, quoted fields, prefixes, other delimiters, truncated exports, and that one tenant's file cannot cover another tenant's domain.
+- `cargo test -p currawong-admin --test powershell`: with `pwsh` installed (7.6 here), every golden script is parsed, every parameter name must match a documented one exactly, and each set is run twice and rolled back against stand-in cmdlets that keep state, ending where it began. Every parameter in `crates/admin/tests/powershell/stubs.ps1` was compared with Microsoft's published cmdlet reference on 2026-12-24, and so were the rules the scripts rely on (smart hosts need DNS routing off, `DomainSecureEnabled` works only with it on). That shows the names exist, not that a server accepts the values. Without `pwsh` these tests print that they were skipped and pass.
+
+Other limits:
+
+- The health code is in `currawong-smtp`, not `currawong-integrations` as #52 suggests, because it uses delivery's own TLS rules and `currawong-smtp` must stay free to depend on the event types. Run `cargo test -p currawong-smtp exchange_health`.
+- With an Edge route only the Edge servers are probed. The Mailbox servers behind them are not expected to be reachable.
+- Journaling is not part of the flow alert; only delivered inbound mail and relayed outbound mail are watched.
+- Health state is kept in memory: after a restart a server that is still failing raises its event again.
+- The gateway's rendered connectors bind IPv4 (`0.0.0.0:25`) only.
+
+## Attachment sandbox and language model check (#28, #32)
+
+`cargo test -p currawong-scan sandbox`, `cargo test -p currawong-scan llm`, `cargo test -p currawongd --test sandbox --test llm` and `cargo test -p currawong-core sandbox llm` cover them. The daemon tests need the parser worker built first, like the other pipeline tests.
+
+Tested:
+
+- Hold: a scripted sandbox that answers "malicious" on the second poll. The message defers with reason `sandbox_pending`, its deferral count does not move (it starts at `scanner.max_scan_deferrals`), it is not scanned again while waiting, and it ends in the `malware` queue. A clean result delivers it. The bounded wait ends in quarantine, or delivery when configured.
+- The cache: one submission for a hash seen while queued, while running and when finished, and a new one after `cache_hours`.
+- Async: after rebuilding the detonator on the same database (a restart), a malicious result changes the log verdict and exports `verdict_changed` for both halves of a split message and for a copy released from quarantine; a copy delivered after the report is reported again.
+- Failure paths: sandbox down (held, file kept), rate limited, an error for one file (the others still go through), failed analysis, too many attachments, full queue, damaged queue file, and a broken state database (held mail defers).
+- The CAPE client, over HTTP to an in-process server that returns the shapes found in CAPE's `web/apiv2/views.py`: the multipart body and token header, refusals with status 200, 401, 413, 429 and 502, each task state, reports for executables and documents, and an HTML page in place of a report.
+- The model client, over HTTP to an in-process server: the request schema, an email that tries to close its delimiter, and 17 unusable replies including a redirect, which is not followed. A server that does not answer times out.
+- Redaction: the published TFN, a Medicare specimen and a card test number, bare, spaced and hyphenated, in every field, are absent from the bytes on the wire, including when the number lies across the 2,000 character cut.
+- TLS for both clients: a private CA is accepted, an unknown certificate is refused, and a name that resolves outside the allowed ranges is refused.
+
+Not run, and why:
+
+- A real CAPE. None was available. The client was written from the upstream source as of December 2026, because CAPE's published API page describes an API it has retired. Before relying on it, submit a harmless document and an EICAR file and check that `currawong_sandbox_results_total` moves.
+- A real model, so the prompt's accuracy and its resistance to instructions inside a message are not measured. The tests prove what an answer can do to a score, not that the answers are good. `response_format` support differs between servers; one that ignores it is likely to give replies that are rejected.
+- `wiremock`, which issue #32 suggests: the tests use `axum`, already in the tree, and bind port 0.
+
+Known limits:
+
+- `async` mode loses the analysis, with an error in the log, of a file that could not be queued.
+- Held mail is delivered or quarantined on the next pipeline pass after its result, so up to `delivery.poll_secs` later.
+- Redaction finds identifiers, not names or addresses.

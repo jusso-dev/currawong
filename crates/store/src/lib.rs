@@ -6,18 +6,22 @@
 //! [`StateDb::call`], which runs them on a blocking thread.
 pub mod audit;
 pub mod branding;
+pub mod import;
 pub mod messages;
 pub mod recipients;
 pub mod seal;
 pub mod tenants;
+pub mod trial;
 pub mod usage;
 
 pub use audit::{AuditEntry, AuditLog, AuditQuery, AuditRow, ChainError};
 pub use branding::{Branding, BrandingStore};
+pub use import::{import_recipients, ImportReport};
 pub use messages::{MessageLog, MessageQuery, MessageRow, NewMessage};
 pub use recipients::{Lookup, Recipient, RecipientDirectory, RecipientLocation};
 pub use seal::{Sealer, SecretStore};
 pub use tenants::{Domain, NewTenant, Tenant, TenantError, TenantKind, TenantStore};
+pub use trial::{trial_report, TrialReport};
 pub use usage::{Usage, UsageStore};
 
 use currawong_core::config::StateConfig;

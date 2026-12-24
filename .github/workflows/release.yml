@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo install cargo-deb --locked
-      - run: cargo build --release --locked -p currawongd -p currawong-parser-worker -p currawong-setup-tui
+      - run: cargo build --release --locked -p currawongd -p currawong-parser-worker -p currawong-setup-tui --features currawongd/ews
       - run: cargo deb -p currawongd --no-build
       - name: Package contents
         run: |

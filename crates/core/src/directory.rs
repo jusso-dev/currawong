@@ -1,6 +1,10 @@
 //! Staff directory, used to spot mail that borrows a colleague's name.
-//! Starts with a CSV import: one `email,name[,vip]` row per person.
-use std::path::Path;
+//! People come from a CSV import (one `email,name[,vip]` row per person) and
+//! from directory sync, which replaces its people while mail flows.
+use std::{
+    path::Path,
+    sync::{Arc, RwLock},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Person {
@@ -12,7 +16,7 @@ pub struct Person {
 
 pub trait Directory: Send + Sync {
     /// People whose display name matches `name` (normalised), in any tenant.
-    fn by_name(&self, name: &str) -> Vec<&Person>;
+    fn by_name(&self, name: &str) -> Vec<Person>;
 }
 
 /// Invisible format characters that can be slipped inside a word.
@@ -181,6 +185,10 @@ impl CsvDirectory {
             };
             people.push(Person { email, name, vip });
         }
+        Ok(Self::from_people(people))
+    }
+
+    pub fn from_people(people: Vec<Person>) -> Self {
         let mut directory = Self {
             people,
             ..Self::default()
@@ -196,7 +204,7 @@ impl CsvDirectory {
             }
             directory.words.push(words);
         }
-        Ok(directory)
+        directory
     }
 
     pub fn people(&self) -> &[Person] {
@@ -207,7 +215,7 @@ impl CsvDirectory {
 impl Directory for CsvDirectory {
     /// People whose name words (at least two, ignoring titles and initials)
     /// all appear in `name`, so `Dr Jane A. Smith - CEO` matches `Jane Smith`.
-    fn by_name(&self, name: &str) -> Vec<&Person> {
+    fn by_name(&self, name: &str) -> Vec<Person> {
         let shown = name_words(name);
         let mut found: Vec<usize> = shown
             .iter()
@@ -221,7 +229,55 @@ impl Directory for CsvDirectory {
             .collect();
         found.sort_unstable();
         found.dedup();
-        found.into_iter().map(|index| &self.people[index]).collect()
+        found
+            .into_iter()
+            .map(|index| self.people[index].clone())
+            .collect()
+    }
+}
+
+/// The CSV's people plus the latest directory sync.
+#[derive(Debug, Default)]
+pub struct StaffDirectory {
+    csv: Vec<Person>,
+    current: RwLock<Arc<CsvDirectory>>,
+}
+
+impl StaffDirectory {
+    pub fn new(csv: CsvDirectory) -> Self {
+        Self {
+            csv: csv.people.clone(),
+            current: RwLock::new(Arc::new(csv)),
+        }
+    }
+
+    /// Replace the synced people. Someone in the CSV as well keeps the CSV's
+    /// name, and is a VIP if either says so.
+    pub fn set_synced(&self, synced: Vec<Person>) {
+        let mut people = self.csv.clone();
+        let mut index: std::collections::HashMap<String, usize> = people
+            .iter()
+            .enumerate()
+            .map(|(i, person)| (person.email.to_ascii_lowercase(), i))
+            .collect();
+        for person in synced {
+            match index.get(&person.email.to_ascii_lowercase()) {
+                Some(&i) => people[i].vip |= person.vip,
+                None => {
+                    index.insert(person.email.to_ascii_lowercase(), people.len());
+                    people.push(person);
+                }
+            }
+        }
+        let next = Arc::new(CsvDirectory::from_people(people));
+        *self.current.write().unwrap_or_else(|err| err.into_inner()) = next;
+    }
+}
+
+impl Directory for StaffDirectory {
+    fn by_name(&self, name: &str) -> Vec<Person> {
+        let current = Arc::clone(&self.current.read().unwrap_or_else(|err| err.into_inner()));
+        current.by_name(name)
     }
 }
 
@@ -281,5 +337,27 @@ mod tests {
         assert!(CsvDirectory::parse("no-at-sign,Name\n").is_err());
         assert!(CsvDirectory::parse("a@b.test,\n").is_err());
         assert!(CsvDirectory::parse("a@b.test,A,maybe\n").is_err());
+    }
+
+    #[test]
+    fn synced_people_join_the_csv_and_are_replaced_by_the_next_sync() {
+        let person = |email: &str, name: &str, vip| Person {
+            email: email.into(),
+            name: name.into(),
+            vip,
+        };
+        let staff =
+            StaffDirectory::new(CsvDirectory::parse("jane.smith@acme.test,Jane Smith\n").unwrap());
+        staff.set_synced(vec![
+            person("Jane.Smith@acme.test", "J Smith", true),
+            person("bob@acme.test", "Bob Jones", false),
+        ]);
+        let jane = staff.by_name("Jane Smith");
+        assert_eq!(jane.len(), 1);
+        assert!(jane[0].vip);
+        assert_eq!(staff.by_name("Bob Jones")[0].email, "bob@acme.test");
+        staff.set_synced(Vec::new());
+        assert!(staff.by_name("Bob Jones").is_empty());
+        assert!(!staff.by_name("Jane Smith")[0].vip);
     }
 }

@@ -7,6 +7,12 @@ use currawong_core::config::{Config, ExchangeVersion, MailboxPlatform};
 use ipnet::IpNet;
 use std::net::{IpAddr, SocketAddr};
 
+/// Writes the file `currawong_store::import_recipients` reads: every address
+/// each mailbox, group and contact has.
+pub const RECIPIENT_EXPORT_COMMAND: &str = "Get-Recipient -ResultSize Unlimited | Select-Object \
+    PrimarySmtpAddress,DisplayName,@{Name='EmailAddresses';Expression={$_.EmailAddresses -join ';'}} \
+    | Export-Csv -Path currawong-recipients.csv -NoTypeInformation -Encoding UTF8";
+
 /// What the wizard collects for one Exchange organisation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExchangeOnboarding {
@@ -73,28 +79,12 @@ impl ExchangeOnboarding {
                 "{domain} is not an exchange_onprem route"
             )));
         };
-        let mut servers: Vec<String> = Vec::new();
-        for host in mailbox_hosts {
-            // An address (`10.1.1.5`, `[2001:db8::5]:2525`) names no server.
-            if host.parse::<SocketAddr>().is_ok() || host.parse::<IpAddr>().is_ok() {
-                continue;
-            }
-            let host = host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h);
-            let name = host
-                .split('.')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_uppercase();
-            if !name.is_empty() && !servers.contains(&name) {
-                servers.push(name);
-            }
-        }
         Ok(Self {
             version: *version,
             gateway_fqdn: cfg.gateway.hostname.clone(),
             gateway_ips: Vec::new(),
             domains: vec![route.domain.to_ascii_lowercase()],
-            servers,
+            servers: server_names(mailbox_hosts),
             max_message_bytes: cfg.limits.max_message_bytes,
             domain_secure: platform.client_identity().is_some(),
             smtp_auth: false,
@@ -103,21 +93,42 @@ impl ExchangeOnboarding {
     }
 }
 
+/// The first label of each host, which is usually the server's name.
+pub(super) fn server_names(hosts: &[String]) -> Vec<String> {
+    let mut servers: Vec<String> = Vec::new();
+    for host in hosts {
+        // An address (`10.1.1.5`, `[2001:db8::5]:2525`) names no server.
+        if host.parse::<SocketAddr>().is_ok() || host.parse::<IpAddr>().is_ok() {
+            continue;
+        }
+        let host = host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h);
+        let name = host
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if !name.is_empty() && !servers.contains(&name) {
+            servers.push(name);
+        }
+    }
+    servers
+}
+
 /// Values shared by every template, already checked and formatted.
-struct Ctx {
-    version: &'static str,
-    fqdn: String,
-    remote_ips: String,
-    servers: Vec<String>,
-    source_servers: String,
-    size: String,
-    domain_secure: bool,
-    smtp_auth: bool,
-    port: u16,
-    lockdown: bool,
-    internal_ranges: String,
-    domains: Vec<String>,
-    spf: String,
+pub(super) struct Ctx {
+    pub(super) version: &'static str,
+    pub(super) fqdn: String,
+    pub(super) remote_ips: String,
+    pub(super) servers: Vec<String>,
+    pub(super) source_servers: String,
+    pub(super) size: String,
+    pub(super) domain_secure: bool,
+    pub(super) smtp_auth: bool,
+    pub(super) port: u16,
+    pub(super) lockdown: bool,
+    pub(super) internal_ranges: String,
+    pub(super) domains: Vec<String>,
+    pub(super) spf: String,
 }
 
 #[derive(Template)]
@@ -146,28 +157,37 @@ struct Rollback<'a> {
 
 #[derive(Template)]
 #[template(path = "onboarding/exchange/dns.txt.j2", escape = "none")]
-struct Dns<'a> {
-    c: &'a Ctx,
+pub(super) struct Dns<'a> {
+    pub(super) c: &'a Ctx,
+}
+
+/// Askama drops the template's final newline; scripts end with exactly one.
+pub(super) fn text(template: impl Template) -> Result<String, OnboardingError> {
+    template
+        .render()
+        .map(|text| format!("{}\n", text.trim_end()))
+        .map_err(|err| OnboardingError::Render(err.to_string()))
 }
 
 pub fn render_scripts(t: &ExchangeOnboarding) -> Result<ExchangeScripts, OnboardingError> {
-    let c = context(t)?;
-    // Askama drops the template's final newline; scripts end with exactly one.
-    let render = |result: askama::Result<String>| {
-        result
-            .map(|text| format!("{}\n", text.trim_end()))
-            .map_err(|err| OnboardingError::Render(err.to_string()))
-    };
+    let c = &context(t)?;
     Ok(ExchangeScripts {
-        receive: render(Receive { c: &c }.render())?,
-        send: render(Send { c: &c }.render())?,
-        transport: render(Transport { c: &c }.render())?,
-        rollback: render(Rollback { c: &c }.render())?,
-        dns: render(Dns { c: &c }.render())?,
+        receive: text(Receive { c })?,
+        send: text(Send { c })?,
+        transport: text(Transport { c })?,
+        rollback: text(Rollback { c })?,
+        dns: text(Dns { c })?,
     })
 }
 
-fn context(t: &ExchangeOnboarding) -> Result<Ctx, OnboardingError> {
+/// Askama drops the template's final newline; scripts end with exactly one.
+pub(super) fn render(result: askama::Result<String>) -> Result<String, OnboardingError> {
+    result
+        .map(|text| format!("{}\n", text.trim_end()))
+        .map_err(|err| OnboardingError::Render(err.to_string()))
+}
+
+pub(super) fn context(t: &ExchangeOnboarding) -> Result<Ctx, OnboardingError> {
     let invalid = |msg: String| Err(OnboardingError::Invalid(msg));
     let fqdn = t.gateway_fqdn.trim_end_matches('.').to_ascii_lowercase();
     if !is_fqdn(&fqdn) {
@@ -277,7 +297,7 @@ fn join<T: std::fmt::Display>(items: &[T]) -> String {
 }
 
 /// Exchange size syntax, exact to the byte.
-fn exchange_size(bytes: u64) -> String {
+pub(super) fn exchange_size(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     if bytes.is_multiple_of(MIB) {
         format!("{}MB", bytes / MIB)
@@ -297,11 +317,11 @@ fn is_label(label: &str) -> bool {
         && !label.ends_with('-')
 }
 
-fn is_fqdn(name: &str) -> bool {
+pub(super) fn is_fqdn(name: &str) -> bool {
     name.len() <= 253 && name.split('.').count() >= 2 && name.split('.').all(is_label)
 }
 
-fn is_server_name(name: &str) -> bool {
+pub(super) fn is_server_name(name: &str) -> bool {
     is_label(name) && name.len() <= 15
 }
 

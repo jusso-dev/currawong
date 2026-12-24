@@ -1,4 +1,7 @@
-use currawong_core::{AuthMethodResult, AuthResults, Direction, MessageId, ScanReport, Verdict};
+use currawong_core::{
+    AuthMethodResult, AuthResults, Direction, IndicatorKind, IntelTarget, MessageId, ScanReport,
+    ThreatIntelMatch, Verdict,
+};
 use currawong_policy::{
     decide, default_pack, evaluate, evaluate_signals, Action, Condition, Context, Policy,
     PolicySet, PolicyStore, Scope, Signals,
@@ -88,6 +91,28 @@ fn default_pack_and_floor_cover_each_signal() {
         default_verdict(&flagged("defer")),
         Verdict::Defer { .. }
     ));
+    for (target, expected) in [
+        (IntelTarget::Url, quarantine("threat-intel-url")),
+        (
+            IntelTarget::Attachment,
+            quarantine("threat-intel-attachment"),
+        ),
+        // Too weak to refuse the connection, so left to local policy.
+        (IntelTarget::Connection, Verdict::Deliver),
+    ] {
+        let mut listed = report();
+        listed.threat_intel = vec![ThreatIntelMatch {
+            source: "ctis".into(),
+            kind: IndicatorKind::Domain,
+            indicator: "evil.example".into(),
+            target,
+            confidence: 60,
+        }];
+        let signals = Signals::from_report(&listed);
+        assert_eq!(default_verdict(&signals), expected, "{target:?}");
+        assert_eq!(signals.scores["threat_intel"], 60.0);
+        assert!(signals.flags.contains("threat_intel.feed.ctis"));
+    }
     let mut spoof = report();
     spoof.auth = Some(spoofed());
     assert_eq!(
@@ -265,6 +290,36 @@ fn floor_cannot_be_overridden_by_tenant_policies_or_an_operator_pack() {
     assert!(blanket.validate().is_ok());
     blanket.override_floor = vec!["everything".into()];
     assert!(blanket.validate().is_err());
+}
+
+/// A held message waits before any policy can deliver it, but one that is
+/// quarantined whatever the sandbox says does not wait.
+#[test]
+fn mail_waiting_for_the_sandbox_is_deferred_after_the_other_floor_rules() {
+    let deliver = policy("all", Scope::Tenant, 1, vec![Action::Deliver]);
+    let pack = set(vec![deliver]);
+    let waiting = || flagged(currawong_core::SANDBOX_PENDING);
+    let verdict = |signals: &Signals, pack: &PolicySet| {
+        evaluate(signals, &ctx("user@example.com.au"), pack).verdict
+    };
+    let defer = |reason: &str| Verdict::Defer {
+        reason: reason.into(),
+    };
+    assert_eq!(verdict(&waiting(), &pack), defer("sandbox_pending"));
+    for (flag, expected) in [
+        ("malware", quarantine("malware")),
+        ("defer", defer("scan-deferred")),
+        ("fail_closed", quarantine("scan-failed")),
+    ] {
+        let mut both = waiting();
+        both.flag(flag);
+        assert_eq!(verdict(&both, &pack), expected);
+    }
+    let mut exempt = policy("no-wait", Scope::Global, 1, vec![Action::Deliver]);
+    exempt.override_floor = vec!["sandbox_pending".into()];
+    exempt.conditions = vec![Condition::Recipient("user@example.com.au".into())];
+    assert!(exempt.validate().is_ok());
+    assert_eq!(verdict(&waiting(), &set(vec![exempt])), Verdict::Deliver);
 }
 
 #[test]
@@ -1152,4 +1207,119 @@ fn pspf_default_marking_policy_marks_unmarked_outbound_mail_when_enabled() {
         name: "X-Protective-Marking".into(),
         value: "VER=2018.6, NS=gov.au, SEC=OFFICIAL".into(),
     }));
+}
+
+/// #50: monitor mode keeps the verdict and leaves nothing to carry out.
+#[test]
+fn monitor_keeps_the_would_be_verdict_and_only_logs_every_action() {
+    let mut tag = policy(
+        "tag",
+        Scope::Tenant,
+        10,
+        vec![
+            Action::AddHeader {
+                name: "X-Tag".into(),
+                value: "1".into(),
+            },
+            Action::Bcc("archive@example.com.au".into()),
+            Action::RequireTls,
+            Action::Encrypt,
+        ],
+    );
+    tag.conditions.clear();
+    let hold = policy(
+        "hold",
+        Scope::Tenant,
+        20,
+        vec![Action::Quarantine("review".into())],
+    );
+    let set = PolicySet {
+        policies: vec![tag, hold],
+        ..PolicySet::default()
+    };
+    let enforced = evaluate(&Signals::default(), &ctx("a@example.com.au"), &set);
+    assert_eq!(enforced.applied(), &enforced.verdict);
+    let watched = enforced.clone().into_monitor();
+    assert!(matches!(&watched.verdict, Verdict::Quarantine { reason } if reason == "hold"));
+    assert_eq!(watched.applied(), &Verdict::Deliver);
+    assert_eq!(watched.actions.len(), enforced.actions.len());
+    assert!(watched
+        .actions
+        .iter()
+        .all(|action| matches!(action, Action::LogOnly(_))));
+    assert_eq!(watched.enforced, enforced.enforced);
+    assert_eq!(watched.queue(), None);
+    assert!(watched
+        .explanation
+        .iter()
+        .any(|line| line.contains("not applied")));
+    // Doing it twice does not wrap the actions again.
+    assert_eq!(watched.clone().into_monitor(), watched);
+}
+
+#[test]
+fn monitor_applies_deliver_whatever_the_verdict_was() {
+    let mut malware = Signals::default();
+    malware.flags.insert("malware".into());
+    let mut deferred = Signals::default();
+    deferred.flags.insert("defer".into());
+    let mut signals = vec![malware, deferred];
+    signals.push(Signals::default());
+    let terminal = [
+        Action::Reject { code: 550 },
+        Action::Discard,
+        Action::Defer,
+        Action::Deliver,
+    ];
+    for signal in &signals {
+        for action in &terminal {
+            let set = PolicySet {
+                policies: vec![policy("p", Scope::Tenant, 10, vec![action.clone()])],
+                ..PolicySet::default()
+            };
+            let decision = evaluate(signal, &ctx("a@example.com.au"), &set);
+            let would_be = decision.verdict.clone();
+            let watched = decision.into_monitor();
+            assert_eq!(watched.verdict, would_be);
+            assert_eq!(watched.applied(), &Verdict::Deliver);
+        }
+    }
+}
+
+#[test]
+fn monitor_and_enforced_recipients_are_split_apart() {
+    let set = PolicySet::default();
+    let mut decision = evaluate_signals(
+        &Signals::default(),
+        &[ctx("a@example.com.au"), ctx("b@example.com.au")],
+        &set,
+    );
+    assert_eq!(decision.split().len(), 1);
+    let watched = decision.decisions.remove(1).into_monitor();
+    decision.decisions.push(watched);
+    assert_eq!(decision.split().len(), 2);
+}
+
+/// `log_only` is evaluation output. In a pack it would look like a control
+/// and do nothing.
+#[test]
+fn monitor_actions_and_the_scan_stamp_header_are_refused_in_a_policy() {
+    let log_only = policy(
+        "p",
+        Scope::Tenant,
+        10,
+        vec![Action::LogOnly(Box::new(Action::Discard))],
+    );
+    let err = log_only.validate().unwrap_err().to_string();
+    assert!(err.contains("dry_run"), "{err}");
+    let stamp = policy(
+        "p",
+        Scope::Tenant,
+        10,
+        vec![Action::AddHeader {
+            name: "X-Currawong-Scan".into(),
+            value: "x".into(),
+        }],
+    );
+    assert!(stamp.validate().is_err());
 }

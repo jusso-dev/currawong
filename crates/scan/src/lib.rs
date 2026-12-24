@@ -4,10 +4,16 @@
 //! A message is malware if any engine says so. A required engine that cannot
 //! be reached fails closed (defer). File-type and macro checks run in the
 //! parser worker (ADR 0002), never in the daemon, and work without ClamAV.
+//!
+//! `sandbox` detonates attachments in an external sandbox and `llm` asks a
+//! language model about suspected BEC. Both are off by default.
 pub mod clamav;
 pub mod combine;
+mod endpoint;
 pub mod engines;
+pub mod llm;
 pub mod pool;
+pub mod sandbox;
 pub mod urls;
 
 use std::sync::OnceLock;

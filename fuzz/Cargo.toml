@@ -38,6 +38,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "journal_unwrap"
+path = "fuzz_targets/journal_unwrap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mime_parse"
 path = "fuzz_targets/mime_parse.rs"
 test = false
@@ -103,6 +110,20 @@ bench = false
 [[bin]]
 name = "spool_envelope"
 path = "fuzz_targets/spool_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stix_pattern"
+path = "fuzz_targets/stix_pattern.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feed_list"
+path = "fuzz_targets/feed_list.rs"
 test = false
 doc = false
 bench = false

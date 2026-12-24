@@ -310,7 +310,10 @@ pub async fn message(
             .iter()
             .any(|row| row.delivery.as_deref() == Some("delivered") && row.remediated_at.is_none());
     let Some(head) = rows.first().cloned() else {
-        return Err(super::Failed(actor, crate::error::ApiError::NotFound));
+        return Err(super::Failed(
+            Box::new(actor),
+            crate::error::ApiError::NotFound,
+        ));
     };
     Ok(page(&MessagePage {
         ctx: Ctx::new(&actor, "Message", "/messages").done(done.done.as_deref()),

@@ -195,10 +195,13 @@ accept = ["example.test"]
 domain = "example.test"
 next_hop = "127.0.0.1:2526"
 
-# Exchange Server on-premises (2016, 2019 or SE): mailbox_hosts are tried in
-# order, failing over on connect or session errors. TLS is required and the
-# certificate must be valid for tls_cert_name; ca_file adds an internal CA to
-# the WebPKI roots for this route. client_cert and client_key (both or
+# Exchange Server on-premises (2016, 2019 or SE): mailbox_hosts take new
+# messages in turn, failing over on connect or session errors. TLS is required
+# and the certificate must be valid for tls_cert_name; ca_file adds an internal
+# CA to the WebPKI roots for this route. tls_pins, instead of ca_file, accepts
+# only the pinned certificates ("currawongd exchange pin <host>" prints them);
+# list two to rotate. exchange_edge delivers to Edge Transport servers in place
+# of mailbox_hosts. client_cert and client_key (both or
 # neither, opt in; tls.cert is not used) are presented to a domain secure
 # Receive connector and must allow client authentication. Put the Exchange
 # servers' source addresses in that tenant's relay.tenants trusted_cidrs for
@@ -213,8 +216,16 @@ next_hop = "127.0.0.1:2526"
 # mailbox_hosts = ["exch01.agency.example", "exch02.agency.example"]
 # tls_cert_name = "mail.agency.example"
 # ca_file = "/etc/currawong/agency-ca.pem"
+# tls_pins = ["spki-sha256:<64 hex digits>", "cert-sha256:<64 hex digits>"]
+# exchange_edge = { edge_hosts = ["edge01.agency.example"] }
 # client_cert = "/etc/currawong/exchange-client.pem"
 # client_key = "/etc/currawong/exchange-client.key"
+# Hybrid organisations: mail for a mailbox the recipient directory lists as
+# "cloud" goes to exchange_online (the organisation's Microsoft 365 MX host
+# name, always over verified TLS) and all other mail to mailbox_hosts. The
+# tenant's trusted servers may then also pass on mail from outside senders, to
+# the tenant's own domains only. See docs/integrations/exchange-hybrid.md.
+# exchange_online = "agency-example.mail.protection.outlook.com"
 
 # delivery.poll_secs: how often deferred mail is retried.
 # delivery.max_age_days: then a DSN, never to the null sender.
@@ -273,7 +284,16 @@ dnsbl = []
 
 # relay.database: argon2 SMTP AUTH credentials. A login may send only as
 # its own address (when the username is an address) or a listed alias.
-# relay.tenants: trusted CIDRs and the domains that tenant may send as.
+# relay.tenants: trusted CIDRs and the domains that tenant may send as. Do not
+# list Exchange Online's address ranges: every Microsoft 365 customer uses them.
+# relay.tenants.mode: "enforce" (default) or "monitor". In monitor mode
+# verdicts are recorded and exported and nothing acts on them: the tenant's
+# mail is delivered unchanged, malware included.
+# relay.tenants.journal_address: Exchange journal reports sent here are
+# scanned and recorded as monitored mail, and never delivered or answered.
+# Taken only from the tenant's trusted_cidrs and only over TLS. Copies are
+# deleted after quarantine.retention_days. See
+# docs/integrations/exchange-journaling.md.
 [relay]
 database = "/var/lib/currawong/relay.sqlite"
 
@@ -281,6 +301,8 @@ database = "/var/lib/currawong/relay.sqlite"
 id = "example"
 domains = ["example.test"]
 trusted_cidrs = ["10.0.0.0/8"]
+mode = "enforce"
+# journal_address = "journal-example@ingest.currawong.example.test"
 
 # dkim.kek_path: 32-byte AES-GCM key file. Private keys are encrypted at rest.
 # It is created on first use; if it goes missing while keys exist, startup fails.
@@ -379,6 +401,8 @@ forward_domains = []
 #   line; `warn <entry>` shows a warning page instead, `allow <entry>` marks a known
 #   site. Read again when it changes, so a link blocked after delivery is refused at
 #   its next click.
+#   `allow` also keeps threat feeds ([[feeds]]) from blocking a site, in new mail and at
+#   click time.
 # url_rewrite.warn_unknown: links to sites without an `allow` line get the warning page.
 # url_rewrite.click_log: one JSON object per click (time, message id, recipients, link,
 #   action), mode 0600, rotated to <click_log>.1 past click_log_max_bytes. Clicks also go
@@ -492,6 +516,109 @@ message_retention_days = 90
 [recipients]
 validate = false
 
+# feeds: threat intelligence downloads, one [[feeds]] entry each. None by default. See
+#   docs/integrations/threat-feeds.md for ACSC CTIS and every setting.
+# feeds.kind: "taxii" (a TAXII 2.1 collection of STIX indicators), "plain" (one domain,
+#   URL, address or SHA-256 per line) or "csv" (the same, from `column`).
+# feeds.url: https only, except addresses in residency.allowed_cidrs. `{token}` in it is
+#   replaced with the content of token_file.
+# feeds.confidence: 0 to 100, for indicators that do not state one. Listed links and
+#   attachments are quarantined by the default policy pack; a connection is refused only
+#   at reject_confidence or above.
+# [[feeds]]
+# name = "ctis"
+# kind = "taxii"
+# url = "https://taxii.example/api/"
+# collection = "00000000-0000-0000-0000-000000000000"
+# username = "gateway"
+# password_file = "/etc/currawong/ctis.password"
+# client_cert = "/etc/currawong/ctis.pem"
+# client_key = "/etc/currawong/ctis.key"
+# interval_minutes = 60
+# lifetime_days = 30
+# min_confidence = 30
+# reject_confidence = 80
+#
+# [[feeds]]
+# name = "urlhaus"
+# kind = "csv"
+# url = "https://urlhaus-api.abuse.ch/v2/files/exports/{token}/recent.csv"
+# token_file = "/etc/currawong/urlhaus.key"
+# column = 3
+# confidence = 70
+# interval_minutes = 30
+
+# mailboxes: the mailbox platforms behind the gateway. Used to remove mail that turns out
+#   to be malicious after delivery, and to learn which addresses exist. Off until a
+#   platform is listed. Setup: docs/integrations/m365.md, google-workspace.md and
+#   exchange-remediation.md.
+# mailboxes.removal: "quarantine_folder" (a hidden folder in the user's mailbox) or
+#   "recoverable_items". Nothing is deleted for good. Gmail always uses the trash.
+# mailboxes.give_up_hours: a removal that has not worked by then is recorded as failed.
+# mailboxes.sync_hours: time between directory syncs.
+# Secrets come from the named file, or from the sealed store in the state database.
+[mailboxes]
+removal = "quarantine_folder"
+quarantine_folder = "Currawong Quarantine"
+give_up_hours = 72
+sync_hours = 6
+
+# tenant is a relay.tenants id. Graph and Google are global services, so each base URL
+# also needs a [[residency.overrides]] entry; --check-config prints the one to add.
+# [[mailboxes.m365]]
+# tenant = "agency"
+# directory_id = "00000000-0000-0000-0000-000000000000"
+# client_id = "00000000-0000-0000-0000-000000000000"
+# client_secret_file = "/etc/currawong/m365-agency.secret"
+# sync_directory = true
+# vip_group = "executives@agency.example"
+
+# [[mailboxes.google_workspace]]
+# tenant = "agency"
+# admin_user = "currawong-admin@agency.example"
+# service_account_key_file = "/etc/currawong/google-agency.json"
+# sync_directory = true
+# vip_group = "executives@agency.example"
+
+# Exchange Server only, never Exchange Online. In the packaged builds; a plain
+# `cargo build` needs `--features currawongd/ews`.
+# [[mailboxes.exchange_ews]]
+# tenant = "agency"
+# url = "https://mail.agency.example/EWS/Exchange.asmx"
+# username = "AGENCY\\svc-currawong"
+# password_file = "/etc/currawong/ews-agency.secret"
+# ca_file = "/etc/currawong/agency-ca.pem"
+
+# exchange.health: for exchange_onprem routes, check each server up to RCPT TO
+# (no message is sent), and alert when a tenant's mail stops.
+# health.interval_secs: at least 30.
+# health.fail_readiness: answer 503 on /readyz while a server fails. Off, so one
+#   customer's outage does not take a shared gateway out of a load balancer;
+#   /readyz then says "degraded: exchange".
+# health.flow_window_mins: minutes of business hours without mail before the
+#   alert; 0 turns it off. Business hours are Monday to Friday, Sydney time.
+# exchange.callout: ask the Exchange server at RCPT TO whether an address exists,
+#   for these domains only. Prefer importing a recipient list. Mail is refused
+#   only on a clear "no such recipient".
+# callout.cache_secs, negative_cache_secs: how long answers are kept.
+# callout.per_minute, max_concurrent: probes to one domain's servers; beyond
+#   these an address is accepted unchecked.
+# See docs/integrations/exchange-onprem.md.
+[exchange.health]
+enabled = false
+interval_secs = 300
+fail_readiness = false
+flow_window_mins = 120
+business_start_hour = 8
+business_end_hour = 18
+
+[exchange.callout]
+domains = []
+cache_secs = 3600
+negative_cache_secs = 600
+per_minute = 60
+max_concurrent = 4
+
 # events: export to SIEMs (schema in docs/events.md). Every sink is off until configured.
 # Each sink has its own bounded queue; overflow goes to disk (default <spool.dir>/events),
 # then events are dropped and counted. Every destination must pass the residency rules.
@@ -517,3 +644,57 @@ overflow_max_files = 100000
 # [events.wedgetail]
 # url = "https://wedgetail.corp.example/api/ingest/ocsf"
 # token_file = "/etc/currawong/wedgetail.token"
+
+# sandbox: send suspicious attachments to a CAPE v2 sandbox (docs/sandbox.md). Off by default.
+# The files are customer content, so url must pass the residency rules.
+# sandbox.url: root of the CAPE web interface, without /apiv2. https, or http to loopback.
+# sandbox.token_file: CAPE API token. Its user must be allowed to download reports.
+# sandbox.ca_file: PEM file with a private CA, if CAPE's certificate needs one.
+# sandbox.mode: "hold" keeps a message until its results are in; "async" delivers it and
+#   changes the verdict later if a result is malicious.
+# sandbox.max_wait_secs: longest a held message waits (1 to 86400).
+# sandbox.on_no_result: "quarantine" or "deliver" for held mail the sandbox gave no result
+#   for: too slow, down, or unable to run the file.
+# sandbox.poll_secs: seconds between passes that submit files and collect results.
+# sandbox.malicious_score: CAPE malscore (0 to 10) from which a file is malware. A file CAPE
+#   recognises as a malware family always is.
+# sandbox.file_types: any of office, pdf, executable, script and archive.
+# sandbox.max_file_bytes: larger files are not sent (policy flag sandbox.skipped).
+# sandbox.max_files_per_message: a message with more is handled as on_no_result says.
+# sandbox.max_queue_bytes: disk space for files not submitted yet, in <spool.dir>/sandbox.
+# sandbox.cache_hours: how long a clean result is reused for the same file (1 to 720).
+[sandbox]
+enabled = false
+# url = "https://cape.corp.example"
+# token_file = "/etc/currawong/cape.token"
+# ca_file = "/etc/currawong/internal-ca.pem"
+mode = "hold"
+max_wait_secs = 900
+on_no_result = "quarantine"
+poll_secs = 15
+malicious_score = 7.0
+file_types = ["office", "pdf", "executable", "script", "archive"]
+max_file_bytes = 33554432
+max_files_per_message = 10
+max_queue_bytes = 1073741824
+cache_hours = 168
+
+# llm: ask a language model about inbound mail that already looks like business email
+# compromise (docs/llm.md). Off by default. A redacted extract leaves the gateway, so url must
+# pass the residency rules. The answer can only raise the BEC score.
+# llm.url: base URL of an OpenAI-compatible API. https, or http to loopback.
+# llm.api_key_file: leave out for a server that needs no key.
+# llm.min_score: only mail with at least this BEC score is sent.
+# llm.weight: added to the BEC score when the model says BEC.
+# llm.min_confidence: less certain answers are ignored.
+# llm.timeout_secs: 1 to 30. After that the message goes on without an answer.
+[llm]
+enabled = false
+# url = "https://llm.corp.example/v1"
+# model = "your-model"
+# api_key_file = "/etc/currawong/llm.key"
+# ca_file = "/etc/currawong/internal-ca.pem"
+min_score = 0.3
+weight = 0.3
+min_confidence = 0.7
+timeout_secs = 5

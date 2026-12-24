@@ -21,6 +21,14 @@ pub struct Hop {
     pub canonical: Option<String>,
 }
 
+/// `host:port`, which tells apart two servers behind one name.
+impl std::fmt::Display for Hop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let port = self.addrs.first().map_or(25, SocketAddr::port);
+        write!(f, "{}:{port}", self.host)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     pub hops: Vec<Hop>,
@@ -61,7 +69,10 @@ pub fn valid_domain(name: &str) -> bool {
 }
 
 /// A route a tenant set for itself reaches public addresses only.
-fn public_hops(domain: &str, mut hops: Vec<Hop>) -> Result<Vec<Hop>, RouteError> {
+fn approved_hops(domain: &str, mut hops: Vec<Hop>, cfg: &Config) -> Result<Vec<Hop>, RouteError> {
+    if cfg.delivery.allow_private_mx || cfg.live().route_vetted(domain) {
+        return Ok(hops);
+    }
     for hop in &mut hops {
         hop.addrs.retain(|addr| is_public(&addr.ip()));
     }
@@ -83,17 +94,17 @@ pub async fn resolve_route(
     let domain_l = normalise(domain);
     if let Some(route) = cfg.live().route_for(&domain_l) {
         let hops = match &route.platform {
-            // One hop per Mailbox server, in order. A server whose name does
+            // One hop per Mailbox or Edge server. A server whose name does
             // not resolve is skipped, with a warning; delivery fails over to
             // the next.
-            Some(MailboxPlatform::ExchangeOnPrem { mailbox_hosts, .. }) => {
+            Some(platform @ MailboxPlatform::ExchangeOnPrem { .. }) => {
                 let mut hops = Vec::new();
                 let mut last = None;
-                for host in mailbox_hosts {
+                for host in platform.delivery_hosts() {
                     match resolve_hop(host, dns).await {
                         Ok(hop) => hops.push(hop),
                         Err(err) => {
-                            tracing::warn!(domain = %domain_l, %host, ?err, "Exchange Mailbox server skipped");
+                            tracing::warn!(domain = %domain_l, %host, ?err, "Exchange server skipped");
                             last = Some(err);
                         }
                     }
@@ -105,13 +116,8 @@ pub async fn resolve_route(
             }
             _ => vec![resolve_hop(&route.next_hop, dns).await?],
         };
-        let hops = if cfg.delivery.allow_private_mx || cfg.live().route_vetted(&domain_l) {
-            hops
-        } else {
-            public_hops(&domain_l, hops)?
-        };
         return Ok(Route {
-            hops,
+            hops: approved_hops(&domain_l, hops, cfg)?,
             via_mx: false,
             mx_secure: false,
             platform: route.platform.clone(),
@@ -200,6 +206,26 @@ pub async fn resolve_route(
     })
 }
 
+/// The Exchange Online half of a hybrid route.
+pub async fn resolve_online_route(
+    domain: &str,
+    cfg: &Config,
+    dns: &dyn DnsLookup,
+) -> Result<Route, RouteError> {
+    let route = cfg.live().route_for(domain);
+    let host = route
+        .as_ref()
+        .and_then(|route| route.exchange_online())
+        .ok_or_else(|| RouteError::Temp(format!("4.3.5 {domain} is not a hybrid route")))?;
+    let hops = vec![resolve_hop(host, dns).await?];
+    Ok(Route {
+        hops: approved_hops(domain, hops, cfg)?,
+        via_mx: false,
+        mx_secure: false,
+        platform: Some(MailboxPlatform::M365),
+    })
+}
+
 /// Addresses an MX answer may point at. Loopback, private, link-local and
 /// other special ranges are refused so DNS cannot aim delivery inward.
 pub fn is_public(ip: &IpAddr) -> bool {
@@ -258,7 +284,7 @@ pub fn is_public(ip: &IpAddr) -> bool {
     }
 }
 
-async fn resolve_hop(next_hop: &str, dns: &dyn DnsLookup) -> Result<Hop, RouteError> {
+pub(crate) async fn resolve_hop(next_hop: &str, dns: &dyn DnsLookup) -> Result<Hop, RouteError> {
     if let Ok(addr) = next_hop.parse::<SocketAddr>() {
         return Ok(Hop {
             host: addr.ip().to_string(),

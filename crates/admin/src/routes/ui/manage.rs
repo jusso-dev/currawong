@@ -688,7 +688,6 @@ struct TenantPage {
     tenant: Tenant,
     networks: String,
     branding: currawong_store::Branding,
-    text_colour: &'static str,
     inherited: bool,
     has_logo: bool,
     can_write: bool,
@@ -709,7 +708,6 @@ pub async fn tenant(
     Ok(page(&TenantPage {
         ctx: Ctx::new(&actor, tenant.name.clone(), "/tenants").done(at.done.as_deref()),
         networks: tenant.trusted_cidrs.join("\n"),
-        text_colour: look.branding.text_colour(),
         has_logo: look.branding.logo.is_some(),
         branding: look.branding,
         inherited: look.inherited,
@@ -790,7 +788,7 @@ pub async fn save_branding(
 pub async fn logo(State(state): State<AppState>, actor: Actor, Path(id): Path<String>) -> Page {
     let look = tenants::look(&state, &actor, &id).await.on(&actor)?;
     let Some(logo) = look.branding.logo else {
-        return Err(super::Failed(actor, ApiError::NotFound));
+        return Err(super::Failed(Box::new(actor), ApiError::NotFound));
     };
     Ok(([(header::CONTENT_TYPE, logo.media_type)], logo.bytes).into_response())
 }

@@ -1,5 +1,7 @@
 //! Run the pipeline before delivery. Unscanned mail is never handed to the deliverer.
-use currawong_core::{config::Config, Direction, MessageId, ScanReport, TlsRequirement, Verdict};
+use currawong_core::{
+    config::Config, Direction, MessageId, ScanReport, TlsRequirement, Verdict, SANDBOX_PENDING,
+};
 use currawong_integrations::export::{self, Event};
 use currawong_policy::{canonical_domain, Action, Decision};
 use currawong_quarantine::{Hold, QuarantineStore, RELEASE_HAM_PIPELINE, RELEASE_PIPELINE};
@@ -11,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::{io::Cursor, path::PathBuf};
 use time::OffsetDateTime;
 
-use crate::{encrypt, pipeline::Pipeline};
+use crate::{encrypt, journal, pipeline::Pipeline, stamp::Relayed};
 
 /// A copy made from a split plan and not yet acted on. Neither classified
 /// nor delivered; the original's retry finishes it.
@@ -43,6 +45,40 @@ struct Plan {
     /// Spam score, kept on quarantine index rows.
     #[serde(default)]
     score: Option<f64>,
+    /// Our headers for copies to tenants in monitor mode, whose body is
+    /// never rewritten.
+    #[serde(default)]
+    monitor_headers: Vec<String>,
+    /// Scanned on an earlier pass. `headers` holds the stamp that says so,
+    /// and no new one is issued.
+    #[serde(default)]
+    relayed: bool,
+}
+
+impl Plan {
+    /// Deliver a message on the verdict of an earlier pass.
+    fn relayed(env: &Envelope, stamp: Relayed) -> Self {
+        let decide = |rcpt: &String| Decision {
+            recipient: rcpt.clone(),
+            tenant_id: Some(stamp.tenant_id.clone()),
+            verdict: Verdict::Deliver,
+            actions: Vec::new(),
+            enforced: Vec::new(),
+            matched: Vec::new(),
+            explanation: vec![format!("already scanned as {}: deliver", stamp.first_id)],
+            monitor: false,
+        };
+        Self {
+            groups: vec![env.rcpt_to.iter().map(decide).collect()],
+            headers: vec![stamp.header],
+            relayed: true,
+            bounce: false,
+            rewritten: false,
+            history_sender: None,
+            score: None,
+            monitor_headers: Vec::new(),
+        }
+    }
 }
 
 /// One failing message is logged and skipped; it does not stall the rest.
@@ -64,11 +100,11 @@ pub async fn classify_pending(
     let now = OffsetDateTime::now_utc();
     let due = incoming
         .into_iter()
-        .filter(|env| pending_scan(env) || is_release(env))
+        .filter(|env| pending_scan(env) || is_release(env) || journal::is_journal(env))
         .chain(
             deferred
                 .into_iter()
-                .filter(|env| env.pipeline == "scan_defer")
+                .filter(|env| env.pipeline == "scan_defer" || journal::is_journal(env))
                 .filter(|env| env.next_attempt_at.is_none_or(|when| when <= now))
                 .map(|mut env| {
                     env.state = SpoolState::Deferred;
@@ -80,7 +116,12 @@ pub async fn classify_pending(
     futures::stream::iter(due)
         .for_each_concurrent(parallel, |env| async move {
             let id = env.id.clone();
-            if let Err(err) = classify_one(spool, pipeline, quarantine, env).await {
+            let result = if journal::is_journal(&env) {
+                journal::process(spool, pipeline, env).await
+            } else {
+                classify_one(spool, pipeline, quarantine, env).await
+            };
+            if let Err(err) = result {
                 tracing::error!(%id, %err, "classification failed");
             }
         })
@@ -118,6 +159,9 @@ async fn deliver_released(
         .released_item(&env)
         .map_err(|err| err.to_string())?
         .ok_or("quarantine item of this release not found")?;
+    if let Some(sandbox) = &pipeline.sandbox {
+        sandbox.copied(&item.message_id, env.id.as_str()).await;
+    }
     let raw = spool
         .read_body(&env.id)
         .await
@@ -195,6 +239,13 @@ async fn classify_one(
     quarantine: &QuarantineStore,
     mut env: Envelope,
 ) -> Result<(), String> {
+    // Held for the sandbox: scanning again before its results are in would
+    // only repeat the work.
+    if let (Some(sandbox), "scan_defer") = (&pipeline.sandbox, env.pipeline.as_str()) {
+        if sandbox.waiting(env.id.as_str()).await {
+            return Ok(());
+        }
+    }
     let raw = spool
         .read_body(&env.id)
         .await
@@ -215,13 +266,16 @@ async fn classify_one(
         _ => raw,
     };
     let raw = pipeline.strip_spooled(&raw, body_path.as_deref()).await?;
+    let (raw, relayed) = pipeline
+        .take_stamps(&env, raw, body_path.as_deref())
+        .await?;
     let plan_path = plan_path(spool, &env.id);
     let mut bimi_auth = None;
     // The body delivered copies get when links were rewritten. Quarantine
     // and bounces keep the original.
     let mut rewritten_body = None;
-    let plan = match tokio::fs::read(&plan_path).await {
-        Ok(bytes) => {
+    let plan = match (tokio::fs::read(&plan_path).await, relayed) {
+        (Ok(bytes), _) => {
             let plan: Plan = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
             if plan.rewritten {
                 // Every recipient of the plan, as on the first pass, though
@@ -238,7 +292,8 @@ async fn classify_one(
             }
             plan
         }
-        Err(_) => {
+        (Err(_), Some(stamp)) => Plan::relayed(&env, stamp),
+        (Err(_), None) => {
             let (report, decision, rewritten) = pipeline
                 .assess_for_delivery(&env, &raw, body_path.as_deref())
                 .await;
@@ -251,8 +306,8 @@ async fn classify_one(
             let delivers = groups
                 .iter()
                 .flatten()
-                .any(|d| matches!(d.verdict, Verdict::Deliver));
-            if delivers {
+                .any(|d| matches!(d.applied(), Verdict::Deliver));
+            if groups.iter().flatten().any(takes_rewritten) {
                 rewritten_body = rewritten;
             }
             let headers = if !delivers {
@@ -267,7 +322,10 @@ async fn classify_one(
                     Err(reason) => {
                         tracing::error!(id = %env.id, %reason, "outbound signing failed, deferring");
                         for d in groups.iter_mut().flatten() {
-                            if matches!(d.verdict, Verdict::Deliver) {
+                            if matches!(d.applied(), Verdict::Deliver) {
+                                // Not a verdict on the mail, so not one
+                                // monitor mode may only record.
+                                d.monitor = false;
                                 d.verdict = Verdict::Defer {
                                     reason: reason.clone(),
                                 };
@@ -278,6 +336,11 @@ async fn classify_one(
                 }
             };
             let plan = Plan {
+                monitor_headers: match env.direction {
+                    Direction::Inbound => pipeline.auth_headers(&env, &report),
+                    Direction::Outbound => headers.clone(),
+                },
+                relayed: false,
                 headers,
                 bounce: bounce_allowed(&env, &report, &raw),
                 history_sender: pipeline.history_sender(&env, &raw, &report),
@@ -315,6 +378,9 @@ async fn classify_one(
             let mut sorted = rcpts.clone();
             sorted.sort();
             let id = derived_id(&env.id, &sorted.join("\n"));
+            if let Some(sandbox) = &pipeline.sandbox {
+                sandbox.copied(env.id.as_str(), id.as_str()).await;
+            }
             if let Ok(existing) = spool.load(&id).await {
                 // A crash between making the copy and acting on it left it
                 // marked `split`: finish it from the plan. It is never
@@ -334,8 +400,8 @@ async fn classify_one(
             copy.pipeline = SPLIT.into();
             narrow(&mut copy, &rcpts);
             tracing::info!(id = %env.id, split = %copy.id, "recipients differ, message split");
-            let body = match (&rewritten_body, &group[0].verdict) {
-                (Some(rewritten), Verdict::Deliver) => rewritten.clone(),
+            let body = match &rewritten_body {
+                Some(rewritten) if takes_rewritten(&group[0]) => rewritten.clone(),
                 _ => raw.clone(),
             };
             spool
@@ -353,8 +419,9 @@ async fn classify_one(
         let _ = tokio::fs::remove_file(&plan_path).await;
     }
     let id = env.id.clone();
-    let quarantined = matches!(plan.groups[0][0].verdict, Verdict::Quarantine { .. });
-    let rewritten = rewritten_body.as_deref();
+    let first = &plan.groups[0][0];
+    let quarantined = matches!(first.applied(), Verdict::Quarantine { .. });
+    let rewritten = rewritten_body.as_deref().filter(|_| takes_rewritten(first));
     act(
         spool,
         quarantine,
@@ -376,6 +443,11 @@ async fn classify_one(
     Ok(())
 }
 
+/// Delivered copies carry rewritten links. Monitored mail is left as it came.
+fn takes_rewritten(decision: &Decision) -> bool {
+    !decision.monitor && matches!(decision.verdict, Verdict::Deliver)
+}
+
 /// `rewritten` replaces the spool body when the message is delivered.
 #[allow(clippy::too_many_arguments)]
 async fn act(
@@ -394,7 +466,11 @@ async fn act(
     tracing::info!(id = %env.id, explanation = %decision.explanation.join("; "), "policy decision");
     // Replace, never extend: a re-evaluated deferred message must not
     // carry a second set of our headers.
-    env.prepend_headers = plan.headers.clone();
+    env.prepend_headers = if decision.monitor {
+        plan.monitor_headers.clone()
+    } else {
+        plan.headers.clone()
+    };
     let finish = |env: &Envelope| {
         let id = env.id.clone();
         async move {
@@ -404,10 +480,14 @@ async fn act(
                 .map_err(|err| err.to_string())
         }
     };
-    // A message the scanner keeps deferring is held rather than retried forever.
+    // A message the scanner keeps deferring is held rather than retried
+    // forever. Waiting for the sandbox is not a failed scan, and has its own
+    // limit (`sandbox.max_wait_secs`).
     let capped;
-    let verdict = match &decision.verdict {
-        Verdict::Defer { reason } if env.attempts >= cfg.scanner.max_scan_deferrals => {
+    let verdict = match decision.applied() {
+        Verdict::Defer { reason }
+            if !waits_for_sandbox(decision) && env.attempts >= cfg.scanner.max_scan_deferrals =>
+        {
             capped = Verdict::Quarantine {
                 reason: format!("scan deferred {} times: {reason}", env.attempts),
             };
@@ -448,6 +528,10 @@ async fn act(
                     .map_err(|err| format!("could not store rewritten links: {err}"))?;
             }
             apply_actions(&mut env, decision, cfg, raw);
+            if !plan.relayed {
+                let stamp = pipeline.stamp(spool, &env, decision, &recipients).await;
+                env.prepend_headers.extend(stamp);
+            }
             env.pipeline = "deliver".into();
             // Logged before the envelope says `deliver`: from then on the
             // delivery loop may finish it, and its result needs these rows.
@@ -460,8 +544,13 @@ async fn act(
         }
         Verdict::Defer { reason } => {
             env.pipeline = "scan_defer".into();
-            env.attempts = env.attempts.saturating_add(1);
-            env.next_attempt_at = Some(OffsetDateTime::now_utc() + time::Duration::minutes(5));
+            let wait = if waits_for_sandbox(decision) {
+                std::time::Duration::from_secs(cfg.sandbox.poll_secs)
+            } else {
+                env.attempts = env.attempts.saturating_add(1);
+                std::time::Duration::from_secs(300)
+            };
+            env.next_attempt_at = Some(OffsetDateTime::now_utc() + wait);
             tracing::info!(id = %env.id, %reason, "scan deferred");
             spool.update(&env).await.map_err(|err| err.to_string())?;
             if env.state != SpoolState::Deferred {
@@ -540,7 +629,16 @@ async fn act(
     Ok(())
 }
 
-/// The event for a verdict applied to `recipients`.
+/// The floor deferred this message until the sandbox has results. Told by the
+/// floor rule, not the reason: a policy may be named `sandbox_pending` too,
+/// but policy ids cannot contain a colon.
+fn waits_for_sandbox(decision: &Decision) -> bool {
+    let rule = format!("floor:{SANDBOX_PENDING}");
+    decision.matched.iter().any(|matched| matched.id == rule)
+}
+
+/// The event for a verdict applied to `recipients` or, in monitor mode, the
+/// one that would have been.
 fn verdict_event(
     env: &Envelope,
     decision: &Decision,
@@ -553,8 +651,13 @@ fn verdict_event(
         env.direction,
         &env.mail_from,
         recipients,
-        verdict,
+        if decision.monitor {
+            &decision.verdict
+        } else {
+            verdict
+        },
     )
+    .with_monitor(decision.monitor)
 }
 
 /// What became of a message the encrypt step finished: mail that could not

@@ -16,20 +16,22 @@ Every event is a JSON object with these common fields and a `type` tag.
 
 | `type` | Fields |
 | --- | --- |
-| `message_verdict` | `message_id`, `direction` (`inbound` or `outbound`), `mail_from`, `rcpt_to` (array), `verdict` (`deliver`, `quarantine`, `reject`, `discard` or `defer`), `reason` (optional) |
+| `message_verdict` | `message_id`, `direction` (`inbound` or `outbound`), `mail_from`, `rcpt_to` (array), `verdict` (`deliver`, `quarantine`, `reject`, `discard` or `defer`), `reason` (optional), `monitor` (boolean, present only when `true`; see below) |
 | `url_click` | `message_id`, `recipient` (the copy's recipients, comma separated; empty when there were too many), `url`, `action` (`allowed`, `warned` or `blocked`) |
 | `quarantine_release` | `message_id`, `released_by`, `rcpt_to` (array) |
 | `admin_action` | `actor`, `action`, `target` |
 | `verdict_changed` | `message_id`, `from`, `to`, `changed_by` |
-| `message_remediated` | `message_id`, `mail_from`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
+| `message_remediated` | `message_id`, `mail_from`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`; `none` when the job failed before one was chosen), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
 | `routing_loop` | `mail_from`, `rcpt_to` (array), `remote_ip`, `own_hops`, `total_hops` |
-| `exchange_health_changed` | `host`, `healthy` (boolean), `detail` |
+| `exchange_health_changed` | `host` (the server as configured, or `inbound-flow` or `outbound-flow` when a tenant's mail stops), `healthy` (boolean; false also when the certificate expires within 30 or 7 days), `detail` |
 
 Example:
 
 ```json
 {"schema":"currawong.event.v1","id":"01JA0000000000000000000001","time":"2026-10-17T00:00:00Z","tenant_id":"tenant-a","type":"message_verdict","message_id":"01JA00000000000000000000M1","direction":"inbound","mail_from":"billing@example.net","rcpt_to":["ap@example.com.au"],"verdict":"quarantine","reason":"malware"}
 ```
+
+`"monitor": true` marks a verdict that was recorded and not applied: the tenant is in monitor mode, or the message is an Exchange journal copy (`docs/integrations/exchange-journaling.md`). `verdict` is then what would have happened. Monitored mail was delivered, so do not count it as blocked. A journal report that could not be read has the verdict `unreadable`, which only occurs with `monitor`.
 
 New fields may be added to v1. Consumers must ignore fields they do not know. Removing or renaming a field needs `currawong.event.v2`.
 
@@ -44,6 +46,7 @@ CEF severity (0 to 10) is the base. Syslog and OCSF severities are derived from 
 | verdict `discard` | 5 | 5 notice | 3 |
 | verdict `quarantine` | 7 | 4 warning | 4 |
 | verdict `reject` | 8 | 4 warning | 4 |
+| monitored verdicts | as the verdict; `unreadable` 5 | as the verdict; 5 notice | as the verdict; 3 |
 | `url_click` blocked / allowed | 7 / 3 | 4 / 6 | 4 / 2 |
 | `quarantine_release`, `verdict_changed` | 5 | 5 notice | 3 |
 | `admin_action` | 3 | 6 informational | 2 |
@@ -64,6 +67,7 @@ Header fields escape `\` and `|`, and line breaks become spaces. Extension value
 | `tenant_id` | `cs1` (`cs1Label=tenant`) |
 | `message_id` | `cs2` (`cs2Label=messageId`) |
 | `verdict`, `action`, `to` | `act` (`release` for a quarantine release) |
+| `verdict` with `monitor` | `act=monitor`, and the verdict in `cs5` (`cs5Label=wouldBeVerdict`) |
 | `mail_from`, `released_by`, `actor`, `changed_by` | `suser` |
 | `rcpt_to` (comma separated), `recipient` | `duser` |
 | `direction` | `deviceDirection` (0 inbound, 1 outbound) |
@@ -104,7 +108,7 @@ Wedgetail's ingest API could not be checked for this release (see `docs/VALIDATI
 
 | Event | OCSF class | `activity_id` | `disposition_id` |
 | --- | --- | --- | --- |
-| `message_verdict` | Email Activity (4009) | 3 Scan | deliver 1 Allowed, reject 2 Blocked, quarantine 3 Quarantined, discard 6 Dropped, defer 14 Delayed |
+| `message_verdict` | Email Activity (4009) | 3 Scan | deliver 1 Allowed, reject 2 Blocked, quarantine 3 Quarantined, discard 6 Dropped, defer 14 Delayed; 17 Logged for every verdict with `monitor` |
 | `verdict_changed` | Email Activity (4009) | 99 Other | from the new verdict |
 | `quarantine_release` | Email Activity (4009) | 99 Other | 9 Restored |
 | `url_click` | Email URL Activity (4012) | 3 Scan | blocked 2, allowed 1 |
@@ -165,6 +169,10 @@ token_file = "/etc/currawong/wedgetail.token"
 
 | Event | Emitted by |
 | --- | --- |
-| `message_verdict` | The scheduler, after each verdict is applied (deliver, quarantine hold, reject, discard, defer). Split messages emit one per recipient group |
+| `message_verdict` | The scheduler, after each verdict is applied (deliver, quarantine hold, reject, discard, defer). Split messages emit one per recipient group. For monitored mail and journal copies, with `monitor`, after the would-be verdict is recorded |
+| `routing_loop` | The SMTP session, when it refuses a message with `554 5.4.6` |
+| `exchange_health_changed` | The Exchange health monitor (`exchange.health`), when a server's state or a tenant's mail flow changes |
 | `admin_action` | `policy.reload` when the policy files or database change. Actor is `policy-store` until the admin API exists |
-| `quarantine_release`, `url_click`, `verdict_changed`, other admin actions | Not yet: release, click-time protection and the admin API are not built. TODO hooks are in `crates/quarantine`, `crates/scan/src/url_rewrite.rs` and `crates/admin` |
+| `verdict_changed` | `currawong_integrations::remediation`, when a sandbox result (`docs/sandbox.md`) changes the verdict on mail already handed to delivery, or an administrator removes delivered mail. `changed_by` is `sandbox` or their address. One per tenant |
+| `message_remediated` | The same, once per recipient when a removal is finished: `removed`, `not_found` or `failed` |
+| `quarantine_release`, `url_click`, other admin actions | Not yet: release, click-time protection and the admin API are not built. TODO hooks are in `crates/quarantine`, `crates/scan/src/url_rewrite.rs` and `crates/admin` |

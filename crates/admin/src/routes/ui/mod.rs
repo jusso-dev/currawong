@@ -206,8 +206,8 @@ pub fn error_page(actor: Option<&Actor>, err: &ApiError) -> Response {
     with_status(err.status(), &page)
 }
 
-/// An error on a page for `actor`.
-pub struct Failed(pub Actor, pub ApiError);
+/// An error on a page for the actor.
+pub struct Failed(pub Box<Actor>, pub ApiError);
 
 impl IntoResponse for Failed {
     fn into_response(self) -> Response {
@@ -224,7 +224,7 @@ pub trait For<T> {
 
 impl<T> For<T> for Result<T, ApiError> {
     fn on(self, actor: &Actor) -> Result<T, Failed> {
-        self.map_err(|err| Failed(actor.clone(), err))
+        self.map_err(|err| Failed(Box::new(actor.clone()), err))
     }
 }
 
@@ -258,7 +258,7 @@ pub fn grouped(count: i64) -> String {
     let digits = count.unsigned_abs().to_string();
     let mut out = String::new();
     for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at) % 3 == 0 {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);

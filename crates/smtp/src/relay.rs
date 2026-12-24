@@ -55,6 +55,28 @@ pub struct Tenant {
     pub cidrs: Vec<IpNet>,
 }
 
+/// The tenant whose trusted networks hold `ip`, by the narrowest network, as
+/// [`Relay::tenant_for_ip`] picks it when the message arrives. For the
+/// pipeline, which has the configuration and not the relay. A network that
+/// does not parse matches nothing; `Relay::open` refuses it at startup.
+pub fn trusted_tenant(tenants: &[TenantConfig], ip: IpAddr) -> Option<&TenantConfig> {
+    let ip = ip.to_canonical();
+    let narrowest = |tenant: &TenantConfig| {
+        tenant
+            .trusted_cidrs
+            .iter()
+            .filter_map(|cidr| cidr.parse::<IpNet>().ok())
+            .filter(|net| net.contains(&ip))
+            .map(|net| net.prefix_len())
+            .max()
+    };
+    tenants
+        .iter()
+        .filter_map(|tenant| Some((narrowest(tenant)?, tenant)))
+        .max_by_key(|(prefix, _)| *prefix)
+        .map(|(_, tenant)| tenant)
+}
+
 pub struct Relay {
     tenants: Vec<Tenant>,
     /// Tenants and domains added while running.
@@ -143,6 +165,15 @@ impl Relay {
     pub fn with_live(mut self, live: LiveHandle) -> Self {
         self.live = live;
         self
+    }
+
+    /// `ip` is in the tenant's own trusted networks.
+    pub fn trusts(&self, tenant_id: &str, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        self.tenants
+            .iter()
+            .filter(|tenant| tenant.id == tenant_id)
+            .any(|tenant| tenant.cidrs.iter().any(|net| net.contains(&ip)))
     }
 
     /// The tenant whose trusted network holds `ip`: the longest prefix, and

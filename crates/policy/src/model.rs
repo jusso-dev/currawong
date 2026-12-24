@@ -158,6 +158,9 @@ pub enum Action {
     RequireTls,
     /// Deliver only over DANE-verified STARTTLS, else defer.
     RequireDane,
+    /// What this action would have been, had the tenant not been in monitor
+    /// mode. Only evaluation makes these: a policy uses `dry_run` instead.
+    LogOnly(Box<Action>),
 }
 
 fn default_reject_code() -> u16 {
@@ -194,7 +197,7 @@ pub struct Policy {
     #[serde(default, skip_serializing_if = "is_false")]
     pub mandatory: bool,
     /// Platform global policies only: floor rules (`malware`, `scan-deferred`,
-    /// `scan-failed`) that do not apply to mail this policy matches.
+    /// `scan-failed`, `sandbox_pending`) that do not apply to mail this policy matches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub override_floor: Vec<String>,
     #[serde(default)]
@@ -231,10 +234,17 @@ const PROTECTED_HEADERS: &[&str] = &[
     "subject",
     "date",
     "message-id",
+    // Says that this gateway has already scanned the message.
+    "x-currawong-scan",
 ];
 
 /// Floor rule ids, in the order the engine applies them.
-pub const FLOOR_RULES: [&str; 3] = ["malware", "scan-deferred", "scan-failed"];
+pub const FLOOR_RULES: [&str; 4] = [
+    "malware",
+    "scan-deferred",
+    "scan-failed",
+    currawong_core::SANDBOX_PENDING,
+];
 
 /// Policy ids and queue names appear in logs, headers and the quarantine index.
 pub fn valid_name(name: &str) -> bool {
@@ -317,6 +327,9 @@ impl Policy {
                 }
                 Action::Reject { code } if !(500..600).contains(code) => {
                     return bad(format!("reject code {code} must be 5xx"));
+                }
+                Action::LogOnly(_) => {
+                    return bad("log_only is set by monitor mode; use dry_run = true".into());
                 }
                 // Refused rather than silently ignored: delivery cannot carry it out yet.
                 Action::Banner(_) => {

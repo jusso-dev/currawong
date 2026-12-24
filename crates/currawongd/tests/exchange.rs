@@ -45,12 +45,15 @@ fn config(dir: &Path) -> Config {
             ca_file: None,
             client_cert: None,
             client_key: None,
+            exchange_edge: None,
+            tls_pins: Vec::new(),
         }),
     }];
     cfg.relay.tenants = vec![TenantConfig {
         id: "agency".into(),
         domains: vec!["agency.example".into()],
         trusted_cidrs: vec!["192.0.2.25/32".into(), "192.0.2.26/32".into()],
+        ..Default::default()
     }];
     cfg
 }

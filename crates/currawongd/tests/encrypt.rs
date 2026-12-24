@@ -7,7 +7,7 @@ use currawong_core::{
 };
 use currawong_dlp::encrypt::{PortalStore, Route};
 use currawong_policy::{default_pack, Action, Condition, Policy, PolicySet, Scope};
-use currawong_quarantine::{EncryptMode, LinkAction, Principal, QuarantineStore, Role};
+use currawong_quarantine::{EncryptMode, LinkAction, Principal, QuarantineStore};
 use currawong_spool::{Envelope, Spool, SpoolState};
 use currawongd::{classify_pending, Pipeline, SpoolMailer};
 use std::{io::Cursor, sync::Arc};
@@ -85,6 +85,7 @@ impl Harness {
             id: "t1".into(),
             domains: vec!["example.test".into()],
             trusted_cidrs: Vec::new(),
+            ..Default::default()
         }];
         edit(&mut cfg, dir.path());
         let spool = Spool::open(&cfg.spool.dir).await.unwrap();

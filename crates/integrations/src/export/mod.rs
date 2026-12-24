@@ -12,7 +12,7 @@ pub mod webhook;
 pub mod wedgetail;
 
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 
 pub use bus::{BusOptions, EventBus};
 pub use currawong_core::config::EventsConfig;

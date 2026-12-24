@@ -9,7 +9,7 @@ pub mod spam;
 use bec::{BecContext, Lexicon, SenderHistory};
 use currawong_core::{
     config::{ClassifyConfig, Config},
-    directory::{CsvDirectory, Directory},
+    directory::{CsvDirectory, Directory, StaffDirectory},
     BecReport, LookalikeFinding, SpamReport,
 };
 use lookalike::Protected;
@@ -80,6 +80,7 @@ pub struct Classifier {
     protected: Protected,
     spam: SpamClassifier,
     directory: Option<Arc<dyn Directory>>,
+    staff: Arc<StaffDirectory>,
     history: Option<SenderHistory>,
 }
 
@@ -102,11 +103,10 @@ impl Classifier {
         allowed.extend(cfg.classify.allowed_domains.iter().cloned());
         let rules = loaded.rules;
         let directory = match &cfg.classify.directory_csv {
-            Some(path) => Some(
-                CsvDirectory::load(path)
-                    .map_err(|err| ClassifyError::Directory(err.to_string()))?,
-            ),
-            None => None,
+            Some(path) => {
+                CsvDirectory::load(path).map_err(|err| ClassifyError::Directory(err.to_string()))?
+            }
+            None => CsvDirectory::default(),
         };
         let history = match SenderHistory::open(&cfg.classify.history_database) {
             Ok(history) => Some(history),
@@ -115,11 +115,11 @@ impl Classifier {
                 None
             }
         };
-        let mut classifier =
-            Self::new(&protected, SpamClassifier { bayes, rules }).with_allowed(&allowed);
-        if let Some(directory) = directory {
-            classifier = classifier.with_directory(Arc::new(directory));
-        }
+        let staff = Arc::new(StaffDirectory::new(directory));
+        let mut classifier = Self::new(&protected, SpamClassifier { bayes, rules })
+            .with_allowed(&allowed)
+            .with_directory(Arc::clone(&staff) as Arc<dyn Directory>);
+        classifier.staff = staff;
         if let Some(history) = history {
             classifier = classifier.with_history(history);
         }
@@ -131,8 +131,15 @@ impl Classifier {
             protected: Protected::new(protected),
             spam,
             directory: None,
+            staff: Arc::default(),
             history: None,
         }
+    }
+
+    /// The staff directory [`Self::from_config`] set up, for directory sync
+    /// to add people to.
+    pub fn staff(&self) -> Arc<StaffDirectory> {
+        Arc::clone(&self.staff)
     }
 
     pub fn with_directory(mut self, directory: Arc<dyn Directory>) -> Self {

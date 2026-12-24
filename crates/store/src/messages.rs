@@ -51,7 +51,8 @@ pub struct NewMessage<'a> {
     pub subject: &'a str,
     /// The `Message-ID` header, with its angle brackets.
     pub internet_message_id: &'a str,
-    /// `deliver`, `quarantine`, `reject`, `discard` or `defer`.
+    /// `deliver`, `quarantine`, `reject`, `discard` or `defer`, or
+    /// `unreadable` for a journal report whose original could not be read.
     pub verdict: &'a str,
     pub reason: &'a str,
     /// The tenant is in monitor mode: the verdict was recorded, not applied.
@@ -76,7 +77,8 @@ pub struct MessageRow {
     pub score: Option<f64>,
     pub received_at: i64,
     pub decided_at: i64,
-    /// `delivered`, `temp`, `perm` or `bounced`. `None` until delivery is tried.
+    /// `delivered`, `temp`, `perm`, `bounced`, or `recalled` when the verdict
+    /// changed first. `None` until delivery is tried.
     pub delivery: Option<String>,
     pub delivery_detail: String,
     pub delivered_at: Option<i64>,
@@ -207,6 +209,28 @@ impl MessageLog {
         })
     }
 
+    /// [`Self::set_verdict`] for some of the message's recipients.
+    pub fn set_verdict_for(
+        &self,
+        id: &str,
+        recipients: &[String],
+        verdict: &str,
+        reason: &str,
+    ) -> Result<usize> {
+        self.db.with(|conn| {
+            let tx = conn.transaction()?;
+            let mut changed = 0;
+            for recipient in recipients {
+                changed += tx.execute(
+                    "UPDATE messages SET verdict = ?3, reason = ?4 WHERE id = ?1 AND recipient = ?2",
+                    params![id, normalise(recipient), verdict, clip(reason)],
+                )?;
+            }
+            tx.commit()?;
+            Ok(changed)
+        })
+    }
+
     pub fn remediated(&self, id: &str, recipient: &str) -> Result<()> {
         self.db.with(|conn| {
             conn.execute(
@@ -296,7 +320,8 @@ impl MessageLog {
     }
 
     /// Unix time mail last flowed for the tenant in this direction: inbound
-    /// delivered to its servers, or outbound accepted from them.
+    /// delivered to its servers, or outbound accepted from them. A journal
+    /// copy is not mail flowing: it is monitored and never has a delivery.
     pub fn last_flow(&self, tenant: &str, flow: Direction) -> Result<Option<i64>> {
         let column = match flow {
             Direction::Inbound => "delivered_at",
@@ -305,7 +330,8 @@ impl MessageLog {
         self.db.with(|conn| {
             Ok(conn.query_row(
                 &format!(
-                    "SELECT MAX({column}) FROM messages WHERE tenant_id = ?1 AND direction = ?2"
+                    "SELECT MAX({column}) FROM messages WHERE tenant_id = ?1 AND direction = ?2
+                     AND (monitor = 0 OR delivery IS NOT NULL)"
                 ),
                 [tenant, direction(flow)],
                 |row| row.get(0),
@@ -405,6 +431,8 @@ mod tests {
         // Recording again keeps the delivery result.
         put(&log, "M1", Some("a"), &["sam@a.example"], 100);
         log.set_verdict("M1", "quarantine", "sandbox: malicious")
+            .unwrap();
+        log.set_verdict_for("M1", &["KIM@a.example".into()], "deliver", "false alarm")
             .unwrap();
         log.remediated("M1", "sam@a.example").unwrap();
         let rows = log

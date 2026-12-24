@@ -12,7 +12,7 @@ use currawong_smtp::{
 };
 use currawong_spool::{Spool, SpoolState};
 use currawong_store::State;
-use currawongd::{classify_pending, DirectoryVerifier, Pipeline};
+use currawongd::{classify_pending, DirectoryVerifier, Pipeline, ThreatIntel};
 use mail_send::SmtpClientBuilder;
 use std::{net::SocketAddr, sync::Arc};
 use tokio::{
@@ -29,6 +29,9 @@ pub struct TestGateway {
     pub quarantine: QuarantineStore,
     /// In-memory state database: message log, recipient directory, audit log.
     pub state: State,
+    /// Set when `cfg.feeds` is. Feeds are not downloaded on a schedule here:
+    /// call `import`.
+    pub threat_intel: Option<Arc<ThreatIntel>>,
     pipeline: Mutex<Pipeline>,
     shutdown: CancellationToken,
     _dir: tempfile::TempDir,
@@ -118,13 +121,20 @@ pub async fn spawn_gateway(overrides: impl FnOnce(&mut Config)) -> TestGateway {
         checks =
             checks.with_recipient_verifier(Arc::new(DirectoryVerifier(state.recipients.clone())));
     }
+    let threat_intel = ThreatIntel::open(&cfg, &state).await.expect("feeds");
+    if let Some(intel) = &threat_intel {
+        checks = checks.with_check(intel.clone());
+    }
+    let checks = currawongd::exchange::with_callout(checks, &cfg, Arc::new(MapDns::new()));
     let relay = Relay::open(&cfg.relay.database, &cfg.relay.tenants)
         .expect("relay")
         .with_live(cfg.overlay.clone());
     let quarantine = QuarantineStore::open(cfg.spool.dir.join("quarantine")).expect("quarantine");
     let cfg = Arc::new(cfg);
     let auth = AuthChecker::offline(&cfg.auth.authserv_id).expect("auth");
-    let pipeline = Pipeline::new(Arc::clone(&cfg), auth).with_state(state.clone());
+    let pipeline = Pipeline::new(Arc::clone(&cfg), auth)
+        .with_threat_intel(threat_intel.clone())
+        .with_state(state.clone());
     let ctx = Arc::new(SessionContext {
         cfg: Arc::clone(&cfg),
         spool: Arc::clone(&spool),
@@ -146,6 +156,7 @@ pub async fn spawn_gateway(overrides: impl FnOnce(&mut Config)) -> TestGateway {
         cfg,
         quarantine,
         state,
+        threat_intel,
         pipeline: Mutex::new(pipeline),
         shutdown,
         _dir: dir,
