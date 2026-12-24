@@ -509,7 +509,8 @@ async fn unreadable_journal_report_is_kept_and_shown_and_never_bounced() {
     );
     assert_eq!(gw.spool.read_body(&env.id).await.unwrap(), PLAIN);
     assert_eq!(gw.all().await.len(), 1);
-    assert_eq!(counted(), before + 1);
+    // Process-wide, and another test sends an unreadable report too.
+    assert!(counted() > before);
     let rows = gw.rows();
     assert_eq!(rows[0].verdict, "unreadable");
     assert!(
@@ -621,6 +622,9 @@ async fn journal_direction_follows_the_sender_and_exchanges_own_word() {
             ("x@partner.example", "outbound", "quarantine")
         ]
     );
+    // A copy of outbound mail does not show that the outbound connector works.
+    let flow = gw.state.messages.last_flow("agency", Direction::Outbound);
+    assert_eq!(flow.unwrap(), None);
     // A stranger using the agency's name is inbound mail.
     let mut gw = gateway(|_, _| {}).await;
     let forged = original("X-MS-Exchange-Organization-AuthAs: Anonymous\r\n");

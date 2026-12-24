@@ -249,7 +249,8 @@ impl MessageLog {
     }
 
     /// Unix time mail last flowed for the tenant in this direction: inbound
-    /// delivered to its servers, or outbound accepted from them.
+    /// delivered to its servers, or outbound accepted from them. A journal
+    /// copy is not mail flowing: it is monitored and never has a delivery.
     pub fn last_flow(&self, tenant: &str, flow: Direction) -> Result<Option<i64>> {
         let column = match flow {
             Direction::Inbound => "delivered_at",
@@ -258,7 +259,8 @@ impl MessageLog {
         self.db.with(|conn| {
             Ok(conn.query_row(
                 &format!(
-                    "SELECT MAX({column}) FROM messages WHERE tenant_id = ?1 AND direction = ?2"
+                    "SELECT MAX({column}) FROM messages WHERE tenant_id = ?1 AND direction = ?2
+                     AND (monitor = 0 OR delivery IS NOT NULL)"
                 ),
                 [tenant, direction(flow)],
                 |row| row.get(0),
