@@ -152,12 +152,6 @@ struct Dns<'a> {
 
 pub fn render_scripts(t: &ExchangeOnboarding) -> Result<ExchangeScripts, OnboardingError> {
     let c = context(t)?;
-    // Askama drops the template's final newline; scripts end with exactly one.
-    let render = |result: askama::Result<String>| {
-        result
-            .map(|text| format!("{}\n", text.trim_end()))
-            .map_err(|err| OnboardingError::Render(err.to_string()))
-    };
     Ok(ExchangeScripts {
         receive: render(Receive { c: &c }.render())?,
         send: render(Send { c: &c }.render())?,
@@ -165,6 +159,13 @@ pub fn render_scripts(t: &ExchangeOnboarding) -> Result<ExchangeScripts, Onboard
         rollback: render(Rollback { c: &c }.render())?,
         dns: render(Dns { c: &c }.render())?,
     })
+}
+
+/// Askama drops the template's final newline; scripts end with exactly one.
+pub(super) fn render(result: askama::Result<String>) -> Result<String, OnboardingError> {
+    result
+        .map(|text| format!("{}\n", text.trim_end()))
+        .map_err(|err| OnboardingError::Render(err.to_string()))
 }
 
 fn context(t: &ExchangeOnboarding) -> Result<Ctx, OnboardingError> {
@@ -277,7 +278,7 @@ fn join<T: std::fmt::Display>(items: &[T]) -> String {
 }
 
 /// Exchange size syntax, exact to the byte.
-fn exchange_size(bytes: u64) -> String {
+pub(super) fn exchange_size(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     if bytes.is_multiple_of(MIB) {
         format!("{}MB", bytes / MIB)
@@ -297,11 +298,11 @@ fn is_label(label: &str) -> bool {
         && !label.ends_with('-')
 }
 
-fn is_fqdn(name: &str) -> bool {
+pub(super) fn is_fqdn(name: &str) -> bool {
     name.len() <= 253 && name.split('.').count() >= 2 && name.split('.').all(is_label)
 }
 
-fn is_server_name(name: &str) -> bool {
+pub(super) fn is_server_name(name: &str) -> bool {
     is_label(name) && name.len() <= 15
 }
 

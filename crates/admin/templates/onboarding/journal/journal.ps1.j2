@@ -1,0 +1,58 @@
+# Currawong monitor mode: send a journal copy of mail to Currawong.
+# Run in the Exchange Management Shell; it is safe to run again. The MX and
+# the way mail is delivered do not change. Currawong scans each copy, records
+# what it would have done, and never delivers or answers it.
+#
+# A journal copy is the whole message with every recipient, Bcc included.
+{%- if c.databases.is_empty() %}
+# This uses a journal rule (premium journaling), which needs an Exchange
+# Enterprise CAL for each mailbox. Standard journaling does not: choose
+# mailbox databases in the wizard instead.
+{%- else %}
+# This uses standard journaling, set on each mailbox database.
+{%- endif %}
+$ErrorActionPreference = "Stop"
+
+# Where the copies go.
+if (-not (Get-MailContact "Currawong Journal" -ErrorAction SilentlyContinue)) {
+    New-MailContact -Name "Currawong Journal" -ExternalEmailAddress {{ c.address }}
+}
+Set-MailContact "Currawong Journal" -HiddenFromAddressListsEnabled $true
+# Plain MIME, not Outlook rich text, which only Exchange can read.
+if (-not (Get-RemoteDomain "Currawong Journal" -ErrorAction SilentlyContinue)) {
+    New-RemoteDomain -Name "Currawong Journal" -DomainName {{ c.ingest_domain }}
+}
+Set-RemoteDomain "Currawong Journal" -TNEFEnabled $false -AutoReplyEnabled $false
+
+# Only over TLS, and only to a host with a certificate for {{ c.fqdn }}.
+if (-not (Get-SendConnector "Currawong Journal" -ErrorAction SilentlyContinue)) {
+    New-SendConnector -Name "Currawong Journal" -Usage Custom -AddressSpaces "SMTP:{{ c.ingest_domain }};1" -IsScopedConnector $false -SourceTransportServers {{ c.servers }} -SmartHosts {{ c.fqdn }} -SmartHostAuthMechanism None -DNSRoutingEnabled $false -RequireTLS $true -TlsAuthLevel DomainValidation -TlsDomain {{ c.fqdn }} -Port 25 -MaxMessageSize {{ c.size }}
+}
+
+# Copies that cannot be delivered go to this mailbox. It is one setting for
+# the whole organisation, so an address already there is left alone.
+$saved = Join-Path $env:USERPROFILE "currawong-journal-ndr.xml"
+$ndr = "$((Get-TransportConfig).JournalingReportNdrTo)"
+if ($ndr -eq "" -or $ndr -eq "<>") {
+    "{{ c.ndr }}" | Export-Clixml -Path $saved
+    Set-TransportConfig -JournalingReportNdrTo {{ c.ndr }}
+} elseif ($ndr -ne "{{ c.ndr }}") {
+    Write-Warning "JournalingReportNdrTo is already $ndr and was not changed."
+}
+
+# Last, so that nothing is journalled before it has somewhere to go.
+{%- if c.databases.is_empty() %}
+if (-not (Get-JournalRule "Currawong Monitor" -ErrorAction SilentlyContinue)) {
+    New-JournalRule -Name "Currawong Monitor" -JournalEmailAddress "Currawong Journal" -Scope Global -Enabled $true
+}
+{%- else %}
+$contact = "$((Get-MailContact "Currawong Journal").Identity)"
+{%- for database in c.databases %}
+$current = (Get-MailboxDatabase "{{ database }}").JournalRecipient
+if (-not $current) {
+    Set-MailboxDatabase "{{ database }}" -JournalRecipient "Currawong Journal"
+} elseif ("$current" -ne $contact) {
+    Write-Warning "{{ database }} already journals to $current and was not changed. A database has one journal recipient."
+}
+{%- endfor %}
+{%- endif %}
