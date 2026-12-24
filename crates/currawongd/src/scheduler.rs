@@ -1,5 +1,7 @@
 //! Run the pipeline before delivery. Unscanned mail is never handed to the deliverer.
-use currawong_core::{config::Config, Direction, MessageId, ScanReport, TlsRequirement, Verdict};
+use currawong_core::{
+    config::Config, Direction, MessageId, ScanReport, TlsRequirement, Verdict, SANDBOX_PENDING,
+};
 use currawong_integrations::export::{self, Event};
 use currawong_policy::{canonical_domain, Action, Decision};
 use currawong_quarantine::{Hold, QuarantineStore, RELEASE_HAM_PIPELINE, RELEASE_PIPELINE};
@@ -118,6 +120,9 @@ async fn deliver_released(
         .released_item(&env)
         .map_err(|err| err.to_string())?
         .ok_or("quarantine item of this release not found")?;
+    if let Some(sandbox) = &pipeline.sandbox {
+        sandbox.copied(&item.message_id, env.id.as_str()).await;
+    }
     let raw = spool
         .read_body(&env.id)
         .await
@@ -195,6 +200,13 @@ async fn classify_one(
     quarantine: &QuarantineStore,
     mut env: Envelope,
 ) -> Result<(), String> {
+    // Held for the sandbox: scanning again before its results are in would
+    // only repeat the work.
+    if let (Some(sandbox), "scan_defer") = (&pipeline.sandbox, env.pipeline.as_str()) {
+        if sandbox.waiting(env.id.as_str()).await {
+            return Ok(());
+        }
+    }
     let raw = spool
         .read_body(&env.id)
         .await
@@ -315,6 +327,9 @@ async fn classify_one(
             let mut sorted = rcpts.clone();
             sorted.sort();
             let id = derived_id(&env.id, &sorted.join("\n"));
+            if let Some(sandbox) = &pipeline.sandbox {
+                sandbox.copied(env.id.as_str(), id.as_str()).await;
+            }
             if let Ok(existing) = spool.load(&id).await {
                 // A crash between making the copy and acting on it left it
                 // marked `split`: finish it from the plan. It is never
@@ -404,10 +419,14 @@ async fn act(
                 .map_err(|err| err.to_string())
         }
     };
-    // A message the scanner keeps deferring is held rather than retried forever.
+    // A message the scanner keeps deferring is held rather than retried
+    // forever. Waiting for the sandbox is not a failed scan, and has its own
+    // limit (`sandbox.max_wait_secs`).
     let capped;
     let verdict = match &decision.verdict {
-        Verdict::Defer { reason } if env.attempts >= cfg.scanner.max_scan_deferrals => {
+        Verdict::Defer { reason }
+            if !waits_for_sandbox(decision) && env.attempts >= cfg.scanner.max_scan_deferrals =>
+        {
             capped = Verdict::Quarantine {
                 reason: format!("scan deferred {} times: {reason}", env.attempts),
             };
@@ -460,8 +479,13 @@ async fn act(
         }
         Verdict::Defer { reason } => {
             env.pipeline = "scan_defer".into();
-            env.attempts = env.attempts.saturating_add(1);
-            env.next_attempt_at = Some(OffsetDateTime::now_utc() + time::Duration::minutes(5));
+            let wait = if waits_for_sandbox(decision) {
+                std::time::Duration::from_secs(cfg.sandbox.poll_secs)
+            } else {
+                env.attempts = env.attempts.saturating_add(1);
+                std::time::Duration::from_secs(300)
+            };
+            env.next_attempt_at = Some(OffsetDateTime::now_utc() + wait);
             tracing::info!(id = %env.id, %reason, "scan deferred");
             spool.update(&env).await.map_err(|err| err.to_string())?;
             if env.state != SpoolState::Deferred {
@@ -538,6 +562,14 @@ async fn act(
     }
     export::emit(event);
     Ok(())
+}
+
+/// The floor deferred this message until the sandbox has results. Told by the
+/// floor rule, not the reason: a policy may be named `sandbox_pending` too,
+/// but policy ids cannot contain a colon.
+fn waits_for_sandbox(decision: &Decision) -> bool {
+    let rule = format!("floor:{SANDBOX_PENDING}");
+    decision.matched.iter().any(|matched| matched.id == rule)
 }
 
 /// The event for a verdict applied to `recipients`.

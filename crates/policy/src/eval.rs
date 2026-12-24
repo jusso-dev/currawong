@@ -1,7 +1,8 @@
 //! Deterministic evaluation.
 //!
 //! 1. The built-in floor runs first and is not part of any pack: malware is
-//!    quarantined, a deferred scan is deferred, a failed scan is quarantined.
+//!    quarantined, a deferred scan is deferred, a failed scan is quarantined,
+//!    and mail waiting for the sandbox is deferred.
 //!    Only a matching platform global policy with `override_floor` lifts it.
 //! 2. Policies run most specific scope first, then by priority (lower first),
 //!    then by tenant and id. The first matching policy with a terminal action
@@ -13,7 +14,7 @@ use crate::model::{
     PolicySet, Scope,
 };
 use crate::signals::Signals;
-use currawong_core::{Direction, ScanReport, Verdict};
+use currawong_core::{Direction, ScanReport, Verdict, SANDBOX_PENDING};
 use serde::{Deserialize, Serialize};
 
 /// One recipient being decided. A message can span tenants and directions,
@@ -62,11 +63,13 @@ impl Decision {
 }
 
 /// Flag, rule id (see `FLOOR_RULES`) and queue. Order matters: malware wins
-/// over a deferred scan.
-const FLOOR: [(&str, &str, Option<&str>); 3] = [
+/// over a deferred scan, and mail that is quarantined anyway does not wait for
+/// the sandbox.
+const FLOOR: [(&str, &str, Option<&str>); 4] = [
     ("malware", "malware", Some("malware")),
     ("defer", "scan-deferred", None),
     ("fail_closed", "scan-failed", Some("scan-failed")),
+    (SANDBOX_PENDING, SANDBOX_PENDING, None),
 ];
 
 pub fn evaluate(signals: &Signals, ctx: &Context, set: &PolicySet) -> Decision {

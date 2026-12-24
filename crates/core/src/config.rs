@@ -1,5 +1,11 @@
 //! Typed TOML configuration. Unknown keys fail closed so a typo cannot
 //! silently disable a control.
+mod llm;
+mod sandbox;
+
+pub use llm::*;
+pub use sandbox::*;
+
 use crate::{residency::ResidencyGuard, secret::Secret};
 use figment::{
     providers::{Env, Format, Toml},
@@ -47,6 +53,8 @@ pub struct Config {
     pub events: EventsConfig,
     pub state: StateConfig,
     pub recipients: RecipientsConfig,
+    pub sandbox: SandboxConfig,
+    pub llm: LlmConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1136,7 +1144,7 @@ impl EventsConfig {
                 Ok(parsed) if parsed.scheme() == "https" && parsed.host_str().is_some() => {}
                 _ => {
                     return Err(ConfigError::Invalid(format!(
-                        "events.{name}.url '{url}' must be an https URL"
+                        "events.{name}.url must be an https URL"
                     )))
                 }
             }
@@ -1411,6 +1419,8 @@ impl Default for Config {
             events: EventsConfig::default(),
             state: StateConfig::default(),
             recipients: RecipientsConfig::default(),
+            sandbox: SandboxConfig::default(),
+            llm: LlmConfig::default(),
         }
     }
 }
@@ -1599,6 +1609,8 @@ impl Config {
                 "scanner.worker_uid and scanner.worker_gid must be set together".into(),
             ));
         }
+        self.sandbox.validate(self.scanner.enabled)?;
+        self.llm.validate(self.classify.enabled)?;
         // Every destination for message content, including clamd, must pass
         // the residency guard before the daemon starts.
         ResidencyGuard::from_config(&self.residency)

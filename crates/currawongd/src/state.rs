@@ -1,7 +1,9 @@
 //! The daemon's use of the state database: verdicts and delivery results go
 //! to the message log, and the recipient directory answers `RCPT TO`.
 use crate::Pipeline;
+use currawong_core::{MessageId, Verdict};
 use currawong_integrations::export::{Event, EventKind};
+use currawong_quarantine::Hold;
 use currawong_smtp::{
     checks::{RecipientVerdict, RecipientVerifier},
     delivery::DeliveryObserver,
@@ -69,6 +71,37 @@ pub(crate) async fn record_verdict(
         Ok(Ok(())) => {}
         Ok(Err(err)) => tracing::error!(%err, "message log not written"),
         Err(err) => tracing::error!(%err, "message log not written"),
+    }
+}
+
+/// Before `copy` is queued: log that message `env` is to be delivered as it.
+/// The verdict is logged again, with its reason, once it has been applied.
+pub(crate) async fn record_copy(
+    pipeline: &Pipeline,
+    env: &Envelope,
+    copy: &MessageId,
+    hold: &Hold,
+    raw: &[u8],
+) {
+    let Some(state) = pipeline.state.clone() else {
+        return;
+    };
+    let event = Event::message_verdict(
+        hold.tenant_id.as_deref(),
+        &env.id,
+        env.direction,
+        &env.mail_from,
+        &env.rcpt_to,
+        &Verdict::Deliver,
+    );
+    record_verdict(pipeline, &event, env, raw, hold.score).await;
+    let (id, copy) = (env.id.clone(), copy.clone());
+    let linked =
+        tokio::task::spawn_blocking(move || state.messages.copied(id.as_str(), copy.as_str()));
+    match linked.await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => tracing::error!(%err, "delivery of an encrypted copy will not be logged"),
+        Err(err) => tracing::error!(%err, "delivery of an encrypted copy will not be logged"),
     }
 }
 

@@ -18,7 +18,9 @@ use currawong_policy::{
     canonical_domain, default_pack, evaluate_message, Context, MessageDecision, PolicySet,
 };
 use currawong_scan::engines::yara::{self, CompiledRules, PollWatcher};
+use currawong_scan::llm::Reviewer;
 use currawong_scan::pool::{display_name, sweep};
+use currawong_scan::sandbox::Detonator;
 use currawong_scan::urls::{Delivery, UrlRewriter};
 use currawong_scan::{
     combine, ClamdAddress, ClamdClient, EngineOutput, ScanOutcome, WorkerPool, YaraEngine,
@@ -64,6 +66,10 @@ pub struct Pipeline {
     /// Message log and the rest of the state database. `None` in tests that
     /// do not look at it.
     pub state: Option<State>,
+    /// Detonates attachments. `None` when `sandbox.enabled` is off.
+    pub sandbox: Option<Arc<Detonator>>,
+    /// Second opinion on suspected BEC. `None` when `llm.enabled` is off.
+    pub llm: Option<Arc<Reviewer>>,
 }
 
 impl Pipeline {
@@ -120,7 +126,19 @@ impl Pipeline {
             classify_error,
             portal: None,
             state: None,
+            sandbox: None,
+            llm: None,
         }
+    }
+
+    pub fn with_sandbox(mut self, sandbox: Arc<Detonator>) -> Self {
+        self.sandbox = Some(sandbox);
+        self
+    }
+
+    pub fn with_llm(mut self, llm: Reviewer) -> Self {
+        self.llm = Some(Arc::new(llm));
+        self
     }
 
     pub fn with_state(mut self, state: State) -> Self {
@@ -587,6 +605,7 @@ impl Pipeline {
                 }
             }
         }
+        outputs.extend(self.detonate(env, &outputs, &mut report).await);
         let combined = combine(&outputs, parser_failed);
         report.malware = combined.malware;
         report.active_content = report.active_content || combined.active_content;
@@ -723,6 +742,8 @@ impl Pipeline {
                     .is_some_and(|auth| auth.dmarc.result.eq_ignore_ascii_case("fail")),
                 ..Default::default()
             });
+        // Only copied when a language model is configured.
+        let for_llm = self.llm.as_ref().map(|_| raw.clone()).unwrap_or_default();
         match tokio::task::spawn_blocking(move || {
             classifier.classify_with(&tenant, &raw, &sender, &urls, bec)
         })
@@ -738,9 +759,37 @@ impl Pipeline {
                 report.bec = result.bec;
                 report.flags.extend(result.flags);
                 report.notes.extend(result.notes);
+                if let Some(llm) = &self.llm {
+                    crate::llm::review(llm, for_llm, report).await;
+                }
             }
             Err(err) => report.notes.push(format!("classifier failed: {err}")),
         }
+    }
+
+    /// What the sandbox says about the extracted parts. Known malware is not
+    /// sent: its verdict is settled.
+    async fn detonate(
+        &self,
+        env: &Envelope,
+        outputs: &[EngineOutput],
+        report: &mut ScanReport,
+    ) -> Option<EngineOutput> {
+        let sandbox = self.sandbox.as_ref()?;
+        let known = outputs
+            .iter()
+            .any(|output| matches!(output.result, currawong_scan::EngineResult::Malware { .. }));
+        if known {
+            return None;
+        }
+        let found = sandbox.check(env.id.as_str(), &report.parts).await;
+        report.flags.extend(found.flags);
+        report.notes.extend(found.notes);
+        Some(EngineOutput {
+            name: "sandbox".into(),
+            result: found.result?,
+            required: found.required,
+        })
     }
 
     /// Part flags from the parser worker become the M1 verdict inputs.
@@ -772,7 +821,8 @@ impl Pipeline {
                     | PartFlag::HasMacro
                     | PartFlag::HtmlSmuggling
                     | PartFlag::QrCode
-                    | PartFlag::QrSkipped => continue,
+                    | PartFlag::QrSkipped
+                    | PartFlag::Embedded => continue,
                 };
                 if active {
                     report.active_content = true;

@@ -13,7 +13,7 @@ pub use remediation::{VerdictChange, VerdictSink};
 pub use report::{
     AuthMethodResult, AuthResults, BecReason, BecReport, Classification, DlpKind, DlpReport,
     DlpSample, EngineFinding, FoundUrl, LookalikeFinding, LookalikeTechnique, MarkingReport,
-    PartFlag, PartInfo, RuleHit, ScanReport, SpamReport, UrlSource, YaraMatch,
+    PartFlag, PartInfo, RuleHit, ScanReport, SpamReport, UrlSource, YaraMatch, SANDBOX_PENDING,
 };
 pub use residency::{ResidencyError, ResidencyGuard, SignedReport};
 pub use secret::Secret;
