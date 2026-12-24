@@ -88,6 +88,7 @@ impl Harness {
             id: "t1".into(),
             domains: vec!["example.test".into()],
             trusted_cidrs: Vec::new(),
+            ..Default::default()
         }];
         edit(&mut cfg, dir.path());
         let spool = Spool::open(&cfg.spool.dir).await.unwrap();

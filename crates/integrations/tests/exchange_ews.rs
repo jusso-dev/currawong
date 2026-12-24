@@ -173,6 +173,7 @@ async fn exchange_ews_moves_the_message_for_each_recipient() {
         id: "agency".into(),
         domains: vec!["agency.example".into()],
         trusted_cidrs: Vec::new(),
+        ..Default::default()
     }];
     let router = Router::from_config(&mailboxes, &tenants, &guard(), &setup.state).unwrap();
     let engine = engine(&setup.state, router);

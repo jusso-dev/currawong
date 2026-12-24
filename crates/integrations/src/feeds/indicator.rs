@@ -416,6 +416,7 @@ mod tests {
             id: "t".into(),
             domains: vec!["tenant.example".into()],
             trusted_cidrs: Vec::new(),
+            ..Default::default()
         }];
         let guard = Guard::from_config(&cfg);
         for own in [

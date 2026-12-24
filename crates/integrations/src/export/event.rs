@@ -28,10 +28,14 @@ pub enum EventKind {
         direction: String,
         mail_from: String,
         rcpt_to: Vec<String>,
-        /// `deliver`, `quarantine`, `reject`, `discard` or `defer`.
+        /// `deliver`, `quarantine`, `reject`, `discard` or `defer`. Monitored
+        /// journal reports that could not be read are `unreadable`.
         verdict: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// The verdict was recorded and not applied (monitor mode).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        monitor: bool,
     },
     UrlClick {
         message_id: String,
@@ -121,8 +125,17 @@ impl Event {
                 rcpt_to: rcpt_to.to_vec(),
                 verdict: name.into(),
                 reason,
+                monitor: false,
             },
         )
+    }
+
+    /// Mark a verdict as recorded and not applied.
+    pub fn with_monitor(mut self, on: bool) -> Self {
+        if let EventKind::MessageVerdict { monitor, .. } = &mut self.kind {
+            *monitor = on;
+        }
+        self
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -202,6 +215,7 @@ pub(crate) mod tests {
                     rcpt_to: vec!["ap@example.com.au".into(), "cfo@example.com.au".into()],
                     verdict: "quarantine".into(),
                     reason: Some("malware=Eicar|Test\\Sig a=b\nnext".into()),
+                    monitor: false,
                 },
             ),
             mk(
@@ -307,6 +321,11 @@ pub(crate) mod tests {
         assert_eq!(json["verdict"], "reject");
         assert_eq!(json["direction"], "outbound");
         assert_eq!(json["reason"], "dlp");
+        // Additive: absent unless the verdict was only recorded.
+        assert!(json.get("monitor").is_none());
+        let json = serde_json::to_value(event.with_monitor(true)).unwrap();
+        assert_eq!(json["monitor"], true);
+        assert_eq!(json["verdict"], "reject");
         assert!(json.get("tenant_id").is_none());
     }
 }

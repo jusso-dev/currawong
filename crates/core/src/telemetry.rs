@@ -15,6 +15,10 @@ pub const MESSAGES_ACCEPTED_TOTAL: &str = "currawong_messages_accepted_total";
 pub const MESSAGES_REJECTED_TOTAL: &str = "currawong_messages_rejected_total";
 pub const SPOOL_DEPTH: &str = "currawong_spool_depth";
 pub const SCAN_DURATION_SECONDS: &str = "currawong_scan_duration_seconds";
+/// Messages relayed on a valid scan stamp instead of being scanned again.
+pub const SCAN_SKIPPED_TOTAL: &str = "currawong_scan_skipped_total";
+pub const ROUTING_LOOPS_TOTAL: &str = "currawong_routing_loops_total";
+pub const JOURNAL_UNREADABLE_TOTAL: &str = "currawong_journal_unreadable_total";
 pub const RESIDENCY_REPORT_FAILURES_TOTAL: &str = "currawong_residency_report_failures_total";
 
 /// Each readiness check gets this long before `/readyz` reports it as failed.
@@ -106,6 +110,18 @@ fn describe_metrics() {
         "Time spent scanning one message, in seconds"
     );
     metrics::describe_counter!(
+        SCAN_SKIPPED_TOTAL,
+        "Messages relayed on a valid scan stamp instead of being scanned again"
+    );
+    metrics::describe_counter!(
+        ROUTING_LOOPS_TOTAL,
+        "Messages refused because they were looping through the gateway"
+    );
+    metrics::describe_counter!(
+        JOURNAL_UNREADABLE_TOTAL,
+        "Journal reports whose original message could not be read"
+    );
+    metrics::describe_counter!(
         RESIDENCY_REPORT_FAILURES_TOTAL,
         "Signed residency reports that could not be written"
     );
@@ -113,6 +129,9 @@ fn describe_metrics() {
         SMTP_CONNECTIONS_TOTAL,
         MESSAGES_ACCEPTED_TOTAL,
         MESSAGES_REJECTED_TOTAL,
+        SCAN_SKIPPED_TOTAL,
+        ROUTING_LOOPS_TOTAL,
+        JOURNAL_UNREADABLE_TOTAL,
         RESIDENCY_REPORT_FAILURES_TOTAL,
     ] {
         metrics::counter!(name).increment(0);

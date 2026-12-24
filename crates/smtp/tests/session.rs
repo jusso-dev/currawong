@@ -1013,6 +1013,7 @@ async fn checks_trusted_and_authenticated_senders_skip_connection_checks() {
         id: "acme".into(),
         domains: vec!["acme.test".into()],
         trusted_cidrs: vec!["10.0.0.0/8".into()],
+        ..Default::default()
     }];
     let trusted_ip: IpAddr = "10.1.2.3".parse().unwrap();
     let (zone, dns) = listed(trusted_ip);
@@ -1396,11 +1397,13 @@ async fn tenants() -> Tenants {
             id: "acme".into(),
             domains: vec!["acme.test".into()],
             trusted_cidrs: vec!["10.0.0.0/8".into()],
+            ..Default::default()
         },
         TenantConfig {
             id: "globex".into(),
             domains: vec!["globex.test".into()],
             trusted_cidrs: vec!["192.0.2.0/24".into()],
+            ..Default::default()
         },
     ];
     let relay =

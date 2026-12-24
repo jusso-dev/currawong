@@ -1,0 +1,53 @@
+Received: from EXCH01.agency.example (10.20.0.11) by EXCH01.agency.example
+ (10.20.0.11) with Microsoft SMTP Server id 15.2.1544.11 via Mailbox Transport;
+ Wed, 14 Oct 2026 11:00:01 +1100
+From: Microsoft Exchange
+ <MicrosoftExchange329e71ec88ae4615bbc36ab6ce41109e@agency.example>
+To: Currawong Journal <journal-agency@ingest.currawong.example>
+Subject: Invoice 1042 for October
+Date: Wed, 14 Oct 2026 11:00:01 +1100
+Message-ID: <0f4c1e9b@journal.report.generator>
+MIME-Version: 1.0
+X-MS-Journal-Report:
+Content-Type: multipart/mixed;
+	boundary="_002_journal0f4c1e9bagencyexample_"
+
+--_002_journal0f4c1e9bagencyexample_
+Content-Type: text/plain; charset="us-ascii"
+Content-Transfer-Encoding: quoted-printable
+
+Sender: accounts@supplier.example
+Subject: Invoice 1042 for October
+Message-Id: <invoice-1042@supplier.example>
+To: sam@agency.example
+To: kim@agency.example, Expanded: projects@agency.example
+Cc: lee@agency.example
+Bcc: audit@agency.example
+To: jo@agency.example, Forwarded: kim@agency.example
+
+--_002_journal0f4c1e9bagencyexample_
+Content-Type: message/rfc822
+Content-Disposition: attachment;
+	creation-date="Wed, 14 Oct 2026 00:00:01 GMT"
+
+Received: from mail.supplier.example (93.184.216.34) by EXCH01.agency.example
+ (10.20.0.11) with Microsoft SMTP Server (version=TLS1_2,
+ cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384) id 15.2.1544.11; Wed, 14 Oct 2026
+ 11:00:00 +1100
+From: Accounts <accounts@supplier.example>
+To: Sam <sam@agency.example>, <projects@agency.example>
+Cc: Lee <lee@agency.example>
+Subject: Invoice 1042 for October
+Date: Wed, 14 Oct 2026 10:59:58 +1100
+Message-ID: <invoice-1042@supplier.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="us-ascii"
+X-MS-Exchange-Organization-AuthAs: Anonymous
+
+Hi Sam,
+
+The October invoice is on the portal.
+
+Accounts
+
+--_002_journal0f4c1e9bagencyexample_--

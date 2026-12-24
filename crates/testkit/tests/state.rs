@@ -32,6 +32,7 @@ async fn a_trusted_relay_is_told_about_unknown_local_recipients_too() {
             id: "tenant-a".into(),
             domains: vec!["example.test".into()],
             trusted_cidrs: vec!["127.0.0.1/32".into()],
+            ..Default::default()
         }];
     })
     .await;
@@ -76,6 +77,7 @@ async fn every_recipient_gets_a_message_log_row_with_its_verdict() {
             id: "tenant-a".into(),
             domains: vec!["example.test".into()],
             trusted_cidrs: Vec::new(),
+            ..Default::default()
         }];
     })
     .await;

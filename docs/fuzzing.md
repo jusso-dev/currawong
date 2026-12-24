@@ -2,7 +2,7 @@
 
 Fuzz entry points live in library code so the normal test suite does not need libFuzzer:
 
-- `currawong_smtp::fuzz::{command, data, sasl}`. `data` uses the session's own framing (`LinesCodec` with the line limit, then `push_data_line`, including the drain after an oversized message).
+- `currawong_smtp::fuzz::{command, data, sasl, journal}`. `data` uses the session's own framing (`LinesCodec` with the line limit, then `push_data_line`, including the drain after an oversized message). `journal` unwraps an Exchange journal report (`journal_unwrap`).
 - `currawong_parser::fuzz::mime`.
 - `currawong_fuzzstand::*` for the rest: `archive_extract` (the first byte picks the attachment name, two passwords are tried), `office_detect` (file type and Office/RTF checks), `pspf_parse`, `dlp_scan`, `url_rewrite` (`currawong_scan::urls::fuzz`: link rewriting of a whole message, MIME, HTML and text), `auth_strip` (forged Authentication-Results), `clamd_address`, `parser_ipc` (length-prefixed frames and the JSON request), `spool_envelope` (envelope JSON), `stix_pattern` (a STIX pattern, and the same bytes as a TAXII envelope) and `feed_list` (plain and CSV threat feeds).
 

@@ -53,6 +53,7 @@ fn config(dir: &Path) -> Config {
         id: "agency".into(),
         domains: vec!["agency.example".into()],
         trusted_cidrs: vec!["192.0.2.25/32".into(), "192.0.2.26/32".into()],
+        ..Default::default()
     }];
     cfg
 }

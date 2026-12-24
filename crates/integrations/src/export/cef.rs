@@ -50,9 +50,18 @@ fn extension(event: &Event) -> (&'static str, Vec<(&'static str, String)>) {
             rcpt_to,
             verdict,
             reason,
+            monitor,
         } => {
             message(&mut ext, message_id);
-            ext.push(("act", verdict.clone()));
+            // `act` is what the device did, so a rule that counts blocked
+            // mail does not count mail that was only watched.
+            if *monitor {
+                ext.push(("act", "monitor".into()));
+                ext.push(("cs5Label", "wouldBeVerdict".into()));
+                ext.push(("cs5", verdict.clone()));
+            } else {
+                ext.push(("act", verdict.clone()));
+            }
             ext.push(("suser", mail_from.clone()));
             ext.push(("duser", rcpt_to.join(",")));
             let dir = if direction == "outbound" { "1" } else { "0" };
@@ -215,6 +224,16 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
             assert_eq!(format(&event), expected.trim_end_matches('\n'), "{path:?}");
         }
+    }
+
+    #[test]
+    fn cef_does_not_report_a_monitored_verdict_as_an_action() {
+        let line = format(&samples().remove(0).with_monitor(true));
+        assert!(
+            line.contains(" act=monitor cs5Label=wouldBeVerdict cs5=quarantine "),
+            "{line}"
+        );
+        assert!(!line.contains("act=quarantine"), "{line}");
     }
 
     #[test]

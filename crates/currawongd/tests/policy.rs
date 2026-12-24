@@ -82,11 +82,13 @@ fn config(dir: &std::path::Path) -> Config {
             id: "t1".into(),
             domains: vec!["example.test".into()],
             trusted_cidrs: Vec::new(),
+            ..Default::default()
         },
         TenantConfig {
             id: "t2".into(),
             domains: vec!["other.test".into()],
             trusted_cidrs: Vec::new(),
+            ..Default::default()
         },
     ];
     cfg

@@ -1208,3 +1208,118 @@ fn pspf_default_marking_policy_marks_unmarked_outbound_mail_when_enabled() {
         value: "VER=2018.6, NS=gov.au, SEC=OFFICIAL".into(),
     }));
 }
+
+/// #50: monitor mode keeps the verdict and leaves nothing to carry out.
+#[test]
+fn monitor_keeps_the_would_be_verdict_and_only_logs_every_action() {
+    let mut tag = policy(
+        "tag",
+        Scope::Tenant,
+        10,
+        vec![
+            Action::AddHeader {
+                name: "X-Tag".into(),
+                value: "1".into(),
+            },
+            Action::Bcc("archive@example.com.au".into()),
+            Action::RequireTls,
+            Action::Encrypt,
+        ],
+    );
+    tag.conditions.clear();
+    let hold = policy(
+        "hold",
+        Scope::Tenant,
+        20,
+        vec![Action::Quarantine("review".into())],
+    );
+    let set = PolicySet {
+        policies: vec![tag, hold],
+        ..PolicySet::default()
+    };
+    let enforced = evaluate(&Signals::default(), &ctx("a@example.com.au"), &set);
+    assert_eq!(enforced.applied(), &enforced.verdict);
+    let watched = enforced.clone().into_monitor();
+    assert!(matches!(&watched.verdict, Verdict::Quarantine { reason } if reason == "hold"));
+    assert_eq!(watched.applied(), &Verdict::Deliver);
+    assert_eq!(watched.actions.len(), enforced.actions.len());
+    assert!(watched
+        .actions
+        .iter()
+        .all(|action| matches!(action, Action::LogOnly(_))));
+    assert_eq!(watched.enforced, enforced.enforced);
+    assert_eq!(watched.queue(), None);
+    assert!(watched
+        .explanation
+        .iter()
+        .any(|line| line.contains("not applied")));
+    // Doing it twice does not wrap the actions again.
+    assert_eq!(watched.clone().into_monitor(), watched);
+}
+
+#[test]
+fn monitor_applies_deliver_whatever_the_verdict_was() {
+    let mut malware = Signals::default();
+    malware.flags.insert("malware".into());
+    let mut deferred = Signals::default();
+    deferred.flags.insert("defer".into());
+    let mut signals = vec![malware, deferred];
+    signals.push(Signals::default());
+    let terminal = [
+        Action::Reject { code: 550 },
+        Action::Discard,
+        Action::Defer,
+        Action::Deliver,
+    ];
+    for signal in &signals {
+        for action in &terminal {
+            let set = PolicySet {
+                policies: vec![policy("p", Scope::Tenant, 10, vec![action.clone()])],
+                ..PolicySet::default()
+            };
+            let decision = evaluate(signal, &ctx("a@example.com.au"), &set);
+            let would_be = decision.verdict.clone();
+            let watched = decision.into_monitor();
+            assert_eq!(watched.verdict, would_be);
+            assert_eq!(watched.applied(), &Verdict::Deliver);
+        }
+    }
+}
+
+#[test]
+fn monitor_and_enforced_recipients_are_split_apart() {
+    let set = PolicySet::default();
+    let mut decision = evaluate_signals(
+        &Signals::default(),
+        &[ctx("a@example.com.au"), ctx("b@example.com.au")],
+        &set,
+    );
+    assert_eq!(decision.split().len(), 1);
+    let watched = decision.decisions.remove(1).into_monitor();
+    decision.decisions.push(watched);
+    assert_eq!(decision.split().len(), 2);
+}
+
+/// `log_only` is evaluation output. In a pack it would look like a control
+/// and do nothing.
+#[test]
+fn monitor_actions_and_the_scan_stamp_header_are_refused_in_a_policy() {
+    let log_only = policy(
+        "p",
+        Scope::Tenant,
+        10,
+        vec![Action::LogOnly(Box::new(Action::Discard))],
+    );
+    let err = log_only.validate().unwrap_err().to_string();
+    assert!(err.contains("dry_run"), "{err}");
+    let stamp = policy(
+        "p",
+        Scope::Tenant,
+        10,
+        vec![Action::AddHeader {
+            name: "X-Currawong-Scan".into(),
+            value: "x".into(),
+        }],
+    );
+    assert!(stamp.validate().is_err());
+}

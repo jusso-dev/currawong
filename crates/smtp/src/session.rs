@@ -4,15 +4,20 @@ use crate::{
     checks::{CheckResult, CheckStack, ConnCtx, MailCtx, RcptCtx},
     command::{self, Command},
     data::{unstuff, LineDecision},
+    hops::HopCounter,
     line::{read_line, Line},
     relay::{AuthContext, Login, Relay},
     tls::{tls_labels, TlsManager},
 };
 use currawong_core::{
     config::{LimitsConfig, ListenerRole},
-    telemetry::{MESSAGES_ACCEPTED_TOTAL, MESSAGES_REJECTED_TOTAL, SMTP_CONNECTIONS_TOTAL},
+    telemetry::{
+        MESSAGES_ACCEPTED_TOTAL, MESSAGES_REJECTED_TOTAL, ROUTING_LOOPS_TOTAL,
+        SMTP_CONNECTIONS_TOTAL,
+    },
     Direction,
 };
+use currawong_integrations::export::{self, Event, EventKind};
 use currawong_spool::{Envelope, Spool, SpoolState};
 use std::{
     io,
@@ -29,6 +34,10 @@ use tokio_util::sync::CancellationToken;
 
 pub use crate::stream::BoxIo;
 
+/// Pipeline label of an accepted journal report. It is unwrapped, scanned and
+/// recorded, and never delivered or answered.
+pub const JOURNAL_PIPELINE: &str = "journal";
+
 /// Failed AUTH attempts allowed on one connection before it is closed.
 const MAX_AUTH_FAILURES: u32 = 3;
 
@@ -40,6 +49,8 @@ pub struct SessionContext {
     pub relay: Arc<Relay>,
     pub role: ListenerRole,
 }
+
+const JOURNAL_ALONE: &str = "452 4.5.3 journal reports need a transaction of their own";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -56,9 +67,15 @@ enum Flow {
     StartTls,
 }
 
+#[derive(Default)]
 struct Transaction {
     mail_from: String,
     rcpts: Vec<String>,
+    /// The tenant's own servers are passing on mail from someone else, so it
+    /// is not the tenant's outbound mail and may only go to its own domains.
+    foreign: bool,
+    /// The one recipient is this tenant's journal address.
+    journal: Option<String>,
 }
 
 /// The transport: a byte line reader and a writer whose replies time out, so
@@ -446,10 +463,15 @@ impl Session<'_> {
             conn.reply(line).await?;
             return Ok(Flow::Continue);
         }
+        let mut foreign = false;
         if let Some(context) = &self.auth {
             let owned = command::domain_of(&address)
                 .is_some_and(|domain| self.ctx.relay.owns_domain(&context.tenant_id, domain));
-            if !owned && !address.is_empty() {
+            foreign = !owned
+                && !address.is_empty()
+                && context.senders.is_none()
+                && self.ctx.cfg.relays_foreign_senders(&context.tenant_id);
+            if !owned && !address.is_empty() && !foreign {
                 conn.reply("550 5.7.1 sender domain is not owned by this tenant")
                     .await?;
                 metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
@@ -481,7 +503,8 @@ impl Session<'_> {
         }
         self.tx = Transaction {
             mail_from: address,
-            rcpts: Vec::new(),
+            foreign,
+            ..Transaction::default()
         };
         self.phase = Phase::Mail;
         conn.reply("250 2.1.0 OK").await?;
@@ -519,6 +542,14 @@ impl Session<'_> {
         } else {
             address
         };
+        if let Some(tenant) = self.ctx.cfg.journal_tenant(&address) {
+            let tenant_id = tenant.id.clone();
+            return self.journal_rcpt(conn, address, tenant_id).await;
+        }
+        if self.tx.journal.is_some() {
+            conn.reply(JOURNAL_ALONE).await?;
+            return Ok(Flow::Continue);
+        }
         let domain = command::domain_of(&address).unwrap_or("");
         let local = self
             .ctx
@@ -534,6 +565,18 @@ impl Session<'_> {
             });
             if !allowed {
                 conn.reply("550 5.7.1 Relaying denied").await?;
+                metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
+                return Ok(Flow::Continue);
+            }
+        }
+        if self.tx.foreign {
+            let own = self.auth.as_ref().is_some_and(|context| {
+                self.ctx.relay.owns_domain(&context.tenant_id, domain)
+                    && self.ctx.cfg.hybrid_tenant(&context.tenant_id)
+            });
+            if !own {
+                conn.reply("550 5.7.1 sender domain is not owned by this tenant")
+                    .await?;
                 metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
                 return Ok(Flow::Continue);
             }
@@ -565,6 +608,61 @@ impl Session<'_> {
         self.phase = Phase::Rcpt;
         conn.reply("250 2.1.5 OK").await?;
         Ok(Flow::Continue)
+    }
+
+    /// A tenant's journal address takes reports from that tenant's own
+    /// servers, over TLS, and nothing else: a report holds a whole message
+    /// and its Bcc recipients, and one from a stranger would be a forged trial.
+    async fn journal_rcpt(
+        &mut self,
+        conn: &mut Conn,
+        address: String,
+        tenant_id: String,
+    ) -> io::Result<Flow> {
+        let refusal = if !self.ctx.relay.trusts(&tenant_id, self.ip) {
+            Some("550 5.7.1 journal reports are not accepted from this address")
+        } else if self.tls_info.is_none() {
+            Some("530 5.7.0 journal reports are only accepted over TLS")
+        } else if !self.tx.rcpts.is_empty() {
+            Some(JOURNAL_ALONE)
+        } else {
+            None
+        };
+        if let Some(line) = refusal {
+            if line != JOURNAL_ALONE {
+                tracing::warn!(ip = %self.ip, tenant = %tenant_id, reply = line, "journal report refused");
+                metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
+            }
+            conn.reply(line).await?;
+            return Ok(Flow::Continue);
+        }
+        self.tx.rcpts.push(address);
+        self.tx.journal = Some(tenant_id);
+        self.phase = Phase::Rcpt;
+        conn.reply("250 2.1.5 OK").await?;
+        Ok(Flow::Continue)
+    }
+
+    /// Mail that has been through this gateway too often is refused, so the
+    /// server that keeps sending it back has to report the failure.
+    fn report_loop(&self, tx: &Transaction, hops: &HopCounter) {
+        let tenant = self.auth.as_ref().map(|context| context.tenant_id.as_str());
+        tracing::warn!(
+            ip = %self.ip, own_hops = hops.own(), total_hops = hops.total(),
+            "routing loop detected, message refused"
+        );
+        metrics::counter!(ROUTING_LOOPS_TOTAL).increment(1);
+        metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
+        export::emit(Event::new(
+            tenant,
+            EventKind::RoutingLoop {
+                mail_from: tx.mail_from.clone(),
+                rcpt_to: tx.rcpts.clone(),
+                remote_ip: self.ip.to_string(),
+                own_hops: hops.own(),
+                total_hops: hops.total(),
+            },
+        ));
     }
 
     /// Stream the body to the spool. Nothing is buffered beyond one line.
@@ -609,6 +707,7 @@ impl Session<'_> {
         let authserv_id = &self.ctx.cfg.auth.authserv_id;
         let mut in_header = true;
         let mut field: Vec<u8> = Vec::new();
+        let mut hops = HopCounter::new(&self.ctx.cfg.gateway.hostname);
         loop {
             let Ok(next) = tokio::time::timeout_at(deadline, conn.line()).await else {
                 metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
@@ -648,6 +747,7 @@ impl Session<'_> {
                         Ok(())
                     } else if in_header {
                         let held = std::mem::take(&mut field);
+                        hops.field(&held);
                         let flushed = body
                             .write(&currawong_auth::strip_forged(&held, authserv_id))
                             .await;
@@ -689,6 +789,12 @@ impl Session<'_> {
             conn.reply("552 5.3.4 message size exceeds limit").await?;
             return Ok(Flow::Continue);
         }
+        hops.field(&field);
+        if hops.looping() {
+            self.report_loop(&tx, &hops);
+            conn.reply("554 5.4.6 Routing loop detected").await?;
+            return Ok(Flow::Continue);
+        }
         // The last field of a message with no blank line is still held.
         if !field.is_empty() {
             if let Err(err) = body
@@ -703,9 +809,14 @@ impl Session<'_> {
             conn.reply("451 4.3.0 spool unavailable").await?;
             return Ok(Flow::Continue);
         }
+        let ours = self.auth.is_some() && !tx.foreign && tx.journal.is_none();
         let env = Envelope {
             id,
-            tenant_id: self.auth.as_ref().map(|item| item.tenant_id.clone()),
+            tenant_id: match (&tx.journal, ours) {
+                (Some(tenant), _) => Some(tenant.clone()),
+                (None, true) => self.auth.as_ref().map(|item| item.tenant_id.clone()),
+                (None, false) => None,
+            },
             authenticated_as: self
                 .auth
                 .as_ref()
@@ -720,7 +831,8 @@ impl Session<'_> {
             next_attempt_at: None,
             state: SpoolState::Incoming,
             // Trusted and authenticated senders are ours, whoever they write to.
-            direction: if self.auth.is_some() {
+            // Mail their servers pass on for someone else is not.
+            direction: if ours {
                 Direction::Outbound
             } else {
                 Direction::Inbound
@@ -731,7 +843,11 @@ impl Session<'_> {
             prepend_headers: Vec::new(),
             dsn_sent: false,
             tls: Default::default(),
-            pipeline: "pending".into(),
+            pipeline: if tx.journal.is_some() {
+                JOURNAL_PIPELINE.into()
+            } else {
+                "pending".into()
+            },
         };
         match self.ctx.spool.commit(body, env).await {
             Ok(stored) => {
@@ -848,8 +964,5 @@ fn ehlo_text(ctx: &SessionContext, tls_on: bool) -> String {
 }
 
 fn empty_tx() -> Transaction {
-    Transaction {
-        mail_from: String::new(),
-        rcpts: Vec::new(),
-    }
+    Transaction::default()
 }

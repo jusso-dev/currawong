@@ -14,6 +14,7 @@ jobs:
           - smtp_command
           - smtp_data
           - smtp_sasl
+          - journal_unwrap
           - mime_parse
           - archive_extract
           - office_detect

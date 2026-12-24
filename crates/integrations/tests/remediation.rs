@@ -37,6 +37,7 @@ fn tenant(id: &str, domain: &str) -> TenantConfig {
         id: id.into(),
         domains: vec![domain.into()],
         trusted_cidrs: Vec::new(),
+        ..Default::default()
     }
 }
 

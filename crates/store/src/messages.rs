@@ -70,7 +70,8 @@ pub struct NewMessage<'a> {
     pub subject: &'a str,
     /// The `Message-ID` header, with its angle brackets.
     pub internet_message_id: &'a str,
-    /// `deliver`, `quarantine`, `reject`, `discard` or `defer`.
+    /// `deliver`, `quarantine`, `reject`, `discard` or `defer`, or
+    /// `unreadable` for a journal report whose original could not be read.
     pub verdict: &'a str,
     pub reason: &'a str,
     /// The tenant is in monitor mode: the verdict was recorded, not applied.
@@ -330,8 +331,9 @@ impl MessageLog {
     }
 
     /// Unix time mail last flowed for the tenant in this direction: inbound
-    /// delivered to its servers, or outbound accepted from them. Purging the
-    /// log does not forget it.
+    /// delivered to its servers, or outbound accepted from them. A journal
+    /// copy is not mail flowing: it is monitored and never has a delivery.
+    /// Purging the log does not forget it.
     pub fn last_flow(&self, tenant: &str, flow: Direction) -> Result<Option<i64>> {
         let column = match flow {
             Direction::Inbound => "delivered_at",
@@ -342,7 +344,7 @@ impl MessageLog {
                 &format!(
                     "SELECT MAX(last) FROM (
                         SELECT MAX({column}) AS last FROM messages
-                        WHERE tenant_id = ?1 AND direction = ?2
+                        WHERE tenant_id = ?1 AND direction = ?2 AND {FLOWED}
                         UNION ALL
                         SELECT last FROM message_flow WHERE tenant_id = ?1 AND direction = ?2)"
                 ),
@@ -356,12 +358,15 @@ impl MessageLog {
         self.db.with(|conn| {
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO message_flow (tenant_id, direction, last)
-                 SELECT tenant_id, direction,
-                    MAX(CASE direction WHEN 'inbound' THEN delivered_at ELSE received_at END) AS at
-                 FROM messages WHERE received_at < ?1 AND tenant_id IS NOT NULL
-                 GROUP BY tenant_id, direction HAVING at IS NOT NULL
-                 ON CONFLICT DO UPDATE SET last = MAX(last, excluded.last)",
+                &format!(
+                    "INSERT INTO message_flow (tenant_id, direction, last)
+                     SELECT tenant_id, direction, MAX(
+                        CASE direction WHEN 'inbound' THEN delivered_at ELSE received_at END) AS at
+                     FROM messages
+                     WHERE received_at < ?1 AND tenant_id IS NOT NULL AND {FLOWED}
+                     GROUP BY tenant_id, direction HAVING at IS NOT NULL
+                     ON CONFLICT DO UPDATE SET last = MAX(last, excluded.last)"
+                ),
                 [before],
             )?;
             tx.execute("DELETE FROM message_copies WHERE made_at < ?1", [before])?;
@@ -371,6 +376,9 @@ impl MessageLog {
         })
     }
 }
+
+/// Rows of mail that flowed: not a journal copy.
+const FLOWED: &str = "(monitor = 0 OR delivery IS NOT NULL)";
 
 /// The message `?1` stands for: itself, unless it is a copy.
 const ORIGINAL: &str = "COALESCE((SELECT id FROM message_copies WHERE copy = ?1), ?1)";
@@ -500,6 +508,24 @@ mod tests {
             assert_eq!(log.last_flow("a", Direction::Inbound).unwrap(), last);
         }
         assert!(log.of_message("M1").unwrap().is_empty());
+        // A journal copy is purged without counting as mail.
+        log.record(&NewMessage {
+            id: &MessageId("J1".into()),
+            tenant_id: Some("a"),
+            direction: Direction::Outbound,
+            mail_from: "sam@a.example",
+            recipients: &["x@example.net".into()],
+            subject: "",
+            internet_message_id: "",
+            verdict: "deliver",
+            reason: "",
+            monitor: true,
+            score: None,
+            received_at: 100,
+        })
+        .unwrap();
+        log.purge(200).unwrap();
+        assert_eq!(log.last_flow("a", Direction::Outbound).unwrap(), None);
         // Nothing reached the other tenant, and it still says so.
         assert_eq!(log.last_flow("b", Direction::Inbound).unwrap(), None);
     }

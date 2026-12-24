@@ -5,7 +5,7 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 corpus="$root/fuzz/corpus"
 for target in smtp_command smtp_data smtp_sasl mime_parse archive_extract \
   office_detect pspf_parse url_rewrite dlp_scan auth_strip clamd_address \
-  parser_ipc spool_envelope stix_pattern feed_list; do
+  parser_ipc spool_envelope journal_unwrap stix_pattern feed_list; do
   mkdir -p "$corpus/$target"
 done
 if [ -d "$root/testdata/corpus" ]; then
@@ -15,6 +15,9 @@ if [ -d "$root/testdata/corpus" ]; then
   cp "$root/testdata/corpus/dlp.eml" "$corpus/pspf_parse/"
   cp "$root/testdata/corpus/dlp.eml" "$corpus/dlp_scan/"
   cp "$root/testdata/corpus/phish.eml" "$corpus/url_rewrite/"
+fi
+if [ -d "$root/testdata/journal" ]; then
+  cp "$root/testdata/journal/"*.eml "$corpus/journal_unwrap/"
 fi
 if [ -d "$root/testdata/auth" ]; then
   cp "$root/testdata/auth/"*.eml "$corpus/auth_strip/"

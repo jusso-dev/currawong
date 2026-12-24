@@ -42,6 +42,7 @@ fn config(routes: Vec<DomainRoute>) -> Config {
         id: "agency".into(),
         domains: cfg.domains.accept.clone(),
         trusted_cidrs: Vec::new(),
+        ..Default::default()
     }];
     cfg.domains.routes = routes;
     cfg

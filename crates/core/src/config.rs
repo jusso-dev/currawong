@@ -24,6 +24,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod hybrid;
+mod monitor;
+pub use monitor::*;
 mod mailboxes;
 pub use mailboxes::*;
 
@@ -321,8 +324,10 @@ pub struct DomainsConfig {
 pub struct DomainRoute {
     /// Lower case with no trailing dot once loaded.
     pub domain: String,
-    /// `host` or `host:port`. Skips MX lookup. Empty for Exchange
-    /// on-premises, which delivers to its `mailbox_hosts` instead.
+    /// `host` or `host:port`. Skips MX lookup. Exchange on-premises delivers
+    /// to its `mailbox_hosts` instead, so for that platform this is empty, or
+    /// the Exchange Online host of a hybrid organisation
+    /// ([`DomainRoute::exchange_online`]).
     pub next_hop: String,
     /// The mailbox platform behind this domain. `None` is a plain smart host.
     pub platform: Option<MailboxPlatform>,
@@ -489,6 +494,8 @@ struct DomainRouteToml {
     client_cert: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_key: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exchange_online: Option<String>,
     // Kept last: an inline table must follow the plain values.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tls_pins: Vec<CertPin>,
@@ -513,6 +520,7 @@ impl TryFrom<DomainRouteToml> for DomainRoute {
             || raw.ca_file.is_some()
             || raw.client_cert.is_some()
             || raw.client_key.is_some()
+            || raw.exchange_online.is_some()
             || !raw.tls_pins.is_empty()
             || raw.exchange_edge.is_some();
         let platform = match raw.mailbox_platform {
@@ -564,9 +572,13 @@ impl TryFrom<DomainRouteToml> for DomainRoute {
                         "route {domain}: exchange_onprem uses mailbox_hosts, not next_hop"
                     ));
                 }
+                let next_hop = match &raw.exchange_online {
+                    Some(host) => hybrid::check_exchange_online(&domain, host)?,
+                    None => String::new(),
+                };
                 return Ok(Self {
                     domain,
-                    next_hop: String::new(),
+                    next_hop,
                     platform: Some(MailboxPlatform::ExchangeOnPrem {
                         version,
                         mailbox_hosts: raw.mailbox_hosts,
@@ -585,7 +597,7 @@ impl TryFrom<DomainRouteToml> for DomainRoute {
         };
         if exchange_only {
             return Err(format!(
-                "route {domain}: exchange_version, mailbox_hosts, tls_cert_name, ca_file, client_cert, client_key, tls_pins and exchange_edge need mailbox_platform = \"exchange_onprem\""
+                "route {domain}: exchange_version, mailbox_hosts, tls_cert_name, ca_file, client_cert, client_key, tls_pins, exchange_edge and exchange_online need mailbox_platform = \"exchange_onprem\""
             ));
         }
         if raw.next_hop.trim().is_empty() {
@@ -611,6 +623,7 @@ impl From<DomainRoute> for DomainRouteToml {
             ca_file: None,
             client_cert: None,
             client_key: None,
+            exchange_online: None,
             tls_pins: Vec::new(),
             exchange_edge: None,
         };
@@ -637,6 +650,8 @@ impl From<DomainRoute> for DomainRouteToml {
                 raw.ca_file = ca_file;
                 raw.client_cert = client_cert;
                 raw.client_key = client_key;
+                raw.exchange_online =
+                    (!raw.next_hop.is_empty()).then(|| std::mem::take(&mut raw.next_hop));
                 raw.exchange_edge = exchange_edge;
                 raw.tls_pins = tls_pins;
             }
@@ -734,12 +749,18 @@ pub struct RelayConfig {
     pub tenants: Vec<TenantConfig>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TenantConfig {
     pub id: String,
     pub domains: Vec<String>,
     pub trusted_cidrs: Vec<String>,
+    #[serde(default)]
+    pub mode: TenantMode,
+    /// Exchange sends its journal reports here. They are scanned and
+    /// recorded as monitored mail, and never delivered or answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1762,6 +1783,7 @@ impl Config {
                 tenant.id
             )));
         }
+        self.validate_monitor()?;
         self.validate_quarantine()?;
         // Exchange routes read these on every delivery; a missing file would
         // defer all mail for the domain, so fail at startup instead.
@@ -1930,6 +1952,7 @@ mod tests {
                 id: id.into(),
                 domains: vec!["example.test".into()],
                 trusted_cidrs: Vec::new(),
+                ..Default::default()
             });
             assert!(cfg.validate().is_err(), "{id:?}");
         }

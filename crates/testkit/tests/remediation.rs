@@ -43,6 +43,7 @@ async fn a_synced_directory_validates_recipients_and_delivered_mail_is_clawed_ba
             id: "tenant-a".into(),
             domains: vec!["example.test".into()],
             trusted_cidrs: Vec::new(),
+            ..Default::default()
         }];
         cfg.mailboxes.m365 = vec![m365];
     })

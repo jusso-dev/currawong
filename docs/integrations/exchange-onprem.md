@@ -9,6 +9,10 @@ Edge Transport servers in the DMZ, see [Edge Transport](#edge-transport).
 
 Exchange 2013 and earlier are out of support and are not covered.
 
+For an organisation that also has mailboxes in Exchange Online, see
+[exchange-hybrid.md](exchange-hybrid.md). To try Currawong without changing
+the MX, see [exchange-journaling.md](exchange-journaling.md).
+
 | Version | Supported | Notes |
 | --- | --- | --- |
 | Exchange Server 2016 | Yes | Cumulative Update 23 or later recommended. |
