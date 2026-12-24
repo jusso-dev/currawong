@@ -88,7 +88,7 @@ pub fn page(status: StatusCode, look: &Branding, title: &str, body: &str) -> Res
 const STYLE: &str = "\
 :root{color-scheme:light}*{box-sizing:border-box}\
 body{margin:0;background:#f7f7f4;color:#15191b;font:16px/1.55 system-ui,-apple-system,\"Segoe UI\",Roboto,Arial,sans-serif}\
-header{background:var(--brand);color:var(--ink);padding:.9rem max(1.25rem,calc(50vw - 17rem));display:flex;gap:.75rem;align-items:center;font-weight:650}\
+header{background:var(--brand);color:var(--ink);padding:.9rem max(1.25rem,calc(50vw - 15.75rem));display:flex;gap:.75rem;align-items:center;font-weight:650}\
 header img{max-height:40px;max-width:180px}\
 main{max-width:34rem;margin:2.5rem auto 1rem;padding:0 1.25rem}\
 h1{font-size:1.5rem;line-height:1.25;margin:0 0 1rem}\

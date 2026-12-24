@@ -37,3 +37,20 @@ spec:
     app.kubernetes.io/instance: {{ .Release.Name }}
   ports:
     - { name: metrics, port: 9090, targetPort: metrics }
+{{- if .Values.admin.service }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-currawong-admin
+  labels:
+    app.kubernetes.io/name: currawong
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: currawong
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - { name: admin, port: 443, targetPort: admin }
+{{- end }}

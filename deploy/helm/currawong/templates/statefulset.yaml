@@ -50,6 +50,9 @@ spec:
             - { name: submission, containerPort: 587 }
             - { name: submissions, containerPort: 465 }
             - { name: metrics, containerPort: 9090 }
+            {{- if .Values.admin.service }}
+            - { name: admin, containerPort: 8443 }
+            {{- end }}
           livenessProbe:
             httpGet: { path: /healthz, port: metrics }
             periodSeconds: 30

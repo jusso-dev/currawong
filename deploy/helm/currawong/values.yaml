@@ -42,6 +42,16 @@ service:
   externalTrafficPolicy: Local
   annotations: {}
 
+# The admin UI and API on port 443 of a ClusterIP service, for an ingress or
+# `kubectl port-forward`. Also turn it on in `config`:
+#   [admin]
+#   enabled = true
+#   listen = "0.0.0.0:8443"
+#   base_url = "https://admin.example.com.au"
+# The pod serves HTTPS with tlsSecretName, so an ingress has to use HTTPS to it.
+admin:
+  service: false
+
 resources:
   requests:
     cpu: 250m

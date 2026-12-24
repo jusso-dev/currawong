@@ -39,7 +39,7 @@ COPY config/currawong.example.toml /etc/currawong/currawong.toml
 # Kubernetes probes can reach them. The HEALTHCHECK uses loopback.
 ENV CURRAWONG_METRICS__LISTEN=0.0.0.0:9090
 USER 65532:65532
-# 25 inbound, 587 and 465 submission, 8443 admin UI (later milestone), 9090 metrics.
+# 25 inbound, 587 and 465 submission, 8443 admin UI when enabled, 9090 metrics.
 # Ports below 1024 bind as non-root because Docker sets
 # net.ipv4.ip_unprivileged_port_start=0 in the container network namespace.
 EXPOSE 25 587 465 8443 9090

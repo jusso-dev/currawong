@@ -307,6 +307,7 @@ jobs:
       - uses: azure/setup-helm@v4
       - run: helm lint deploy/helm/currawong
       - run: helm template ci deploy/helm/currawong > /dev/null
+      - run: helm template ci deploy/helm/currawong --set admin.service=true | grep -q "currawong-admin"
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')

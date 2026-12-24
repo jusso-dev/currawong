@@ -512,6 +512,31 @@ database = "/var/lib/currawong/state.sqlite"
 key_path = "/var/lib/currawong/state.key"
 message_retention_days = 90
 
+# admin: the web UI and REST API. Off by default. See docs/admin.md.
+# admin.listen: keep it off the internet; let only a management network reach it.
+# admin.tls: serve HTTPS with the gateway's certificate (tls.cert or tls.acme). Turn off
+#   only behind a TLS proxy on the same host, with listen on loopback.
+# admin.base_url: the https:// address people type, with its port if it is not 443. Forms
+#   from anywhere else are refused.
+# admin.trusted_proxies: proxies whose X-Forwarded-For names the client.
+# admin.oidc: single sign-on with Entra ID, Google or another OpenID Connect provider.
+# Make the first account with: currawongd admin create-user --email you@example.com.au --name You
+[admin]
+enabled = false
+listen = "127.0.0.1:8443"
+tls = true
+base_url = ""
+session_idle_minutes = 30
+session_max_hours = 12
+trusted_proxies = []
+# [[admin.oidc]]
+# id = "entra"
+# name = "Microsoft"
+# issuer = "https://login.microsoftonline.com/<directory id>/v2.0"
+# client_id = "<application id>"
+# client_secret_file = "/etc/currawong/entra.secret"
+# trust_email = true
+
 # recipients.validate: refuse mail with 550 5.1.1 when the recipient directory covers the
 #   domain and does not list the address. Turn it on after a directory sync or import, once
 #   the directory lists every alias, group and shared mailbox. Domains the directory knows
