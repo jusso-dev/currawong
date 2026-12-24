@@ -6,8 +6,7 @@ use crate::yara::{RulesCache, YaraScan};
 use crate::{html_smuggling, qr};
 use currawong_core::config::ExtractLimits;
 use currawong_core::{PartFlag, PartInfo};
-use mail_parser::decoders::{base64::base64_decode, quoted_printable::quoted_printable_decode};
-use mail_parser::{Encoding, Message, MessageParser, MessagePart, MimeHeaders, PartType};
+use mail_parser::{MessageParser, MessagePart, MessageRef, PartFlags, PartKind};
 use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
@@ -88,11 +87,12 @@ pub fn parse_full(
     if let Some(reason) = nesting_limit(raw) {
         return ParseResponse::failed(id, reason);
     }
-    let Some(message) = MessageParser::default().with_mime_headers().parse(raw) else {
+    let Some(message) = parser().parse(raw) else {
         return ParseResponse::failed(id, "message has no headers");
     };
+    let message = message.root();
     let mut text = String::new();
-    collect_text(&message, &mut text, limits.max_depth);
+    collect_text(message, &mut text, limits.max_depth);
     let mut yara = rules.map(YaraScan::new);
     if let Some(yara) = yara.as_mut() {
         yara.scan("message", raw);
@@ -105,7 +105,7 @@ pub fn parse_full(
         parts: Vec::new(),
         urls: Vec::new(),
     };
-    walk.message(&message);
+    walk.message(message);
     if walk.parts.is_empty() {
         let part = walk
             .budget
@@ -156,7 +156,7 @@ pub fn parse_full(
         error,
         warnings: Vec::new(),
         yara,
-        dlp: crate::text::message_text(&message, documents),
+        dlp: crate::text::message_text(message, documents),
     }
 }
 
@@ -169,12 +169,15 @@ struct Walk<'a, 'r> {
 
 impl Walk<'_, '_> {
     /// Every leaf part once, descending into attached messages.
-    fn message(&mut self, message: &Message<'_>) {
-        for part in &message.parts {
+    fn message(&mut self, message: MessageRef<'_>) {
+        for part in message.parts() {
             if self.budget.hit {
                 return;
             }
-            if let PartType::Multipart(_) = part.body {
+            if unread(part) {
+                self.limit_part();
+            }
+            if part.children().next().is_some() {
                 continue;
             }
             if !self.budget.admit() {
@@ -182,12 +185,12 @@ impl Walk<'_, '_> {
                 return;
             }
             let filename = part.attachment_name().map(str::to_string);
-            let content_type = part.content_type().map(|ct| match &ct.c_subtype {
-                Some(sub) => format!("{}/{}", ct.c_type, sub).to_ascii_lowercase(),
-                None => ct.c_type.to_ascii_lowercase(),
+            let content_type = part.content_type().map(|ct| match ct.subtype() {
+                Some(sub) => format!("{}/{}", ct.ctype(), sub).to_ascii_lowercase(),
+                None => ct.ctype().to_ascii_lowercase(),
             });
-            let bytes = &*part_bytes(message, part);
-            if let PartType::Message(inner) = &part.body {
+            let bytes = &*part_bytes(part);
+            if let PartKind::Message(inner) = part.kind() {
                 let entry = self
                     .budget
                     .part(filename.as_deref(), content_type, bytes, Vec::new());
@@ -217,7 +220,7 @@ impl Walk<'_, '_> {
             {
                 flags.push(PartFlag::ExtMismatch);
             }
-            let html = matches!(part.body, PartType::Html(_))
+            let html = matches!(part.kind(), PartKind::Html)
                 || content_type.as_deref() == Some("text/html");
             self.budget
                 .check(bytes, filename.as_deref(), html, &mut flags);
@@ -334,21 +337,28 @@ pub fn nesting_limit(raw: &[u8]) -> Option<String> {
     None
 }
 
-/// The bytes the AV engines should see. Text parts are decoded from their
-/// transfer encoding only, not converted to UTF-8, which could lose bytes.
-fn part_bytes<'a>(message: &'a Message<'a>, part: &'a MessagePart<'a>) -> Cow<'a, [u8]> {
-    if !matches!(part.body, PartType::Text(_) | PartType::Html(_)) {
-        return Cow::Borrowed(part.contents());
+/// Reads every nesting `nesting_limit` lets through, and every part: how many
+/// are inspected is up to `ExtractLimits`.
+pub(crate) fn parser() -> MessageParser {
+    MessageParser::new()
+        .max_depth(MAX_NESTED_MESSAGES + MAX_MULTIPARTS + 2)
+        .max_parts(usize::MAX)
+}
+
+/// The parser stopped at a limit of its own: something was not read.
+pub(crate) fn unread(part: MessagePart<'_>) -> bool {
+    part.flags()
+        .intersects(PartFlags::LIMIT_REACHED | PartFlags::NESTING_LIMIT | PartFlags::HEADER_LIMIT)
+}
+
+/// The bytes the AV engines should see: decoded from their transfer encoding
+/// only, not converted to UTF-8, which could lose bytes. A multipart that was
+/// closed before its first part has its content outside any part.
+fn part_bytes(part: MessagePart<'_>) -> Cow<'_, [u8]> {
+    match part.kind() {
+        PartKind::Multipart => Cow::Borrowed(part.raw_body()),
+        _ => part.decoded(),
     }
-    let raw = message
-        .raw_message
-        .get(part.offset_body as usize..part.offset_end as usize);
-    let decoded = raw.and_then(|raw| match part.encoding {
-        Encoding::Base64 => base64_decode(raw),
-        Encoding::QuotedPrintable => quoted_printable_decode(raw),
-        Encoding::None => Some(raw.to_vec()),
-    });
-    decoded.map_or(Cow::Borrowed(part.contents()), Cow::Owned)
 }
 
 /// Executable content declared as something else (a PE sent as
@@ -375,15 +385,17 @@ fn declared_type_mismatch(declared: Option<&str>, kind: &FileKind) -> bool {
 
 /// Body text for candidate archive passwords, from this message and any
 /// attached ones.
-fn collect_text(message: &Message<'_>, out: &mut String, depth: u32) {
-    for part in &message.parts {
+fn collect_text(message: MessageRef<'_>, out: &mut String, depth: u32) {
+    for part in message.parts() {
         if out.len() >= 16_000 {
             return;
         }
-        match &part.body {
-            PartType::Text(text) | PartType::Html(text) => out.push_str(text),
-            PartType::Message(inner) if depth > 0 => collect_text(inner, out, depth - 1),
-            _ => {}
+        if let PartKind::Message(inner) = part.kind() {
+            if depth > 0 {
+                collect_text(inner, out, depth - 1);
+            }
+        } else {
+            part.text_into(out);
         }
         out.push('\n');
     }

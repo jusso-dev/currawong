@@ -538,3 +538,47 @@ fn iso_with_nested_file(name: &str, data: &[u8]) -> Vec<u8> {
     iso[file * S..file * S + data.len()].copy_from_slice(data);
     iso
 }
+
+/// An attached message whose whole body is another message. The parser once
+/// stopped where the multipart around it ended, and never saw the rest.
+#[test]
+fn parts_after_a_message_inside_a_message_are_read() {
+    let raw = include_bytes!("../../../testdata/mime/after_nested_message.eml");
+    let parsed = parse_bytes("m", raw, &roomy());
+    assert_eq!(parsed.error, None);
+    let exe = parsed
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("invoice.exe"))
+        .expect("the attachment");
+    assert!(exe.flags.contains(&PartFlag::Executable), "{exe:?}");
+    assert!(parsed
+        .urls
+        .contains(&"https://after.example.net/pay".to_string()));
+    for text in ["The forwarded text", "PLATYPUS"] {
+        assert!(parsed.dlp.text.contains(text), "{text}");
+    }
+}
+
+/// Closed before its first part, a multipart keeps its text outside any part.
+#[test]
+fn text_in_a_multipart_without_parts_is_read() {
+    let raw = "From: a@x.example\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+        PLATYPUS https://stray.example.net/x\r\n--b--\r\n";
+    let parsed = parse_bytes("m", raw.as_bytes(), &roomy());
+    assert!(parsed
+        .urls
+        .contains(&"https://stray.example.net/x".to_string()));
+    assert!(parsed.dlp.text.contains("PLATYPUS"), "{:?}", parsed.parts);
+    assert_eq!(parsed.parts.len(), 1);
+}
+
+/// Where the parser stops reading by itself, the message is not clean.
+#[test]
+fn what_the_parser_skips_is_reported() {
+    let padding = format!("X-Pad: {}\r\n", "a".repeat(900)).repeat(1300);
+    let raw = format!("From: a@x.example\r\n{padding}Content-Type: text/plain\r\n\r\nhello\r\n");
+    let parsed = parse_bytes("m", raw.as_bytes(), &roomy());
+    assert!(has(&parsed.parts, PartFlag::LimitExceeded));
+    assert!(parsed.dlp.incomplete);
+}

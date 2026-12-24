@@ -179,6 +179,7 @@ mod tests {
             "testdata/fixtures",
             "testdata/auth",
             "testdata/journal",
+            "testdata/mime",
         ] {
             // read_dir order is not stable; sort so the mutation stream repeats.
             let mut paths: Vec<PathBuf> = std::fs::read_dir(root().join(dir))

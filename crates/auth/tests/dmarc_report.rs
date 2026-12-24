@@ -8,7 +8,6 @@ use currawong_auth::{
 use currawong_core::{config::DmarcReportConfig, Direction, MessageId};
 use currawong_spool::{Envelope, SpoolState};
 use mail_auth::dmarc::URI;
-use mail_parser::MimeHeaders;
 use std::{
     io::Read,
     net::{IpAddr, Ipv4Addr},
@@ -108,7 +107,7 @@ fn attachment_xml(message: &[u8]) -> (String, String) {
     let part = parsed.attachments().next().expect("report attachment");
     let name = part.attachment_name().unwrap_or_default().to_string();
     let mut xml = String::new();
-    flate2::read::GzDecoder::new(part.contents())
+    flate2::read::GzDecoder::new(&*part.decoded())
         .read_to_string(&mut xml)
         .unwrap();
     (name, xml)

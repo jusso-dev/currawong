@@ -5,7 +5,7 @@
 //! The report comes from the tenant's own Exchange servers, but it quotes a
 //! message anyone may have written, so everything here is bounded and a
 //! report that does not read cleanly is an error, never a guess.
-use mail_parser::{MessageParser, MimeHeaders, PartType};
+use mail_parser::{MessageParser, MessagePart, PartFlags};
 
 /// Nesting `mail-parser` is trusted with, as in the parser worker and the
 /// classify stage. The report itself adds one of each.
@@ -32,6 +32,8 @@ pub struct JournalItem {
 pub enum JournalError {
     #[error("the journal report is nested too deeply to read")]
     TooNested,
+    #[error("the journal report has more header text than can be read")]
+    TooManyHeaders,
     #[error("the journal report is not a MIME message")]
     NotMime,
     #[error("the journal report has no attached message")]
@@ -52,23 +54,31 @@ pub fn unwrap_envelope_journal(raw: &[u8]) -> Result<JournalItem, JournalError> 
         return Err(JournalError::TooNested);
     }
     let report = MessageParser::new()
-        .with_mime_headers()
+        .max_depth(MAX_MESSAGES + MAX_MULTIPARTS)
         .parse(raw)
         .ok_or(JournalError::NotMime)?;
+    let has = |part: MessagePart, flag| part.flags().contains(flag);
+    if report
+        .parts()
+        .any(|part| has(part, PartFlags::LIMIT_REACHED))
+    {
+        return Err(JournalError::TooNested);
+    }
+    let report = report.root();
+    // A field left out may say how the original is encoded.
+    if report
+        .parts()
+        .any(|part| has(part, PartFlags::HEADER_LIMIT))
+    {
+        return Err(JournalError::TooManyHeaders);
+    }
     // The first attached message. With rights-managed mail Exchange attaches
     // a decrypted copy first and the protected original after it.
     let original = report
-        .parts
-        .iter()
-        .find_map(|part| match &part.body {
-            PartType::Message(inner) => Some(inner.raw_message().to_vec()),
-            // Declared a message but not parsed as one: still worth scanning.
-            PartType::Binary(bytes) | PartType::InlineBinary(bytes) if is_message(part) => {
-                Some(bytes.to_vec())
-            }
-            PartType::Text(text) if is_message(part) => Some(text.as_bytes().to_vec()),
-            _ => None,
-        })
+        .parts()
+        // Declared a message but not parsed as one: still worth scanning.
+        .find(|part| part.is_message() || is_message(part))
+        .map(|part| part.decoded().into_owned())
         .filter(|original| !original.trim_ascii().is_empty())
         .ok_or(JournalError::NoOriginal)?;
     let text = report.body_text(0).unwrap_or_default();
@@ -80,7 +90,7 @@ pub fn unwrap_envelope_journal(raw: &[u8]) -> Result<JournalItem, JournalError> 
     })
 }
 
-fn is_message(part: &mail_parser::MessagePart) -> bool {
+fn is_message(part: &MessagePart) -> bool {
     part.content_type().is_some_and(|kind| {
         kind.ctype().eq_ignore_ascii_case("message")
             && kind.subtype().is_some_and(|sub| {
@@ -243,6 +253,38 @@ mod tests {
     fn people(text: &str) -> (String, Vec<String>) {
         let item = unwrap_envelope_journal(&report(text)).unwrap();
         (item.sender, item.recipients)
+    }
+
+    /// Found by fuzzing: a message straight inside a message.
+    #[test]
+    fn journal_report_with_a_message_inside_a_message_is_read_or_refused() {
+        let raw = b"R,t:\nContent-Type: multipart/mixed;\n\tboundary=\"_002_x_\"\n\n\
+            --en--_002_x_\nContent-Type: message/rfc822\n\nContent-Type: message/rfc822\no\n\n\
+            Sam,\n\n--_002_x_--";
+        assert!(unwrap_envelope_journal(raw).is_err());
+        let whole = include_bytes!("../../../testdata/mime/after_nested_message.eml");
+        assert_eq!(
+            unwrap_envelope_journal(whole),
+            Err(JournalError::NoSender),
+            "not a report, although it has an attached message"
+        );
+    }
+
+    #[test]
+    fn journal_original_is_not_taken_from_a_part_with_unread_headers() {
+        let padding = "X-Pad: ".to_string() + &"a".repeat(900) + "\r\n";
+        let raw = String::from_utf8(REPORT.to_vec()).unwrap().replacen(
+            "Content-Type: message/rfc822",
+            &format!(
+                "Content-Type: message/rfc822\r\n{}X-Last: x",
+                padding.repeat(1300)
+            ),
+            1,
+        );
+        assert_eq!(
+            unwrap_envelope_journal(raw.as_bytes()),
+            Err(JournalError::TooManyHeaders)
+        );
     }
 
     /// #50: the committed fixture, as Exchange writes one.

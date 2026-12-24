@@ -16,6 +16,11 @@ if [ -d "$root/testdata/corpus" ]; then
   cp "$root/testdata/corpus/dlp.eml" "$corpus/dlp_scan/"
   cp "$root/testdata/corpus/phish.eml" "$corpus/url_rewrite/"
 fi
+if [ -d "$root/testdata/mime" ]; then
+  for target in mime_parse url_rewrite journal_unwrap; do
+    cp "$root/testdata/mime/"*.eml "$corpus/$target/"
+  done
+fi
 if [ -d "$root/testdata/journal" ]; then
   cp "$root/testdata/journal/"*.eml "$corpus/journal_unwrap/"
 fi

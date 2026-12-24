@@ -7,7 +7,7 @@
 //! (its recursion would overflow the stack and abort the process), and the
 //! parse runs on its own thread with a large stack so a panic or a deep but
 //! allowed message yields an empty view instead of taking down the pipeline.
-use mail_parser::{HeaderValue, MessageParser};
+use mail_parser::{AddressList, HeaderForm, HeaderName, HeaderValue, MessageParser, PartFlags};
 use regex::{bytes::Regex as BytesRegex, Regex};
 use std::{collections::HashSet, sync::OnceLock};
 
@@ -43,7 +43,8 @@ pub struct MessageView {
     pub urls: Vec<String>,
     /// Hosts of every link in the text and HTML bodies, first seen first.
     pub hosts: Vec<String>,
-    /// The message was longer than `MAX_RAW_BYTES`.
+    /// The message was longer than `MAX_RAW_BYTES`, or had more header fields
+    /// than the parser reads.
     pub truncated: bool,
     /// A link cap was reached, so some links were not checked.
     pub links_truncated: bool,
@@ -77,46 +78,59 @@ impl MessageView {
             failed: true,
             ..Self::default()
         });
-        view.truncated = truncated;
+        view.truncated |= truncated;
         view
     }
 
     fn parse_capped(raw: &[u8]) -> Option<Self> {
         let message = MessageParser::new()
-            .with_minimal_headers()
-            .default_header_text()
+            .max_depth(MAX_EMBEDDED_MESSAGES + MAX_MULTIPARTS + 2)
+            .max_parts(usize::MAX)
+            .max_header_size(MAX_RAW_BYTES)
             .parse(raw)?;
+        let truncated = message
+            .parts()
+            .any(|part| part.flags().contains(PartFlags::HEADER_LIMIT));
         let headers = message
             .headers()
             .iter()
             .map(|header| {
-                let mut value = match &header.value {
-                    HeaderValue::Text(text) => text.to_string(),
-                    HeaderValue::TextList(list) => list.join(" "),
-                    HeaderValue::Address(address) => address
-                        .iter()
+                let mut value = match (header.name(), header.value()) {
+                    (
+                        HeaderName::From
+                        | HeaderName::ReplyTo
+                        | HeaderName::To
+                        | HeaderName::Cc
+                        | HeaderName::Bcc,
+                        HeaderValue::Address(address),
+                    ) => address
+                        .mailboxes()
                         .map(|addr| match (addr.name(), addr.address()) {
                             (Some(name), Some(address)) => format!("{name} <{address}>"),
                             (name, address) => name.or(address).unwrap_or_default().to_string(),
                         })
                         .collect::<Vec<_>>()
                         .join(", "),
-                    _ => raw
-                        .get(header.offset_start as usize..header.offset_end as usize)
-                        .map(|bytes| {
-                            String::from_utf8_lossy(bytes)
-                                .trim()
-                                .replace(['\r', '\n'], "")
-                        })
-                        .unwrap_or_default(),
+                    (
+                        HeaderName::Date | HeaderName::ContentType | HeaderName::ContentDisposition,
+                        _,
+                    ) => String::from_utf8_lossy(header.raw_value())
+                        .trim()
+                        .replace(['\r', '\n'], ""),
+                    _ => header
+                        .parse_as(HeaderForm::Text)
+                        .value()
+                        .as_text()
+                        .unwrap_or_default()
+                        .to_string(),
                 };
                 truncate(&mut value, MAX_HEADER_CHARS);
-                (header.name.as_str().to_string(), value)
+                (header.name().as_str().to_string(), value)
             })
             .collect();
-        let addresses = |list: Option<&mail_parser::Address>| -> Vec<String> {
+        let addresses = |list: Option<AddressList>| -> Vec<String> {
             list.map(|list| {
-                list.iter()
+                list.mailboxes()
                     .filter_map(|addr| addr.address())
                     .map(str::to_string)
                     .collect()
@@ -126,18 +140,15 @@ impl MessageView {
         // Links come from every text part and the HTML markup (`body_text`
         // flattens HTML and drops href targets), up to the raw cap.
         let mut link_text = String::new();
-        for pos in 0..message.text_body_count() {
-            if let Some(text) = message.body_text(pos) {
-                link_text.push_str(&text);
-                link_text.push('\n');
-            }
+        for text in message.text_bodies() {
+            link_text.push_str(&text);
+            link_text.push('\n');
         }
         let mut body = link_text.clone();
         let body_tail = tail(&link_text, MAX_BODY_CHARS);
         truncate(&mut body, MAX_BODY_CHARS);
-        for part in message.html_bodies() {
-            if let Some(text) = part.text_contents() {
-                link_text.push_str(text);
+        for part in message.html_body() {
+            if part.text_into(&mut link_text) {
                 link_text.push('\n');
             }
         }
@@ -151,7 +162,7 @@ impl MessageView {
             from_names: message
                 .from()
                 .map(|list| {
-                    list.iter()
+                    list.mailboxes()
                         .filter(|addr| addr.address().is_some())
                         .map(|addr| {
                             let mut name = addr.name().unwrap_or_default().to_string();
@@ -166,7 +177,7 @@ impl MessageView {
             body_tail,
             urls,
             hosts,
-            truncated: false,
+            truncated,
             links_truncated,
             skipped: false,
             failed: false,
@@ -188,7 +199,7 @@ pub fn from_address(raw: &[u8]) -> Option<String> {
     let message = MessageParser::new().parse_headers(head)?;
     let found = message
         .from()?
-        .iter()
+        .mailboxes()
         .find_map(|addr| addr.address())
         .map(|address| address.to_ascii_lowercase());
     found
@@ -326,6 +337,17 @@ mod tests {
             view.hosts
         );
         assert_eq!(view.hosts.len(), 2);
+    }
+
+    #[test]
+    fn long_headers_are_read_and_too_many_are_reported() {
+        let long = format!("X-Pad: {}\r\n", "a".repeat(900)).repeat(1300);
+        let raw = format!("{long}From: a@example.test\r\nSubject: late\r\n\r\nhi\r\n");
+        let view = MessageView::parse(raw.as_bytes());
+        assert_eq!(view.header("Subject").collect::<Vec<_>>(), ["late"]);
+        assert!(!view.truncated && view.from == ["a@example.test"]);
+        let raw = format!("{}Subject: late\r\n\r\nhi\r\n", "X:\r\n".repeat(70_000));
+        assert!(MessageView::parse(raw.as_bytes()).truncated);
     }
 
     #[test]

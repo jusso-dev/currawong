@@ -1045,7 +1045,6 @@ fn old_rows_migrate_with_safe_defaults() {
 #[tokio::test]
 async fn digests_and_link_pages_carry_the_tenants_brand() {
     use currawong_store::{branding::check_logo, Branding, NewTenant, State, TenantKind};
-    use mail_parser::MimeHeaders;
     let mut s = setup().await;
     let state = State::in_memory().unwrap();
     let new = NewTenant {
@@ -1097,7 +1096,7 @@ async fn digests_and_link_pages_carry_the_tenants_brand() {
         assert!(html.contains(part), "{part}: {html}");
     }
     assert!(mail.body_text(0).unwrap().contains("Banksia Shire"));
-    let logo = mail.parts.iter().find(|p| p.content_id() == Some("logo"));
+    let logo = mail.parts().find(|p| p.content_id() == Some("logo"));
     assert!(logo.is_some(), "the logo travels with the mail");
 
     let link = html.split("/quarantine/link/").nth(1).unwrap();

@@ -1,0 +1,39 @@
+From: Accounts <accounts@supplier.example>
+To: sam@agency.example
+Subject: Fwd: statement
+Date: Fri, 25 Dec 2026 02:00:00 +1100
+Message-ID: <nested-1@supplier.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="outer"
+
+--outer
+Content-Type: multipart/mixed; boundary="inner"
+
+--inner
+Content-Type: text/plain; charset=utf-8
+
+See the forwarded mail.
+--inner
+Content-Type: message/rfc822
+
+Subject: first
+Content-Type: message/rfc822
+
+Subject: second
+
+The forwarded text.
+--inner--
+
+--outer
+Content-Type: text/html; charset=utf-8
+
+<p>Reference PLATYPUS. <a href="https://after.example.net/pay">Pay now</a></p>
+--outer
+Content-Type: application/octet-stream; name="invoice.exe"
+Content-Disposition: attachment; filename="invoice.exe"
+Content-Transfer-Encoding: base64
+
+TVoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAQAAAAFBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAA=
+--outer--

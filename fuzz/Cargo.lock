@@ -1028,7 +1028,7 @@ dependencies = [
  "flate2",
  "mail-auth",
  "mail-builder 0.4.4",
- "mail-parser",
+ "mail-parser 1.0.6",
  "rand 0.8.8",
  "rusqlite",
  "serde",
@@ -1045,6 +1045,7 @@ dependencies = [
 name = "currawong-core"
 version = "0.0.1"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -1076,7 +1077,7 @@ dependencies = [
  "cms",
  "currawong-core",
  "hex",
- "mail-parser",
+ "mail-parser 1.0.6",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -1144,6 +1145,7 @@ dependencies = [
  "tracing",
  "ulid",
  "url",
+ "utoipa",
  "webpki-roots",
  "zeroize",
 ]
@@ -1164,7 +1166,7 @@ dependencies = [
  "infer",
  "landlock",
  "libc",
- "mail-parser",
+ "mail-parser 1.0.6",
  "pdf-extract",
  "regex",
  "rlimit",
@@ -1199,7 +1201,7 @@ dependencies = [
  "hmac 0.12.1",
  "libc",
  "lol_html",
- "mail-parser",
+ "mail-parser 1.0.6",
  "metrics",
  "notify",
  "rand 0.8.8",
@@ -1246,7 +1248,7 @@ dependencies = [
  "libc",
  "mail-auth",
  "mail-builder 0.4.4",
- "mail-parser",
+ "mail-parser 1.0.6",
  "metrics",
  "pin-project-lite",
  "rand 0.8.8",
@@ -1292,6 +1294,7 @@ dependencies = [
  "currawong-core",
  "hex",
  "hmac 0.12.1",
+ "ipnet",
  "rand 0.8.8",
  "rusqlite",
  "serde",
@@ -1301,6 +1304,7 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "utoipa",
  "zeroize",
 ]
 
@@ -1634,6 +1638,16 @@ name = "embedded-io"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
+name = "encodify"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab7f638cb35e10aa08efd439d11ddcbeef7d52dd987c4956a6ff2cc1061020f3"
+dependencies = [
+ "memchr",
+ "simdutf8",
+]
 
 [[package]]
 name = "encoding_rs"
@@ -2182,6 +2196,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "hashify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04a037b1848eada162d6534c206770180e6bfc0eaa97292250c3e7179d8b1f73"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -3036,11 +3061,11 @@ dependencies = [
  "flate2",
  "getrandom 0.2.17",
  "getrandom 0.4.3",
- "hashify",
+ "hashify 0.2.9",
  "hickory-resolver",
  "idna",
  "mail-builder 1.0.0",
- "mail-parser",
+ "mail-parser 0.11.9",
  "memchr",
  "rustls-pki-types",
  "serde",
@@ -3073,8 +3098,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ec00bda90c6e645a54506c630c2820cd6b1890cfd2b0a169b50f74b2b8c7c86"
 dependencies = [
  "encoding_rs",
- "hashify",
+ "hashify 0.2.9",
  "memchr",
+]
+
+[[package]]
+name = "mail-parser"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6379255df2007202a5aa9999f2fccbff6d74607e04a5692d708eda01c366a1c7"
+dependencies = [
+ "encodify",
+ "encoding_rs",
+ "hashify 0.3.2",
+ "memchr",
+ "simdutf8",
 ]
 
 [[package]]
@@ -5480,6 +5518,29 @@ name = "utf8_iter"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
+
+[[package]]
+name = "utoipa"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8765fe27aeff71012a3f90fa474cf1df863a7d0dd81ed25de4e63fff2544994f"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
+ "utoipa-gen",
+]
+
+[[package]]
+name = "utoipa-gen"
+version = "6.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d935f1c83fdf8b88f09bbe050d0cea78ea4afee6d7b0317403228c1200b2c8ab"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "uuid"
