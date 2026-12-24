@@ -180,16 +180,18 @@ impl<D: DnsLookup> Deliverer<D> {
         self
     }
 
-    /// Report the recipients whose status is not what it was in `before`.
-    fn observe(&self, env: &Envelope, before: &[RcptStatus]) {
-        let Some(observer) = &self.observer else {
-            return;
-        };
-        for status in &env.rcpt_status {
-            if status.status != PENDING && !before.contains(status) {
-                observer.delivery(env, &status.address, &status.status, &status.detail);
+    /// Report the recipients whose status is not what it was in `seen`, then
+    /// bring `seen` up to date. Called straight after each save, so a later
+    /// step that fails cannot lose a result already on disk.
+    fn observe(&self, env: &Envelope, seen: &mut Vec<RcptStatus>) {
+        if let Some(observer) = &self.observer {
+            for status in &env.rcpt_status {
+                if status.status != PENDING && !seen.contains(status) {
+                    observer.delivery(env, &status.address, &status.status, &status.detail);
+                }
             }
         }
+        seen.clone_from(&env.rcpt_status);
     }
 
     /// Send TLS-RPT reports for finished days. The daemon calls this after
@@ -223,7 +225,7 @@ impl<D: DnsLookup> Deliverer<D> {
                 set_status(&mut env, &rcpt, PENDING, "");
             }
         }
-        let before = env.rcpt_status.clone();
+        let mut seen = env.rcpt_status.clone();
         let pending: Vec<String> = env
             .rcpt_status
             .iter()
@@ -285,6 +287,7 @@ impl<D: DnsLookup> Deliverer<D> {
                     .update(&env)
                     .await
                     .map_err(|err| err.to_string())?;
+                self.observe(&env, &mut seen);
             }
         }
         // Persist results before bouncing, so a crash here leaves `perm`
@@ -293,6 +296,7 @@ impl<D: DnsLookup> Deliverer<D> {
             .update(&env)
             .await
             .map_err(|err| err.to_string())?;
+        self.observe(&env, &mut seen);
         if let Some(detail) = self.bounce(&mut env, &body).await? {
             if outcome == DeliveryOutcome::Delivered {
                 outcome = DeliveryOutcome::PermFail(detail);
@@ -311,6 +315,7 @@ impl<D: DnsLookup> Deliverer<D> {
             .update(&env)
             .await
             .map_err(|err| err.to_string())?;
+        self.observe(&env, &mut seen);
         let next = if retry {
             SpoolState::Deferred
         } else {
@@ -322,7 +327,6 @@ impl<D: DnsLookup> Deliverer<D> {
                 .await
                 .map_err(|err| err.to_string())?;
         }
-        self.observe(&env, &before);
         Ok(outcome)
     }
 
