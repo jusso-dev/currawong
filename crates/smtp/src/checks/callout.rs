@@ -12,7 +12,7 @@ use crate::{
     command::domain_of,
     delivery::{client, client::HostFailure, HostRotation},
     exchange_health::is_unknown_recipient,
-    exchange_probe::{mail_from_null, rcpt_to, Prober, Trace},
+    exchange_probe::{mail_from_null, rcpt_to, Prober, Session, Trace},
 };
 use async_trait::async_trait;
 use currawong_core::config::{normalise_domain, Config, DomainRoute, MailboxPlatform};
@@ -90,7 +90,7 @@ struct Memory {
 struct Domain {
     route: DomainRoute,
     memory: Mutex<Memory>,
-    slots: Semaphore,
+    slots: Arc<Semaphore>,
     rate: DefaultDirectRateLimiter,
 }
 
@@ -119,7 +119,7 @@ impl CalloutVerifier {
                         accepts_all: None,
                         paused_at: None,
                     }),
-                    slots: Semaphore::new(callout.max_concurrent),
+                    slots: Arc::new(Semaphore::new(callout.max_concurrent)),
                     rate: RateLimiter::direct(Quota::per_minute(per_minute)),
                 };
                 Some((normalise_domain(&domain.route.domain), domain))
@@ -136,8 +136,8 @@ impl CalloutVerifier {
         if let Some(verdict) = domain.remembered(address) {
             return verdict;
         }
-        let Ok(Ok(_slot)) = tokio::time::timeout(WAIT_FOR_SLOT, domain.slots.acquire()).await
-        else {
+        let slot = Arc::clone(&domain.slots).acquire_owned();
+        let Ok(Ok(slot)) = tokio::time::timeout(WAIT_FOR_SLOT, slot).await else {
             tracing::debug!(domain = %domain.route.domain, "callout busy, address accepted unverified");
             return RecipientVerdict::NoOpinion;
         };
@@ -152,7 +152,12 @@ impl CalloutVerifier {
         let answer = tokio::time::timeout(PROBE_LIMIT, self.probe(domain, address)).await;
         let mut memory = domain.memory();
         match answer {
-            Ok(Some(verdict)) => {
+            Ok(Some((verdict, mut conn))) => {
+                // The answer does not wait for the goodbye, but the slot does.
+                tokio::spawn(async move {
+                    client::quit(&mut conn).await;
+                    drop(slot);
+                });
                 memory.paused_at = None;
                 match verdict {
                     RecipientVerdict::Exists => memory.exists.add(address),
@@ -173,8 +178,9 @@ impl CalloutVerifier {
         }
     }
 
-    /// Ask each server until one answers. `None` when none did.
-    async fn probe(&self, domain: &Domain, address: &str) -> Option<RecipientVerdict> {
+    /// Ask each server until one answers. `None` when none did. The session
+    /// is still to be closed.
+    async fn probe(&self, domain: &Domain, address: &str) -> Option<(RecipientVerdict, Session)> {
         let hosts = domain
             .route
             .platform
@@ -190,7 +196,7 @@ impl CalloutVerifier {
             let asked = self.ask_host(domain, host, address).await;
             self.hosts.record(host, asked.is_ok());
             match asked {
-                Ok(verdict) => return Some(verdict),
+                Ok(answer) => return Some(answer),
                 Err(failure) => {
                     tracing::debug!(%host, detail = %failure.detail, "recipient callout failed")
                 }
@@ -204,7 +210,7 @@ impl CalloutVerifier {
         domain: &Domain,
         host: &str,
         address: &str,
-    ) -> Result<RecipientVerdict, HostFailure> {
+    ) -> Result<(RecipientVerdict, Session), HostFailure> {
         let mut trace = Trace::default();
         let mut conn = self.prober.session(&domain.route, host, &mut trace).await?;
         let mail = mail_from_null(&mut conn).await?;
@@ -215,24 +221,24 @@ impl CalloutVerifier {
         } else if reply.code >= 300 {
             // Busy, or refusing for a reason that is not about the address.
             RecipientVerdict::NoOpinion
-        } else if self.accepts_all(domain, &mut conn).await? {
-            RecipientVerdict::NoOpinion
-        } else {
+        } else if self.accepts_all(domain, &mut conn).await? == Some(false) {
             RecipientVerdict::Exists
+        } else {
+            RecipientVerdict::NoOpinion
         };
-        client::quit(&mut conn).await;
-        Ok(verdict)
+        Ok((verdict, conn))
     }
 
     /// Does the server also accept an address nobody could have? A Mailbox
-    /// server does by default: it checks recipients only after `DATA`.
+    /// server does by default: it checks recipients only after `DATA`. `None`
+    /// when it refused for a reason that is not about the address.
     async fn accepts_all(
         &self,
         domain: &Domain,
-        conn: &mut crate::exchange_probe::Session,
-    ) -> Result<bool, HostFailure> {
+        conn: &mut Session,
+    ) -> Result<Option<bool>, HostFailure> {
         if let Some(known) = domain.memory().habit() {
-            return Ok(known);
+            return Ok(Some(known));
         }
         let made_up = format!(
             "currawong-check-{:016x}@{}",
@@ -244,11 +250,12 @@ impl CalloutVerifier {
         if accepts {
             tracing::warn!(domain = %domain.route.domain, "Exchange accepts every recipient at RCPT TO, so callout cannot tell who exists; import a recipient list instead");
         }
-        // A temporary refusal settles nothing: ask again next time.
-        if accepts || is_unknown_recipient(&reply.detail()) {
-            domain.memory().accepts_all = Some((accepts, Instant::now()));
+        // Any other refusal settles nothing: ask again next time.
+        if !accepts && !is_unknown_recipient(&reply.detail()) {
+            return Ok(None);
         }
-        Ok(accepts)
+        domain.memory().accepts_all = Some((accepts, Instant::now()));
+        Ok(Some(accepts))
     }
 }
 

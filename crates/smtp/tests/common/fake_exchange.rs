@@ -47,12 +47,12 @@ impl Identity {
 
     /// Self-signed, expiring `days` from now (negative: already expired).
     pub fn with_days(name: &str, days: i64) -> Self {
+        Self::expiring_in(name, time::Duration::days(days))
+    }
+
+    pub fn expiring_in(name: &str, time: time::Duration) -> Self {
         let now = OffsetDateTime::now_utc();
-        Self::with_key(
-            name,
-            &KeyPair::generate().unwrap(),
-            now + time::Duration::days(days),
-        )
+        Self::with_key(name, &KeyPair::generate().unwrap(), now + time)
     }
 
     pub fn with_key(name: &str, key: &KeyPair, not_after: OffsetDateTime) -> Self {
@@ -105,6 +105,10 @@ pub struct Script {
     pub rcpt: Answer,
     /// Wait this long before each `RCPT` reply, as a tarpit does.
     pub rcpt_delay: Duration,
+    /// The reply to a whole message.
+    pub data: String,
+    /// Never answer `QUIT`, nor close the connection.
+    pub ignores_quit: bool,
 }
 
 impl Script {
@@ -115,6 +119,8 @@ impl Script {
             mail: "250 2.1.0 Sender OK".into(),
             rcpt: Arc::new(|_| "250 2.1.5 Recipient OK".into()),
             rcpt_delay: Duration::ZERO,
+            data: "250 2.6.0 Queued mail for delivery".into(),
+            ignores_quit: false,
         }
     }
 
@@ -261,7 +267,10 @@ where
                     break;
                 }
             }
-            "250 2.6.0 Queued mail for delivery".to_string()
+            script.data.clone()
+        } else if upper == "QUIT" && script.ignores_quit {
+            std::future::pending::<()>().await;
+            return false;
         } else if upper == "QUIT" {
             send(io, "221 2.0.0 closing").await;
             return false;

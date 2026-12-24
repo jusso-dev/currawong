@@ -12,7 +12,7 @@ $connector = Get-SendConnector $name -ErrorAction SilentlyContinue
 if (-not $connector) {
     throw "$name was not found. List the names with Get-SendConnector, and correct the Active Directory site in the wizard."
 }
-$backup = Join-Path $env:USERPROFILE "currawong-edgesync-backup.xml"
+$backup = Join-Path $env:USERPROFILE "currawong-edgesync-{{ site }}.xml"
 if (-not (Test-Path $backup)) {
     [pscustomobject]@{
         SmartHosts = @($connector.SmartHosts | ForEach-Object { $_.ToString() })
