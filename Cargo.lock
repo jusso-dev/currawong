@@ -1466,6 +1466,7 @@ dependencies = [
  "currawong-auth",
  "currawong-core",
  "currawong-dlp",
+ "currawong-integrations",
  "currawong-parser-worker",
  "currawong-scan",
  "currawong-smtp",
