@@ -170,5 +170,6 @@ fn part_flag(flag: PartFlag) -> &'static str {
         PartFlag::QrCode => "qr_code",
         PartFlag::QrSkipped => "qr.skipped",
         PartFlag::Unscannable => "unscannable",
+        PartFlag::Embedded => "embedded",
     }
 }
