@@ -66,7 +66,7 @@ pub async fn resolve_route(
     dns: &dyn DnsLookup,
 ) -> Result<Route, RouteError> {
     let domain_l = normalise(domain);
-    if let Some(route) = cfg.domains.route_for(&domain_l) {
+    if let Some(route) = cfg.live().route_for(&domain_l) {
         let hops = match &route.platform {
             // One hop per Mailbox server, in order. A server whose name does
             // not resolve is skipped, with a warning; delivery fails over to

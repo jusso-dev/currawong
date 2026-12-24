@@ -19,6 +19,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 askama = { workspace = true }
+utoipa = { workspace = true }
+jsonwebtoken = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

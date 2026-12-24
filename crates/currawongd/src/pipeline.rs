@@ -9,8 +9,7 @@ use currawong_classify::{
 };
 use currawong_core::telemetry::SCAN_DURATION_SECONDS;
 use currawong_core::{
-    config::{Config, TenantConfig},
-    AuthResults, Direction, EngineFinding, PartFlag, ScanReport, UrlSource, Verdict,
+    config::Config, AuthResults, Direction, EngineFinding, PartFlag, ScanReport, UrlSource, Verdict,
 };
 use currawong_dlp::encrypt::PortalStore;
 use currawong_parser::{text::DlpText, ParseResponse};
@@ -26,7 +25,7 @@ use currawong_scan::{
 use currawong_smtp::checks::{CheckStack, VerdictSignal};
 use currawong_spool::Envelope;
 use currawong_store::State;
-use std::{path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 use tracing::Instrument;
 
 /// Policy flag: some links in an inbound message were left as they were.
@@ -610,17 +609,20 @@ impl Pipeline {
     /// Tenant and direction per recipient: a message can reach several tenants,
     /// and submitted mail to a local mailbox is decided for that mailbox.
     fn decide(&self, env: &Envelope, report: &ScanReport) -> MessageDecision {
-        let tenants = &self.cfg.relay.tenants;
-        let tenant_of = |domain: &str| tenant_owning(tenants, domain).map(|t| t.id.as_str());
-        let is_local = |domain: &str| {
-            tenant_of(domain).is_some()
-                || self
-                    .cfg
-                    .domains
-                    .accept
-                    .iter()
-                    .any(|d| canonical_domain(d) == domain)
-        };
+        let live = self.cfg.live();
+        // Owned names, so the contexts below can borrow them.
+        let owners: HashMap<String, Option<String>> = env
+            .rcpt_to
+            .iter()
+            .chain([&env.mail_from])
+            .map(|address| domain_of(address))
+            .map(|domain| {
+                let owner = live.owner(&domain);
+                (domain, owner)
+            })
+            .collect();
+        let tenant_of = |domain: &str| owners.get(domain).and_then(|owner| owner.as_deref());
+        let is_local = |domain: &str| tenant_of(domain).is_some() || live.accepts(domain);
         let sender_tenant = env
             .tenant_id
             .as_deref()
@@ -654,7 +656,7 @@ impl Pipeline {
             })
             .collect();
         let mut decision = evaluate_message(report, &contexts, &self.policies);
-        if !tenants.is_empty() {
+        if live.has_tenants() {
             for d in decision
                 .decisions
                 .iter_mut()
@@ -911,14 +913,9 @@ fn blocked_extension(filename: Option<&str>, blocked: &[String]) -> bool {
 /// else the first recipient domain on its own. Per-recipient tenancy belongs
 /// to the policy engine; this only picks the Bayes store and protected domains.
 fn tenant_context(cfg: &Config, env: &Envelope) -> TenantContext {
-    let tenants = &cfg.relay.tenants;
+    let live = cfg.live();
     if let Some(id) = &env.tenant_id {
-        let domains = tenants
-            .iter()
-            .find(|tenant| &tenant.id == id)
-            .map(|tenant| tenant.domains.clone())
-            .unwrap_or_default();
-        return TenantContext::tenant(id, &domains);
+        return TenantContext::tenant(id, &live.domains_of(id));
     }
     let recipient_domains: Vec<String> = env
         .rcpt_to
@@ -927,8 +924,8 @@ fn tenant_context(cfg: &Config, env: &Envelope) -> TenantContext {
         .map(|(_, domain)| canonical_domain(domain.trim_end_matches('>')))
         .collect();
     for domain in &recipient_domains {
-        if let Some(tenant) = tenant_owning(tenants, domain) {
-            return TenantContext::tenant(&tenant.id, &tenant.domains);
+        if let Some(tenant) = live.owner(domain) {
+            return TenantContext::tenant(&tenant, &live.domains_of(&tenant));
         }
     }
     TenantContext::domain(
@@ -937,14 +934,6 @@ fn tenant_context(cfg: &Config, env: &Envelope) -> TenantContext {
             .map(String::as_str)
             .unwrap_or("unknown"),
     )
-}
-
-/// The relay tenant that owns `domain` (already canonical). Policy decisions
-/// and classification both resolve tenants through this.
-fn tenant_owning<'a>(tenants: &'a [TenantConfig], domain: &str) -> Option<&'a TenantConfig> {
-    tenants
-        .iter()
-        .find(|t| t.domains.iter().any(|d| canonical_domain(d) == domain))
 }
 
 fn finding(name: &str, result: &currawong_scan::EngineResult) -> EngineOutput {

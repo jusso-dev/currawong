@@ -5,14 +5,20 @@
 //! SQLite. Calls are synchronous and short; async code goes through
 //! [`StateDb::call`], which runs them on a blocking thread.
 pub mod audit;
+pub mod branding;
 pub mod messages;
 pub mod recipients;
 pub mod seal;
+pub mod tenants;
+pub mod usage;
 
 pub use audit::{AuditEntry, AuditLog, AuditQuery, AuditRow, ChainError};
+pub use branding::{Branding, BrandingStore};
 pub use messages::{MessageLog, MessageQuery, MessageRow, NewMessage};
 pub use recipients::{Lookup, Recipient, RecipientDirectory, RecipientLocation};
 pub use seal::{Sealer, SecretStore};
+pub use tenants::{Domain, NewTenant, Tenant, TenantError, TenantKind, TenantStore};
+pub use usage::{Usage, UsageStore};
 
 use currawong_core::config::StateConfig;
 use rusqlite::Connection;
@@ -161,6 +167,9 @@ pub struct State {
     pub recipients: RecipientDirectory,
     pub audit: AuditLog,
     pub secrets: SecretStore,
+    pub tenants: TenantStore,
+    pub branding: BrandingStore,
+    pub usage: UsageStore,
 }
 
 impl State {
@@ -181,6 +190,9 @@ impl State {
             recipients: RecipientDirectory::new(db.clone())?,
             audit: AuditLog::new(db.clone(), sealer.derive("audit-chain"))?,
             secrets: SecretStore::new(db.clone(), sealer.clone())?,
+            tenants: TenantStore::new(db.clone())?,
+            branding: BrandingStore::new(db.clone())?,
+            usage: UsageStore::new(db.clone())?,
             db,
             sealer,
         })

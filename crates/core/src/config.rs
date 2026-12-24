@@ -1,5 +1,8 @@
 //! Typed TOML configuration. Unknown keys fail closed so a typo cannot
 //! silently disable a control.
+mod live;
+pub use live::{LiveDomain, LiveHandle, LiveTenant, LiveView, Overlay};
+
 use crate::{residency::ResidencyGuard, secret::Secret};
 use figment::{
     providers::{Env, Format, Toml},
@@ -47,6 +50,9 @@ pub struct Config {
     pub events: EventsConfig,
     pub state: StateConfig,
     pub recipients: RecipientsConfig,
+    /// Tenants and domains from the state database, filled in while running.
+    #[serde(skip)]
+    pub overlay: LiveHandle,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1411,6 +1417,7 @@ impl Default for Config {
             events: EventsConfig::default(),
             state: StateConfig::default(),
             recipients: RecipientsConfig::default(),
+            overlay: LiveHandle::default(),
         }
     }
 }

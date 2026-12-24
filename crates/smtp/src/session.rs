@@ -509,7 +509,7 @@ impl Session<'_> {
         }
         // RFC 5321 section 4.5.1: <postmaster> with no domain must be accepted.
         let address = if address.eq_ignore_ascii_case("postmaster") {
-            match self.ctx.cfg.domains.accept.first() {
+            match self.ctx.cfg.live().accepted().first() {
                 Some(domain) => format!("postmaster@{domain}"),
                 None => {
                     conn.reply("550 5.1.1 no postmaster here").await?;
@@ -520,13 +520,7 @@ impl Session<'_> {
             address
         };
         let domain = command::domain_of(&address).unwrap_or("");
-        let local = self
-            .ctx
-            .cfg
-            .domains
-            .accept
-            .iter()
-            .any(|item| item.eq_ignore_ascii_case(domain));
+        let local = self.ctx.cfg.live().accepts(domain);
         if !local {
             let allowed = self.auth.as_ref().is_some_and(|context| {
                 command::domain_of(&self.tx.mail_from)
