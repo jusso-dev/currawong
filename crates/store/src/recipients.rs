@@ -5,10 +5,12 @@
 use crate::{Migrations, Result, Scope, StateDb};
 use rusqlite::{params, types::Value as Sql};
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
 
-const MIGRATIONS: Migrations = &[(
-    "recipients/1",
-    "CREATE TABLE recipients (
+const MIGRATIONS: Migrations = &[
+    (
+        "recipients/1",
+        "CREATE TABLE recipients (
         tenant_id TEXT NOT NULL,
         source TEXT NOT NULL,
         address TEXT NOT NULL,
@@ -24,7 +26,12 @@ const MIGRATIONS: Migrations = &[(
     ) WITHOUT ROWID;
     CREATE INDEX recipients_address ON recipients (address);
     CREATE INDEX recipients_domain ON recipients (domain);",
-)];
+    ),
+    (
+        "recipients/2",
+        "CREATE INDEX recipients_revision ON recipients (tenant_id, source, revision);",
+    ),
+];
 
 /// Where a hybrid organisation keeps this mailbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -102,75 +109,107 @@ pub fn normalise(address: &str) -> String {
         .to_lowercase()
 }
 
+/// Rows written or deleted at a time, and the pause that lets others in.
+const BATCH: usize = 1000;
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
+
 #[derive(Clone)]
 pub struct RecipientDirectory {
     db: StateDb,
+    /// One replacement at a time.
+    replacing: Arc<Mutex<()>>,
 }
 
 impl RecipientDirectory {
     pub fn new(db: StateDb) -> Result<Self> {
         db.migrate(MIGRATIONS)?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            replacing: Arc::default(),
+        })
     }
 
-    /// Replace everything `source` said about the tenant, in one
-    /// transaction: people it no longer lists are gone, other sources are
-    /// not touched. Returns how many addresses are stored. Entries that are
-    /// not addresses are skipped.
+    /// Replace everything `source` said about the tenant: people it no longer
+    /// lists are gone, other sources are not touched. Returns how many
+    /// addresses are stored. Entries that are not addresses are skipped.
+    ///
+    /// Written a batch at a time, so that a large directory does not keep
+    /// mail waiting for the database. New people come first and the old ones
+    /// go last: until it is done, and if it fails, both are known.
     pub fn replace(&self, tenant: &str, source: &str, entries: &[Recipient]) -> Result<usize> {
+        let _alone = self.replacing.lock().unwrap_or_else(|err| err.into_inner());
         let now = crate::now();
-        self.db.with(|conn| {
-            let tx = conn.transaction()?;
-            tx.execute(
-                "DELETE FROM recipients WHERE tenant_id = ?1 AND source = ?2",
-                [tenant, source],
-            )?;
-            let revision: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(revision), 0) + 1 FROM recipients",
-                [],
-                |row| row.get(0),
-            )?;
-            {
-                let mut insert = tx.prepare(
-                    "INSERT OR REPLACE INTO recipients
-                        (tenant_id, source, address, domain, mailbox, name, vip, location,
-                         updated_at, revision)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                )?;
-                for entry in entries {
-                    let address = normalise(&entry.address);
-                    let Some((local, domain)) = address.rsplit_once('@') else {
-                        continue;
-                    };
-                    if local.is_empty() || domain.is_empty() {
-                        continue;
+        let revision: i64 = self.db.with(|conn| {
+            let next = "SELECT COALESCE(MAX(revision), 0) + 1 FROM recipients";
+            Ok(conn.query_row(next, [], |row| row.get(0))?)
+        })?;
+        for batch in entries.chunks(BATCH) {
+            self.db.with(|conn| {
+                let tx = conn.transaction()?;
+                {
+                    let mut insert = tx.prepare_cached(
+                        "INSERT OR REPLACE INTO recipients
+                            (tenant_id, source, address, domain, mailbox, name, vip, location,
+                             updated_at, revision)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    )?;
+                    for entry in batch {
+                        let address = normalise(&entry.address);
+                        let Some((local, domain)) = address.rsplit_once('@') else {
+                            continue;
+                        };
+                        if local.is_empty() || domain.is_empty() {
+                            continue;
+                        }
+                        let mailbox = match normalise(&entry.mailbox) {
+                            empty if empty.is_empty() => address.clone(),
+                            mailbox => mailbox,
+                        };
+                        insert.execute(params![
+                            tenant,
+                            source,
+                            address,
+                            domain,
+                            mailbox,
+                            entry.name,
+                            entry.vip,
+                            entry.location.as_str(),
+                            now,
+                            revision
+                        ])?;
                     }
-                    let mailbox = match normalise(&entry.mailbox) {
-                        empty if empty.is_empty() => address.clone(),
-                        mailbox => mailbox,
-                    };
-                    insert.execute(params![
-                        tenant,
-                        source,
-                        address,
-                        domain,
-                        mailbox,
-                        entry.name,
-                        entry.vip,
-                        entry.location.as_str(),
-                        now,
-                        revision
-                    ])?;
                 }
+                Ok(tx.commit()?)
+            })?;
+            std::thread::sleep(PAUSE);
+        }
+        loop {
+            let gone = self.db.with(|conn| {
+                Ok(conn.execute(
+                    "DELETE FROM recipients WHERE tenant_id = ?1 AND source = ?2 AND address IN
+                        (SELECT address FROM recipients
+                         WHERE tenant_id = ?1 AND source = ?2 AND revision < ?3 LIMIT ?4)",
+                    params![tenant, source, revision, BATCH as i64],
+                )?)
+            })?;
+            if gone == 0 {
+                break;
             }
-            let stored: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM recipients WHERE tenant_id = ?1 AND source = ?2",
-                [tenant, source],
-                |row| row.get(0),
-            )?;
-            tx.commit()?;
+            std::thread::sleep(PAUSE);
+        }
+        self.db.with(|conn| {
+            let count = "SELECT COUNT(*) FROM recipients WHERE tenant_id = ?1 AND source = ?2";
+            let stored: i64 = conn.query_row(count, [tenant, source], |row| row.get(0))?;
             Ok(stored as usize)
         })
+    }
+
+    /// Everything any source said about a tenant that is no more.
+    pub fn forget(&self, tenant: &str) -> Result<()> {
+        for (source, ..) in self.sources(&Scope::tenant(tenant))? {
+            self.replace(tenant, &source, &[])?;
+        }
+        Ok(())
     }
 
     /// When several sources know the address, one that knows where the
@@ -178,7 +217,7 @@ impl RecipientDirectory {
     pub fn lookup(&self, address: &str) -> Result<Lookup> {
         let address = normalise(address);
         let domain = address.rsplit_once('@').map(|(_, d)| d.to_string());
-        self.db.with(|conn| {
+        self.db.look(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT tenant_id, address, mailbox, name, vip, location FROM recipients
                  WHERE address = ?1 ORDER BY location = 'auto', revision DESC LIMIT 1",
@@ -208,7 +247,7 @@ impl RecipientDirectory {
              WHERE {} ORDER BY address LIMIT {limit}",
             scope.sql("tenant_id", &mut args)
         );
-        self.db.with(|conn| {
+        self.db.search(|conn| {
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(args), recipient_from)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -222,7 +261,7 @@ impl RecipientDirectory {
             "SELECT source, COUNT(*), MAX(updated_at) FROM recipients WHERE {} GROUP BY source",
             scope.sql("tenant_id", &mut args)
         );
-        self.db.with(|conn| {
+        self.db.search(|conn| {
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(args), |row| {
                 Ok((row.get(0)?, row.get::<_, i64>(1)? as u64, row.get(2)?))
@@ -322,5 +361,39 @@ mod tests {
         assert_eq!(dir.lookup("kim@a.example").unwrap(), Lookup::Unknown);
         assert!(dir.list(&Scope::tenant("b"), 10).unwrap().is_empty());
         assert_eq!(dir.list(&Scope::tenant("a"), 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_large_import_does_not_hold_up_lookups() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = StateDb::open(&dir.path().join("state.sqlite")).unwrap();
+        let directory = RecipientDirectory::new(db).unwrap();
+        directory
+            .replace("b", "csv", &[Recipient::new("lee@b.example")])
+            .unwrap();
+        let entries = |from: usize| -> Vec<Recipient> {
+            (from..from + 30_000)
+                .map(|n| Recipient::new(&format!("p{n}@a.example")))
+                .collect()
+        };
+        directory.replace("a", "csv", &entries(0)).unwrap();
+        let importer = {
+            let (directory, entries) = (directory.clone(), entries(15_000));
+            std::thread::spawn(move || directory.replace("a", "csv", &entries).unwrap())
+        };
+        let mut longest = std::time::Duration::ZERO;
+        while !importer.is_finished() {
+            let started = std::time::Instant::now();
+            let found = directory.lookup("lee@b.example").unwrap();
+            assert!(matches!(found, Lookup::Known { .. }));
+            longest = longest.max(started.elapsed());
+        }
+        assert_eq!(importer.join().unwrap(), 30_000);
+        assert!(longest.as_millis() < 500, "{longest:?}");
+        let gone = directory.lookup("p1@a.example").unwrap();
+        assert!(matches!(gone, Lookup::Unknown), "the old list is gone");
+        directory.forget("a").unwrap();
+        let none = directory.lookup("p20000@a.example").unwrap();
+        assert!(matches!(none, Lookup::NoData));
     }
 }

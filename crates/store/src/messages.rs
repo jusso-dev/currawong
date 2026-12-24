@@ -196,7 +196,7 @@ impl MessageLog {
     /// Every row of a message, however many recipients it has. `id` may be
     /// that of a copy.
     pub fn of_message(&self, id: &str) -> Result<Vec<MessageRow>> {
-        self.db.with(|conn| {
+        self.db.look(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM messages WHERE id = {ORIGINAL} ORDER BY recipient"
             ))?;
@@ -323,7 +323,7 @@ impl MessageLog {
         sql.push_str(&format!(
             " ORDER BY received_at DESC, id DESC, recipient DESC LIMIT {limit}"
         ));
-        self.db.with(|conn| {
+        self.db.search(|conn| {
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(args), row_from)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -339,7 +339,7 @@ impl MessageLog {
              GROUP BY direction, verdict, monitor ORDER BY direction, COUNT(*) DESC",
             scope.sql("tenant_id", &mut args)
         );
-        self.db.with(|conn| {
+        self.db.search(|conn| {
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(args), |row| {
                 Ok(VerdictCount {
@@ -361,7 +361,7 @@ impl MessageLog {
             Direction::Inbound => "delivered_at",
             Direction::Outbound => "received_at",
         };
-        self.db.with(|conn| {
+        self.db.search(|conn| {
             Ok(conn.query_row(
                 &format!(
                     "SELECT MAX({column}) FROM messages WHERE tenant_id = ?1 AND direction = ?2

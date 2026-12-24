@@ -204,6 +204,7 @@ pub async fn import(
     file: Bytes,
 ) -> Result<ImportReport, ApiError> {
     let tenant = tenants::one(state, actor, tenant).await?.id;
+    let size = file.len();
     // Before a domain is active too: the list has to be there first.
     let owned: Vec<String> = domains::all(state, Scope::tenant(&tenant))
         .await?
@@ -216,29 +217,28 @@ pub async fn import(
             "prove that the tenant owns a domain first".into(),
         ));
     }
-    let report = {
+    let work = {
         let tenant = tenant.clone();
-        state
-            .run(move |s| {
-                import_recipients(&s.store.recipients, &tenant, &owned, &file).map_err(|err| {
-                    match err {
-                        StoreError::Other(text) => ApiError::Invalid(text),
-                        err => err.into(),
-                    }
-                })
-            })
-            .await?
+        state.run(move |s| {
+            import_recipients(&s.store.recipients, &tenant, &owned, &file).map_err(
+                |err| match err {
+                    StoreError::Other(text) => ApiError::Invalid(text),
+                    err => err.into(),
+                },
+            )
+        })
     };
+    let details = serde_json::json!({ "bytes": size });
     state
-        .audit(
+        .audited(
             actor,
             Some(&tenant),
             "recipients.import",
             &tenant,
-            serde_json::json!({ "addresses": report.addresses }),
+            details,
+            work,
         )
-        .await?;
-    Ok(report)
+        .await
 }
 
 /// A tenant's mailbox platforms and recipients

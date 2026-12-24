@@ -77,6 +77,8 @@ An active domain can be moved to new mail servers without an outage: the new Exc
 
 Suspending a tenant refuses its mail and locks its people out. If it is an MSP, that includes its customers.
 
+Deleting a tenant removes its recipients, policies and mailbox secrets at once. Its messages, held mail and audit log stay until their own retention ends, and its id is never given to another tenant.
+
 ## Removing delivered mail
 
 **Messages → Remove delivered mail** finds messages by sender, recipient, subject or `Message-ID`, shows what it found, and removes them once you give a reason. Copies still waiting for delivery are held in quarantine instead. The result for each mailbox is on the same page. The mailbox platforms are described in [m365.md](integrations/m365.md), [google-workspace.md](integrations/google-workspace.md) and [exchange-remediation.md](integrations/exchange-remediation.md). Their secrets can be entered on the tenant's page: they are sealed in the state database and never shown again.
@@ -93,7 +95,7 @@ A token can do what its owner can, or only read if you chose that. It stops work
 
 ## Audit log
 
-Every change, release and removal is written to an append-only log before it is made; if it cannot be written, the change is refused. Sign-ins and failed sign-ins are logged too. Each entry carries a keyed hash of the one before, so an edited, removed or reordered entry is found by **Audit log → Check for tampering**, by `GET /api/v1/audit/verify`, or by:
+Every change, release and removal is written to an append-only log before it is made; if it cannot be written, the change is refused, and if the change then fails, that is written too. Sign-ins and failed sign-ins are logged too. Each entry carries a keyed hash of the one before, so an edited, removed or reordered entry is found by **Audit log → Check for tampering**, by `GET /api/v1/audit/verify`, or by:
 
 ```bash
 sudo -u currawong currawongd --config /etc/currawong/currawong.toml admin verify-audit
@@ -103,7 +105,9 @@ Someone who holds both the database and `state.key_path` can forge the chain, an
 
 ## Protections
 
-- Passwords are hashed with Argon2id, and every password account needs an authenticator app. Ten failures lock the address and the account for 15 minutes.
-- Sessions end after `session_idle_minutes` (30) without use and after `session_max_hours` (12) whatever happens. A changed password, role or authenticator ends them at once.
+- Passwords are hashed with Argon2id, and every password account needs an authenticator app. Ten attempts without success lock the address and the account for 15 minutes, and 20 wrong codes in a day lock the account's second step until the next day or a reset.
+- Sessions end after `session_idle_minutes` (30) without use and after `session_max_hours` (12) whatever happens. A changed password, role or authenticator ends them at once. A reset by an administrator also ends the account's API tokens.
 - Forms are refused unless they come from the UI's own pages with that session's token. The pages allow no inline script, no outside content and no framing.
-- Only hashes of session and API tokens are stored.
+- Only hashes of session and API tokens are stored. Tokens work on the API only, not on the pages.
+- The listener takes 512 connections, 64 from one address, and closes one that sends nothing for 30 seconds.
+- What one tenant can do to the others' mail is limited: half of the delivery places (`delivery.max_per_tenant`), 32 servers in a route, and 500 policies, 2,000 conditions and 50,000 group members.

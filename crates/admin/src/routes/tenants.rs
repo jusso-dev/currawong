@@ -91,14 +91,13 @@ pub async fn add(state: &AppState, actor: &Actor, new: CreateTenant) -> Result<T
         name: new.name,
         trusted_cidrs: new.trusted_cidrs,
     };
-    let made = state
-        .run(move |s| Ok(s.store.tenants.create(&tenant)?))
-        .await?;
     let details = serde_json::json!({
-        "kind": made.kind, "parent": made.parent_id, "trusted_cidrs": made.trusted_cidrs,
+        "kind": tenant.kind, "parent": tenant.parent_id, "trusted_cidrs": tenant.trusted_cidrs,
     });
-    state
-        .audit(actor, Some(&made.id), "tenant.create", &made.id, details)
+    let id = tenant.id.clone();
+    let work = state.run(move |s| Ok(s.store.tenants.create(&tenant)?));
+    let made = state
+        .audited(actor, Some(&id), "tenant.create", &id, details, work)
         .await?;
     state.publish_tenants().await?;
     Ok(made)
@@ -160,17 +159,21 @@ pub async fn erase(state: &AppState, actor: &Actor, id: &str) -> Result<(), ApiE
             })
             .await?;
     }
+    let work = {
+        let id = id.to_string();
+        state.run(move |s| {
+            s.store.tenants.delete(&id)?;
+            // What would go on acting for a tenant that is no more. Its
+            // messages, held mail and audit log go when theirs do.
+            s.store.secrets.forget(&id)?;
+            s.store.recipients.forget(&id)?;
+            super::policies::forget(s, &id)
+        })
+    };
+    let details = serde_json::Value::Null;
     state
-        .audit(
-            actor,
-            Some(id),
-            "tenant.delete",
-            id,
-            serde_json::Value::Null,
-        )
+        .audited(actor, Some(id), "tenant.delete", id, details, work)
         .await?;
-    let id = id.to_string();
-    state.run(move |s| Ok(s.store.tenants.delete(&id)?)).await?;
     state.publish_tenants().await
 }
 

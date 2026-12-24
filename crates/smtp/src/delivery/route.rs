@@ -70,6 +70,10 @@ pub fn valid_domain(name: &str) -> bool {
 
 /// A route a tenant set for itself reaches public addresses only.
 fn approved_hops(domain: &str, mut hops: Vec<Hop>, cfg: &Config) -> Result<Vec<Hop>, RouteError> {
+    // One name can have any number of addresses, and each is waited for.
+    for hop in &mut hops {
+        hop.addrs.truncate(MAX_ADDRESSES);
+    }
     if cfg.delivery.allow_private_mx || cfg.live().route_vetted(domain) {
         return Ok(hops);
     }

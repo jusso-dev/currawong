@@ -35,6 +35,9 @@ ipnet = { workspace = true }
 sha2 = { workspace = true }
 axum = { workspace = true, features = ["multipart"] }
 tokio = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+tower = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
@@ -46,6 +49,6 @@ thiserror = { workspace = true }
 [dev-dependencies]
 rcgen = { workspace = true }
 rustls = { workspace = true }
+futures = { workspace = true }
 tempfile = { workspace = true }
-tower = { workspace = true }
 mail-parser = { workspace = true }

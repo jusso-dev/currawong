@@ -139,6 +139,7 @@ fn set(policies: Vec<Policy>) -> PolicySet {
         )]
         .into(),
         policies,
+        ..Default::default()
     }
 }
 

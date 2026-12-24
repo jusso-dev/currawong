@@ -12,9 +12,10 @@ use rusqlite::{params, types::Value as Sql, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-const MIGRATIONS: Migrations = &[(
-    "tenants/1",
-    "CREATE TABLE tenants (
+const MIGRATIONS: Migrations = &[
+    (
+        "tenants/1",
+        "CREATE TABLE tenants (
         id TEXT PRIMARY KEY,
         parent_id TEXT REFERENCES tenants (id),
         kind TEXT NOT NULL CHECK (kind IN ('msp', 'customer')),
@@ -38,7 +39,12 @@ const MIGRATIONS: Migrations = &[(
     );
     -- Several tenants may claim a domain; only one can prove it.
     CREATE UNIQUE INDEX domains_verified ON domains (domain) WHERE verified_at IS NOT NULL;",
-)];
+    ),
+    (
+        "tenants/2",
+        "CREATE TABLE deleted_tenants (id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);",
+    ),
+];
 
 /// The TXT record that proves a domain: `_currawong.<domain>`.
 pub const TXT_LABEL: &str = "_currawong";
@@ -184,6 +190,11 @@ pub struct TenantStore {
     db: StateDb,
 }
 
+/// Says the same for an id in use and one that was, whoever has it.
+fn id_taken(id: &str) -> TenantError {
+    TenantError::Conflict(format!("the id {id} cannot be used: choose another"))
+}
+
 impl TenantStore {
     pub fn new(db: StateDb) -> Result<Self> {
         db.migrate(MIGRATIONS)?;
@@ -198,6 +209,10 @@ impl TenantStore {
     pub fn sync_managed(&self, tenants: &[TenantConfig]) -> Result<()> {
         self.db.with(|conn| {
             let tx = conn.transaction()?;
+            let before: Vec<String> = tx
+                .prepare("SELECT id FROM tenants WHERE managed = 1")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
             tx.execute("UPDATE tenants SET managed = 0", [])?;
             for tenant in tenants {
                 tx.execute(
@@ -205,6 +220,14 @@ impl TenantStore {
                      VALUES (?1, 'customer', ?1, 1, ?2)
                      ON CONFLICT (id) DO UPDATE SET managed = 1",
                     params![tenant.id, crate::now()],
+                )?;
+            }
+            // Whoever made a tenant with this id before the operator put it
+            // in the file does not manage it from then on.
+            for tenant in tenants.iter().filter(|t| !before.contains(&t.id)) {
+                tx.execute(
+                    "UPDATE tenants SET parent_id = NULL WHERE id = ?1",
+                    [&tenant.id],
                 )?;
             }
             tx.commit()?;
@@ -222,6 +245,14 @@ impl TenantStore {
         let cidrs = check_cidrs(&new.trusted_cidrs)?;
         self.with(|conn| {
             check_parent(conn, &new.id, new.kind, new.parent_id.as_deref())?;
+            let used: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM deleted_tenants WHERE id = ?1)",
+                [&new.id],
+                |row| row.get(0),
+            )?;
+            if used {
+                return Err(id_taken(&new.id));
+            }
             let added = conn.execute(
                 "INSERT OR IGNORE INTO tenants
                     (id, parent_id, kind, name, trusted_cidrs, created_at)
@@ -236,10 +267,7 @@ impl TenantStore {
                 ],
             )?;
             if added == 0 {
-                return Err(TenantError::Conflict(format!(
-                    "a tenant with the id {} already exists",
-                    new.id
-                )));
+                return Err(id_taken(&new.id));
             }
             Ok(())
         })?;
@@ -328,7 +356,10 @@ impl TenantStore {
         self.get(id)
     }
 
-    /// Only a tenant with no customers and no domains can go.
+    /// Only a tenant with no customers and no domains can go. Its id is never
+    /// used again: its messages, held mail and audit log are kept for as long
+    /// as any other, and belong to nobody else. Its recipients and the
+    /// secrets of its mailbox platforms go now.
     pub fn delete(&self, id: &str) -> Outcome<()> {
         if self.get(id)?.managed {
             return Err(TenantError::Conflict(format!(
@@ -349,6 +380,10 @@ impl TenantStore {
                 )));
             }
             tx.execute("DELETE FROM tenants WHERE id = ?1", [id])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO deleted_tenants (id, deleted_at) VALUES (?1, ?2)",
+                params![id, crate::now()],
+            )?;
             tx.commit()?;
             Ok(())
         })
@@ -814,5 +849,48 @@ mod tests {
         store.sync_managed(&[]).unwrap();
         assert!(!store.get("agency").unwrap().managed);
         store.delete("agency").unwrap();
+    }
+
+    #[test]
+    fn an_id_is_never_used_for_two_tenants() {
+        let store = store();
+        let new = NewTenant {
+            id: "cobalt".into(),
+            parent_id: None,
+            kind: TenantKind::Customer,
+            name: "Acme".into(),
+            trusted_cidrs: Vec::new(),
+        };
+        store.create(&new).unwrap();
+        let taken = store.create(&new).unwrap_err().to_string();
+        store.delete("cobalt").unwrap();
+        let used = store.create(&new).unwrap_err().to_string();
+        assert_eq!(taken, used, "an answer that says nothing about whose it is");
+    }
+
+    #[test]
+    fn the_configuration_file_takes_a_tenant_from_whoever_guessed_its_id() {
+        let store = store();
+        let new = |id: &str, kind, parent: Option<&str>| NewTenant {
+            id: id.into(),
+            parent_id: parent.map(str::to_string),
+            kind,
+            name: id.into(),
+            trusted_cidrs: Vec::new(),
+        };
+        store.create(&new("msp", TenantKind::Msp, None)).unwrap();
+        store
+            .create(&new("agency", TenantKind::Customer, Some("msp")))
+            .unwrap();
+        let file = [TenantConfig {
+            id: "agency".into(),
+            ..TenantConfig::default()
+        }];
+        store.sync_managed(&file).unwrap();
+        assert_eq!(store.family("msp").unwrap(), ["msp"]);
+        // The operator may give it to an MSP afterwards.
+        store.set_parent("agency", Some("msp")).unwrap();
+        store.sync_managed(&file).unwrap();
+        assert_eq!(store.family("msp").unwrap(), ["agency", "msp"]);
     }
 }

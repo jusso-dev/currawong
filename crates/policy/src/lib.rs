@@ -11,7 +11,7 @@ pub use eval::{
 };
 pub use model::{
     canonical_address, canonical_domain, canonical_pattern, valid_name, valid_tenant, Action,
-    Condition, Flow, Policy, PolicyError, PolicySet, Scope, FLOOR_RULES,
+    Condition, Flow, GroupIndex, Policy, PolicyError, PolicySet, Scope, FLOOR_RULES,
 };
 pub use signals::Signals;
 pub use store::PolicyStore;

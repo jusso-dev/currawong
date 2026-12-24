@@ -140,19 +140,18 @@ pub async fn claim(
     {
         return Err(ApiError::Conflict(format!("{domain} is already set up")));
     }
-    let made = {
+    let work = {
         let (tenant, domain) = (tenant.clone(), domain.clone());
-        state
-            .run(move |s| Ok(s.store.tenants.add_domain(&tenant, &domain)?))
-            .await?
+        state.run(move |s| Ok(s.store.tenants.add_domain(&tenant, &domain)?))
     };
-    state
-        .audit(
+    let made = state
+        .audited(
             actor,
             Some(&tenant),
             "domain.add",
             &domain,
             serde_json::Value::Null,
+            work,
         )
         .await?;
     Ok(made.into())
@@ -173,19 +172,18 @@ pub async fn prove(
             claim.txt_name()
         ))
     })?;
-    let done = {
+    let work = {
         let (tenant, domain) = (tenant.clone(), claim.domain.clone());
-        state
-            .run(move |s| Ok(s.store.tenants.verify_domain(&tenant, &domain, &records)?))
-            .await?
+        state.run(move |s| Ok(s.store.tenants.verify_domain(&tenant, &domain, &records)?))
     };
-    state
-        .audit(
+    let done = state
+        .audited(
             actor,
             Some(&tenant),
             "domain.verify",
-            &done.domain,
+            &claim.domain,
             serde_json::Value::Null,
+            work,
         )
         .await?;
     state.publish_tenants().await?;
@@ -310,24 +308,23 @@ pub async fn switch(
         let refusal = "the domain was not activated.";
         probe(state, route, claim.route_vetted, refusal).await?;
     }
-    let done = {
+    let work = {
         let (tenant, domain) = (tenant.clone(), claim.domain.clone());
-        state
-            .run(move |s| Ok(s.store.tenants.set_active(&tenant, &domain, active)?))
-            .await?
+        state.run(move |s| Ok(s.store.tenants.set_active(&tenant, &domain, active)?))
     };
     let action = if active {
         "domain.activate"
     } else {
         "domain.deactivate"
     };
-    state
-        .audit(
+    let done = state
+        .audited(
             actor,
             Some(&tenant),
             action,
-            &done.domain,
+            &claim.domain,
             serde_json::Value::Null,
+            work,
         )
         .await?;
     state.publish_tenants().await?;

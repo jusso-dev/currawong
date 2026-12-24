@@ -775,7 +775,7 @@ async fn an_administrators_search_stays_in_scope_and_needs_a_filter() {
         (actor, Some("agency"))
     );
     assert_eq!(first.details["reason"], "phish");
-    assert_eq!(first.details["counts"]["queued"], 1);
+    assert_eq!(first.details["removals_queued"], 1);
     // The held message keeps its verdict and the reason for it.
     let held = MessageQuery {
         id: Some("M3".into()),

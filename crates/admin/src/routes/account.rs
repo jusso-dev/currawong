@@ -147,22 +147,14 @@ pub async fn revoke_token(
 }
 
 pub async fn drop_token(state: &AppState, actor: &Actor, id: String) -> Result<(), ApiError> {
-    let user = actor.user_id.clone();
-    let target = id.clone();
-    if !state
-        .run(move |s| Ok(s.users.revoke_token(&user, &id)?))
-        .await?
-    {
-        return Err(ApiError::NotFound);
-    }
+    let (user, target) = (actor.user_id.clone(), id.clone());
+    let work = state.run(move |s| match s.users.revoke_token(&user, &id)? {
+        true => Ok(()),
+        false => Err(ApiError::NotFound),
+    });
     let tenant = actor.tenant_id.as_deref();
+    let details = serde_json::Value::Null;
     state
-        .audit(
-            actor,
-            tenant,
-            "token.revoke",
-            &target,
-            serde_json::Value::Null,
-        )
+        .audited(actor, tenant, "token.revoke", &target, details, work)
         .await
 }

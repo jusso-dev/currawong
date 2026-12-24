@@ -27,7 +27,7 @@ use currawong_core::{
     MessageId, TlsRequirement,
 };
 use currawong_spool::{next_retry, Envelope, RcptStatus, Spool, SpoolError, SpoolState};
-use futures::{FutureExt, StreamExt};
+use futures::FutureExt;
 use mta_sts::{Discovery, HttpsFetcher, Mode, MtaSts};
 use route::{valid_domain, Hop};
 use rustls::pki_types::ServerName;
@@ -128,6 +128,12 @@ pub struct Deliverer<D: DnsLookup> {
     pub http: Option<reqwest::Client>,
     /// One semaphore per recipient domain (`delivery.max_per_destination`).
     destinations: dashmap::DashMap<String, Arc<Semaphore>>,
+    /// Being delivered, or waiting for a turn.
+    in_flight: dashmap::DashSet<String>,
+    /// One semaphore per tenant (`delivery.max_per_tenant`).
+    tenants: dashmap::DashMap<String, Arc<Semaphore>>,
+    /// `delivery.max_concurrent`.
+    slots: Semaphore,
     /// DSNs sent this hour, per sender address and per sender domain.
     dsn_counts: Mutex<HashMap<String, (Instant, u32)>>,
     exchange_tls: exchange::ExchangeTlsCache,
@@ -181,6 +187,7 @@ impl<D: DnsLookup> Deliverer<D> {
             ))),
             _ => None,
         };
+        let slots = Semaphore::new(cfg.delivery.max_concurrent.max(1));
         let tlsrpt = cfg
             .delivery
             .tls_rpt
@@ -197,6 +204,9 @@ impl<D: DnsLookup> Deliverer<D> {
             tlsrpt,
             http,
             destinations: dashmap::DashMap::new(),
+            in_flight: dashmap::DashSet::new(),
+            tenants: dashmap::DashMap::new(),
+            slots,
             dsn_counts: Mutex::new(HashMap::new()),
             exchange_tls: exchange::ExchangeTlsCache::default(),
             exchange_hosts: HostRotation::default(),
@@ -898,39 +908,92 @@ impl<D: DnsLookup> Deliverer<D> {
         }
     }
 
-    /// The delivery pass the daemon runs: every scanned message whose retry
-    /// time has come, a bounded number at once. One message failing or
-    /// panicking cannot stop the others, and it backs off like a deferral
-    /// so a poison message is not retried on every pass.
+    /// Start a delivery for every scanned message whose retry time has come,
+    /// and do not wait for them: a mail server that hangs holds up its own
+    /// tenant's mail only. A message already on its way is left alone.
+    pub async fn start_due(self: &Arc<Self>) -> Result<(), String>
+    where
+        D: 'static,
+    {
+        for (id, tenant) in self.due().await? {
+            let this = Arc::clone(self);
+            tokio::spawn(async move { this.take_turn(id, tenant).await });
+        }
+        Ok(())
+    }
+
+    /// As [`Self::start_due`], and wait for all of them.
     pub async fn poll_due(&self) -> Result<(), String> {
-        self.destinations
-            .retain(|_, gate| Arc::strong_count(gate) > 1);
+        let turns = self.due().await?.into_iter();
+        let turns = turns.map(|(id, tenant)| self.take_turn(id, tenant));
+        futures::future::join_all(turns).await;
+        Ok(())
+    }
+
+    /// What is due and not in flight, now marked as in flight, with the
+    /// tenant whose turn each one takes.
+    async fn due(&self) -> Result<Vec<(MessageId, Option<String>)>, String> {
+        for gates in [&self.destinations, &self.tenants] {
+            gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+        }
         let now = self.clock.now();
         let mut due = Vec::new();
+        let mut waiting: HashMap<Option<String>, usize> = HashMap::new();
         for state in [SpoolState::Incoming, SpoolState::Deferred] {
-            for env in self
-                .spool
-                .list(state)
-                .await
-                .map_err(|err| err.to_string())?
-            {
-                if is_due(&env, now) {
-                    due.push(env.id);
+            let listed = self.spool.list(state).await;
+            for env in listed.map_err(|err| err.to_string())? {
+                if !is_due(&env, now) || self.in_flight.contains(env.id.as_str()) {
+                    continue;
+                }
+                let tenant = self.turn_of(&env);
+                let queue = waiting.entry(tenant.clone()).or_default();
+                *queue += 1;
+                if *queue <= MAX_WAITING && self.in_flight.insert(env.id.to_string()) {
+                    due.push((env.id, tenant));
                 }
             }
         }
-        let limit = self.cfg.delivery.max_concurrent.max(1);
-        futures::stream::iter(due)
-            .for_each_concurrent(limit, |id| async move {
-                match AssertUnwindSafe(self.deliver(&id)).catch_unwind().await {
-                    Ok(Ok(_)) => return,
-                    Ok(Err(err)) => tracing::error!(%id, %err, "delivery failed"),
-                    Err(_) => tracing::error!(%id, "delivery panicked"),
-                }
-                self.back_off(&id).await;
-            })
-            .await;
-        Ok(())
+        Ok(due)
+    }
+
+    /// Mail coming in takes the turn of the tenant whose server gets it, and
+    /// mail going out that of the tenant who sent it.
+    fn turn_of(&self, env: &Envelope) -> Option<String> {
+        let live = self.cfg.live();
+        let receiver = env
+            .rcpt_to
+            .iter()
+            .filter_map(|rcpt| rcpt.rsplit_once('@'))
+            .find_map(|(_, domain)| live.owner(domain));
+        receiver.or_else(|| env.tenant_id.clone())
+    }
+
+    /// One attempt, once the tenant and then the gateway have room. A tenant
+    /// waits for its own turn first, so its queue takes nobody else's place.
+    /// One message failing or panicking cannot stop the others, and it backs
+    /// off like a deferral, so it is not retried on every pass.
+    async fn take_turn(&self, id: MessageId, tenant: Option<String>) {
+        let _done = InFlight(&self.in_flight, id.to_string());
+        let delivery = &self.cfg.delivery;
+        let gate = tenant.map(|tenant| {
+            let most = match delivery.max_per_tenant {
+                0 => delivery.max_concurrent / 2,
+                most => most,
+            };
+            let gate = self.tenants.entry(tenant);
+            Arc::clone(&gate.or_insert_with(|| Arc::new(Semaphore::new(most.max(1)))))
+        });
+        let _turn = match &gate {
+            Some(gate) => gate.acquire().await.ok(),
+            None => None,
+        };
+        let _slot = self.slots.acquire().await.ok();
+        match AssertUnwindSafe(self.deliver(&id)).catch_unwind().await {
+            Ok(Ok(_)) => return,
+            Ok(Err(err)) => tracing::error!(%id, %err, "delivery failed"),
+            Err(_) => tracing::error!(%id, "delivery panicked"),
+        }
+        self.back_off(&id).await;
     }
 
     async fn back_off(&self, id: &MessageId) {
@@ -960,6 +1023,19 @@ fn sts_policy(domain: &str, policy: &mta_sts::Policy) -> PolicyDetails {
     details.policy_string = policy.lines();
     details.mx_host = policy.mx.clone();
     details
+}
+
+/// Messages of one tenant that wait for a turn at once. The rest stay in the
+/// spool for a later pass.
+const MAX_WAITING: usize = 1000;
+
+/// Takes the message off the list however its attempt ends.
+struct InFlight<'a>(&'a dashmap::DashSet<String>, String);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.remove(&self.1);
+    }
 }
 
 /// Scanned (`pipeline == "deliver"`) and past its retry time.

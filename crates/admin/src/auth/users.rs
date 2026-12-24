@@ -360,8 +360,9 @@ impl UserStore {
         })
     }
 
-    /// Set a password. `one_time` ones must be replaced at the next sign-in.
-    /// Every session ends.
+    /// Set a password. `one_time` ones must be replaced at the next sign-in,
+    /// and end the account's API tokens as well: whoever had the old password
+    /// may have made some. Every session ends.
     pub fn set_password(&self, id: &str, password: &str, one_time: bool) -> StoreResult<()> {
         let hash = hash_password(password)?;
         self.db.with(|conn| {
@@ -371,6 +372,9 @@ impl UserStore {
                 params![id, hash, one_time],
             )?;
             tx.execute("DELETE FROM admin_sessions WHERE user_id = ?1", [id])?;
+            if one_time {
+                tx.execute("DELETE FROM admin_tokens WHERE user_id = ?1", [id])?;
+            }
             tx.commit()?;
             Ok(())
         })

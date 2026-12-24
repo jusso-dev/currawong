@@ -78,7 +78,7 @@ pub fn trial_report(state: &State, scope: &Scope, since: i64, until: i64) -> Res
     );
     // A discard names no policy.
     let reason = "COALESCE(NULLIF(reason, ''), verdict)";
-    state.db.with(|conn| {
+    state.db.search(|conn| {
         let count = |filter: &str| -> Result<u64> {
             let sql = format!("SELECT COUNT(DISTINCT {MESSAGE}) {rows} AND {filter}");
             let found: i64 = conn.query_row(&sql, params_from_iter(&args), |row| row.get(0))?;

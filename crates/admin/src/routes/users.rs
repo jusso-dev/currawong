@@ -112,6 +112,14 @@ pub async fn one(state: &AppState, actor: &Actor, id: String) -> Result<User, Ap
         .await
 }
 
+/// The account may be in a tenant the caller cannot see, so it is not said
+/// that there is one.
+fn address_taken(email: &str) -> ApiError {
+    ApiError::Conflict(format!(
+        "{email} cannot be used for a new account. If the person has one already, ask whoever runs the gateway"
+    ))
+}
+
 pub async fn add(
     state: &AppState,
     actor: &Actor,
@@ -137,9 +145,7 @@ pub async fn add(
             .run(move |s| {
                 check_place(s, role, tenant.as_deref())?;
                 match s.users.by_email(&taken)? {
-                    Some(_) => Err(ApiError::Conflict(format!(
-                        "{taken} already has an account"
-                    ))),
+                    Some(_) => Err(address_taken(&taken)),
                     None => Ok(()),
                 }
             })
@@ -166,7 +172,7 @@ pub async fn add(
             .run_slow(move |s| Ok(s.users.create(&user, password.as_deref())?))
             .await?
     };
-    let user = made.ok_or_else(|| ApiError::Conflict(format!("{email} already has an account")))?;
+    let user = made.ok_or_else(|| address_taken(&email))?;
     Ok(UserWithPassword {
         user,
         one_time_password: password,
@@ -223,6 +229,19 @@ pub async fn change(
             }),
         )
         .await?;
+    // Whoever watches the tenant they left should see them go.
+    if before.tenant_id != after.tenant_id {
+        let details = serde_json::json!({ "to_another_tenant": true });
+        state
+            .audit(
+                actor,
+                before.tenant_id.as_deref(),
+                "user.update",
+                &after.email,
+                details,
+            )
+            .await?;
+    }
     let saved = after.clone();
     if !state.run(move |s| Ok(s.users.update(&saved)?)).await? {
         return Err(last_admin());
@@ -261,7 +280,8 @@ pub async fn erase(state: &AppState, actor: &Actor, id: String) -> Result<(), Ap
 }
 
 /// A new one-time password and a new authenticator, for somebody who has
-/// lost theirs. Ends their sessions, and unlinks single sign-on.
+/// lost theirs. Ends their sessions and API tokens, and unlinks single
+/// sign-on.
 pub async fn start_over(
     state: &AppState,
     actor: &Actor,
@@ -285,6 +305,7 @@ pub async fn start_over(
             serde_json::Value::Null,
         )
         .await?;
+    state.throttle.code_succeeded(&user.email);
     let password = one_time_password();
     let (id, new) = (user.id.clone(), password.clone());
     let user = state

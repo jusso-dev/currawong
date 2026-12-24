@@ -17,7 +17,7 @@ use axum::{
     Extension, Form,
 };
 use currawong_quarantine::Role;
-use currawong_store::Tenant;
+use currawong_store::{AuditEntry, Tenant};
 use serde::Deserialize;
 
 struct RoleChoice {
@@ -461,24 +461,31 @@ pub struct PasswordForm {
 pub async fn change_password(
     State(state): State<AppState>,
     actor: Actor,
-    token: Option<Extension<SessionToken>>,
+    // Only a signed-in browser has one.
+    _session: Extension<SessionToken>,
     Form(form): Form<PasswordForm>,
 ) -> Page {
     if let Err(err) = new_password(&form.password, &form.again, &actor.email) {
         return account_page(&state, &actor, None, Some(ApiError::Invalid(err))).await;
     }
     // A borrowed session must not be a way to guess the password.
-    let local = std::net::IpAddr::from([0, 0, 0, 0]);
-    if state.throttle.locked(local, &actor.email) {
+    if !state.throttle.attempt_own(&actor.email) {
         return account_page(&state, &actor, None, Some(ApiError::TooManyRequests)).await;
     }
     let (id, current, chosen) = (actor.user_id.clone(), form.current, form.password);
+    let entry = AuditEntry::new(
+        &actor.email,
+        actor.tenant_id.as_deref(),
+        "user.password",
+        &actor.email,
+    );
     let changed = state
         .run_slow(move |s| {
             let user = s.users.get(&id)?.ok_or(ApiError::NotFound)?;
             if !s.users.check_own_password(&user, &current)? {
                 return Ok(None);
             }
+            s.store.audit.append(&entry)?;
             s.users.set_password(&id, &chosen, false)?;
             // Every session has ended; carry on in a new one.
             Ok(Some(
@@ -488,21 +495,11 @@ pub async fn change_password(
         })
         .await
         .on(&actor)?;
-    let Some(fresh) = changed.filter(|_| token.is_some()) else {
-        state.throttle.failed(local, &actor.email);
+    let Some(fresh) = changed else {
         let err = ApiError::Invalid("your current password is not right".into());
         return account_page(&state, &actor, None, Some(err)).await;
     };
-    state
-        .audit(
-            &actor,
-            actor.tenant_id.as_deref(),
-            "user.password",
-            &actor.email,
-            serde_json::Value::Null,
-        )
-        .await
-        .on(&actor)?;
+    state.throttle.succeeded_own(&actor.email);
     let cookie = crate::auth::set_cookie(crate::auth::SESSION_COOKIE, &fresh, None);
     let headers = axum::response::AppendHeaders([(axum::http::header::SET_COOKIE, cookie)]);
     Ok(axum::response::IntoResponse::into_response((

@@ -304,7 +304,15 @@ impl Remediator {
             "since": query.since, "until": query.until,
         });
         let (mut counts, messages) = self.matching(scope, query)?;
+        // Each tenant's log says what was done to its own mail.
+        let mut touched: BTreeMap<Option<String>, (usize, usize)> = BTreeMap::new();
         for ((id, from), (rows, delivered)) in messages {
+            for row in &rows {
+                touched.entry(row.tenant_id.clone()).or_default().0 += 1;
+            }
+            for row in &delivered {
+                touched.entry(row.tenant_id.clone()).or_default().1 += 1;
+            }
             let change = VerdictChange {
                 message_id: id,
                 from,
@@ -315,18 +323,21 @@ impl Remediator {
             };
             counts.queued += self.record(&change, &rows, &delivered)?;
         }
-        let mut entry = AuditEntry::new(actor, None, "remediation.search", "messages").details(
-            json!({ "query": described, "reason": reason, "counts": counts, "scope": match scope {
-                Scope::All => json!("all"),
-                Scope::Tenants(ids) => json!(ids),
-            }}),
-        );
-        if let Scope::Tenants(ids) = scope {
-            if let [only] = ids.as_slice() {
-                entry.tenant_id = Some(only.clone());
-            }
+        if touched.is_empty() {
+            let only = match scope {
+                Scope::Tenants(ids) if ids.len() == 1 => ids.first().cloned(),
+                _ => None,
+            };
+            touched.insert(only, (0, 0));
         }
-        self.state.audit.append(&entry)?;
+        for (tenant, (copies, removed)) in touched {
+            let details = json!({
+                "query": described, "reason": reason,
+                "copies": copies, "removals_queued": removed,
+            });
+            let entry = AuditEntry::new(actor, tenant.as_deref(), "remediation.search", "messages");
+            self.state.audit.append(&entry.details(details))?;
+        }
         self.wake.notify_one();
         Ok(counts)
     }

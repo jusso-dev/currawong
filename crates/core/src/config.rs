@@ -342,6 +342,10 @@ pub struct DomainRoute {
     pub platform: Option<MailboxPlatform>,
 }
 
+/// Servers in one Exchange route. More than any organisation needs, and few
+/// enough that silent ones cannot hold a delivery for long.
+const MAX_ROUTE_HOSTS: usize = 32;
+
 /// `M365` and `GoogleWorkspace` only label a route for now: delivery uses
 /// its `next_hop` exactly as for a plain smart host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -558,6 +562,13 @@ impl TryFrom<DomainRouteToml> for DomainRoute {
                         "route {domain}: exchange_onprem needs tls_cert_name, the host name on the Exchange certificate"
                     ));
                 }
+                let edges = raw.exchange_edge.as_ref().map_or(0, |e| e.edge_hosts.len());
+                let hosts = raw.mailbox_hosts.len();
+                if hosts.max(edges) > MAX_ROUTE_HOSTS {
+                    return Err(format!(
+                        "route {domain}: at most {MAX_ROUTE_HOSTS} Exchange servers can be listed"
+                    ));
+                }
                 if raw.client_cert.is_some() != raw.client_key.is_some() {
                     return Err(format!(
                         "route {domain}: set both client_cert and client_key, or neither"
@@ -679,6 +690,10 @@ pub struct DeliveryConfig {
     pub require_tls: bool,
     /// Messages delivered at once in one pass.
     pub max_concurrent: usize,
+    /// Of those, the most for one tenant, so that a tenant whose mail server
+    /// hangs does not hold up everyone else's mail. Half of `max_concurrent`
+    /// when 0.
+    pub max_per_tenant: usize,
     /// Sessions open at once to one recipient domain.
     pub max_per_destination: usize,
     /// Allow MX answers that point at loopback, private or other non-public
@@ -1377,6 +1392,7 @@ impl Default for DeliveryConfig {
             max_age_days: 5,
             require_tls: false,
             max_concurrent: 16,
+            max_per_tenant: 0,
             max_per_destination: 4,
             allow_private_mx: false,
             dane: true,

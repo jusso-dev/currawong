@@ -143,7 +143,11 @@ impl PolicyStore {
     /// Insert or replace one policy in the owner's namespace.
     pub fn upsert(&mut self, owner: Option<&str>, policy: &Policy) -> Result<(), PolicyError> {
         let policy = owned(owner, policy)?;
-        self.write(|tx| upsert(tx, &policy))
+        let name = namespace(owner)?;
+        self.write(|tx| {
+            upsert(tx, &policy)?;
+            check_limits(tx, name)
+        })
     }
 
     pub fn delete(&mut self, owner: Option<&str>, id: &str) -> Result<bool, PolicyError> {
@@ -167,7 +171,10 @@ impl PolicyStore {
         members: &[String],
     ) -> Result<(), PolicyError> {
         let owner = namespace(owner)?;
-        self.write(|tx| set_group(tx, owner, name, members))
+        self.write(|tx| {
+            set_group(tx, owner, name, members)?;
+            check_limits(tx, owner)
+        })
     }
 
     /// Replace the owner's policies with the pack's, and set the groups the
@@ -193,6 +200,21 @@ impl PolicyStore {
             for (name, members) in &set.groups {
                 set_group(tx, owner, name, members)?;
             }
+            check_limits(tx, owner)
+        })
+    }
+
+    /// Everything a tenant that is no more had here.
+    pub fn forget(&mut self, tenant: &str) -> Result<(), PolicyError> {
+        let owner = namespace(Some(tenant))?;
+        self.write(|tx| {
+            for table in ["policies", "policy_groups"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE tenant_id = ?1"),
+                    [owner],
+                )
+                .map_err(db)?;
+            }
             Ok(())
         })
     }
@@ -210,12 +232,12 @@ impl PolicyStore {
         };
         PolicySet {
             groups,
-            tenant_groups: Default::default(),
             policies: all
                 .policies
                 .into_iter()
                 .filter(|p| p.tenant_id.as_deref() == owner)
                 .collect(),
+            ..PolicySet::default()
         }
         .to_toml()
     }
@@ -387,6 +409,48 @@ fn upsert(conn: &Connection, policy: &Policy) -> Result<(), PolicyError> {
     )
     .map_err(db)?;
     Ok(())
+}
+
+/// Every message for a tenant is held against all of its policies, on a path
+/// that all tenants share, so what one tenant can add to it is limited. The
+/// platform's own policies are not.
+const MAX_POLICIES: i64 = 500;
+const MAX_CONDITIONS: i64 = 2_000;
+const MAX_POLICY_BYTES: i64 = 256 * 1024;
+const MAX_MEMBERS: i64 = 50_000;
+const MAX_MEMBER_BYTES: i64 = 4 * 1024 * 1024;
+
+fn check_limits(conn: &Connection, tenant: &str) -> Result<(), PolicyError> {
+    if tenant.is_empty() {
+        return Ok(());
+    }
+    let two = |sql: &str| -> Result<(i64, i64), PolicyError> {
+        conn.query_row(sql, [tenant], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(db)
+    };
+    let (policies, conditions) = two(
+        "SELECT COUNT(*), COALESCE(SUM(json_array_length(conditions)), 0)
+         FROM policies WHERE tenant_id = ?1",
+    )?;
+    let (bytes, _) = two("SELECT COALESCE(SUM(LENGTH(conditions) + LENGTH(actions)
+                + LENGTH(COALESCE(scope_value, ''))), 0), 0
+         FROM policies WHERE tenant_id = ?1")?;
+    let (members, size) = two("SELECT COUNT(*), COALESCE(SUM(LENGTH(address)), 0)
+         FROM policy_groups WHERE tenant_id = ?1")?;
+    let what = if policies > MAX_POLICIES {
+        format!("{MAX_POLICIES} policies")
+    } else if conditions > MAX_CONDITIONS {
+        format!("{MAX_CONDITIONS} conditions in all its policies")
+    } else if bytes > MAX_POLICY_BYTES {
+        format!("{} KB of policies", MAX_POLICY_BYTES / 1024)
+    } else if members > MAX_MEMBERS || size > MAX_MEMBER_BYTES {
+        format!("{MAX_MEMBERS} group members")
+    } else {
+        return Ok(());
+    };
+    Err(PolicyError::Invalid(format!(
+        "a tenant can have at most {what}"
+    )))
 }
 
 fn set_group(

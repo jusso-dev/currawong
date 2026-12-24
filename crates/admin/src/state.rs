@@ -61,7 +61,10 @@ pub struct Inner {
     pub providers: Vec<Provider>,
     pub throttle: Throttle,
     /// Argon2 checks in flight: each needs about 19 MiB and a core.
-    pub verify_slots: tokio::sync::Semaphore,
+    pub verify_slots: Arc<tokio::sync::Semaphore>,
+    /// Publishing reads, then sets: one at a time, so an older view cannot
+    /// replace a newer one.
+    publishing: std::sync::Mutex<()>,
     pub proxies: Vec<IpNet>,
 }
 
@@ -126,7 +129,8 @@ impl AppState {
             route_check: parts.route_check,
             providers,
             throttle: Throttle::default(),
-            verify_slots: tokio::sync::Semaphore::new(4),
+            verify_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+            publishing: std::sync::Mutex::default(),
             proxies,
         })))
     }
@@ -147,18 +151,23 @@ impl AppState {
         &self,
         work: impl FnOnce(&AppState) -> Result<T, ApiError> + Send + 'static,
     ) -> Result<T, ApiError> {
-        let _permit = self
-            .verify_slots
-            .acquire()
+        let permit = Arc::clone(&self.verify_slots)
+            .acquire_owned()
             .await
             .map_err(ApiError::internal)?;
-        self.run(work).await
+        // The work goes on when the client hangs up, so it keeps the permit.
+        self.run(move |state| {
+            let _permit = permit;
+            work(state)
+        })
+        .await
     }
 
     /// Publish tenants and domains to the rest of the gateway. Called after
     /// every change to them, and at start-up.
     pub async fn publish_tenants(&self) -> Result<(), ApiError> {
         self.run(|state| {
+            let _alone = state.publishing.lock().unwrap_or_else(|e| e.into_inner());
             state.cfg.overlay.set(state.store.tenants.overlay()?);
             Ok(())
         })

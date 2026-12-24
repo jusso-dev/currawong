@@ -20,7 +20,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use currawong_quarantine::{Principal, Role};
-use currawong_store::Scope;
+use currawong_store::{Scope, TenantKind};
 use rand::RngCore;
 use std::net::IpAddr;
 use users::{Session, Stage, User};
@@ -55,6 +55,10 @@ pub struct Actor {
     pub scope: Scope,
     /// Goes in every form. Empty for API tokens, which need none.
     pub csrf: String,
+    /// A token that may only read, whatever its owner may do.
+    pub read_only: bool,
+    /// Their tenant is an MSP, whose auditors see all of its customers.
+    pub in_msp: bool,
 }
 
 impl Actor {
@@ -73,7 +77,13 @@ impl Actor {
             (Role::TenantAdmin | Role::EndUser, Some(tenant)) => Scope::tenant(tenant),
             (_, None) => Scope::Tenants(Vec::new()),
         };
+        let in_msp = match &user.tenant_id {
+            Some(tenant) => state.store.tenants.get(tenant)?.kind == TenantKind::Msp,
+            None => false,
+        };
         Ok(Self {
+            read_only,
+            in_msp,
             user_id: user.id,
             email: user.email,
             name: user.name,
@@ -156,7 +166,9 @@ pub async fn authenticate(State(state): State<AppState>, mut req: Request, next:
     let client = crate::routes::portal::client_ip(peer, req.headers(), &state.proxies);
     req.extensions_mut().insert(Client(client));
 
-    if let Some(token) = bearer(req.headers()) {
+    // Tokens are for the API. The pages take a browser's session only.
+    let api = req.uri().path().starts_with("/api/");
+    if let Some(token) = bearer(req.headers()).filter(|_| api) {
         let found = state
             .run(move |state| {
                 let Some((user, read_only)) = state.users.token_user(&token)? else {
@@ -221,8 +233,9 @@ pub async fn authenticate(State(state): State<AppState>, mut req: Request, next:
 /// The permission check wrapped around every route in the table.
 pub async fn require(permission: Permission, req: Request, next: Next) -> Response {
     let api = req.uri().path().starts_with("/api/");
+    let writes = !req.method().is_safe();
     match req.extensions().get::<Actor>() {
-        Some(actor) if actor.can(permission) => next.run(req).await,
+        Some(actor) if actor.can(permission) && !(actor.read_only && writes) => next.run(req).await,
         Some(_) if api => ApiError::Forbidden.into_response(),
         Some(actor) => {
             let actor = actor.clone();
@@ -316,8 +329,14 @@ pub fn can_manage(actor: &Actor, role: Role, tenant: Option<&str>) -> bool {
                 && (role != Role::MspAdmin || tenant == actor.tenant_id.as_deref())
         }
         Role::TenantAdmin => {
-            matches!(role, Role::TenantAdmin | Role::Auditor | Role::EndUser)
-                && actor.scope.allows(tenant)
+            // An auditor of an MSP sees its customers, which its tenant
+            // administrators do not.
+            let within = match role {
+                Role::TenantAdmin | Role::EndUser => true,
+                Role::Auditor => !actor.in_msp,
+                Role::PlatformAdmin | Role::MspAdmin => false,
+            };
+            within && actor.scope.allows(tenant)
         }
         Role::Auditor | Role::EndUser => false,
     }
@@ -393,6 +412,8 @@ mod tests {
             tenant_id: tenant.map(str::to_string),
             scope: Scope::Tenants(scope.iter().map(|id| id.to_string()).collect()),
             csrf: String::new(),
+            read_only: false,
+            in_msp: tenant == Some("msp"),
         };
         let msp = actor(Role::MspAdmin, Some("msp"), &["msp", "acme"]);
         assert!(can_manage(&msp, Role::TenantAdmin, Some("acme")));
@@ -405,6 +426,10 @@ mod tests {
         assert!(can_manage(&tenant, Role::EndUser, Some("acme")));
         assert!(!can_manage(&tenant, Role::MspAdmin, Some("acme")));
         assert!(!can_manage(&tenant, Role::TenantAdmin, Some("other")));
+        assert!(can_manage(&tenant, Role::Auditor, Some("acme")));
+        let inside = actor(Role::TenantAdmin, Some("msp"), &["msp"]);
+        assert!(can_manage(&inside, Role::EndUser, Some("msp")));
+        assert!(!can_manage(&inside, Role::Auditor, Some("msp")));
         let auditor = actor(Role::Auditor, Some("acme"), &["acme"]);
         assert!(!can_manage(&auditor, Role::EndUser, Some("acme")));
     }

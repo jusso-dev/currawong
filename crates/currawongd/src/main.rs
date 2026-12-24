@@ -421,7 +421,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let delivery = Arc::clone(&deliverer);
     every("delivery", poll, shutdown.clone(), move || {
         let deliverer = Arc::clone(&delivery);
-        async move { deliverer.poll_due().await }
+        async move { deliverer.start_due().await }
     });
     let reports = Arc::clone(&deliverer);
     every(

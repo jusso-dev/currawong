@@ -84,9 +84,11 @@ pub struct Next {
 
 /// Only a path on this site: `//host` and `/\host` lead away from it.
 fn safe_next(next: &str) -> String {
+    // Browsers drop tabs and line breaks from an address before reading it,
+    // and take a backslash for a slash.
     let ok = next.starts_with('/')
         && !next.starts_with("//")
-        && !next.contains(['\\', '\r', '\n'])
+        && !next.contains(|c: char| c == '\\' || c.is_control())
         && !next.starts_with("/login")
         && !next.starts_with("/logout");
     if ok {
@@ -199,7 +201,7 @@ async fn password(
     Extension(client): Extension<Client>,
     Form(form): Form<Credentials>,
 ) -> Response {
-    if state.throttle.locked(client.0, &form.email) {
+    if !state.throttle.attempt(client.0, &form.email) {
         let message = Some(ApiError::TooManyRequests.message());
         return login_page(
             &state,
@@ -228,7 +230,6 @@ async fn password(
             .is_some_and(|tenant| state.cfg.live().suspended(tenant))
     };
     let Some(user) = user.filter(|user| !suspended(user)) else {
-        state.throttle.failed(client.0, &form.email);
         note(&state, known.as_ref(), "login.failed", client).await;
         return login_page(
             &state,
@@ -295,6 +296,7 @@ fn after_code(user: &User) -> Stage {
 async fn finish(state: &AppState, user: User, client: Client, next: &str, old: String) -> Response {
     let stage = after_code(&user);
     state.throttle.succeeded(client.0, &user.email);
+    state.throttle.code_succeeded(&user.email);
     if stage == Stage::Full {
         note(state, Some(&user), "login", client).await;
     }
@@ -327,7 +329,11 @@ async fn code(
             },
         )
     };
-    if state.throttle.locked(client.0, &user.email) {
+    if !state.throttle.attempt_code(&user.email) {
+        let message = "Too many wrong codes today. Try again tomorrow, or ask your administrator to reset your sign-in.";
+        return failed(StatusCode::TOO_MANY_REQUESTS, message.into());
+    }
+    if !state.throttle.attempt(client.0, &user.email) {
         return failed(
             StatusCode::TOO_MANY_REQUESTS,
             ApiError::TooManyRequests.message(),
@@ -340,7 +346,6 @@ async fn code(
     {
         Ok(true) => finish(&state, user, client, &form.next, token).await,
         Ok(false) => {
-            state.throttle.failed(client.0, &user.email);
             note(&state, Some(&user), "login.failed", client).await;
             failed(
                 StatusCode::UNAUTHORIZED,
@@ -651,6 +656,16 @@ async fn sso_finish(
                 return Ok(None);
             };
             let linked = s.users.link_subject(&user.id, &issuer, &identity.subject)?;
+            if linked {
+                let entry = AuditEntry::new(
+                    &user.email,
+                    user.tenant_id.as_deref(),
+                    "user.sso_linked",
+                    &user.email,
+                )
+                .details(serde_json::json!({ "issuer": issuer }));
+                s.store.audit.append(&entry)?;
+            }
             Ok(linked.then_some(user))
         })
         .await;
@@ -692,6 +707,8 @@ mod tests {
             "/\\evil.example",
             "https://evil.example",
             "/a\r\nx: y",
+            "/\t/evil.example",
+            "/\u{85}/evil.example",
             "/login",
             "/logout",
         ] {

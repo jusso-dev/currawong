@@ -67,6 +67,14 @@ fn open(state: &AppState) -> Result<PolicyStore, ApiError> {
     Ok(store)
 }
 
+/// The policies and groups of a tenant that is no more.
+pub fn forget(state: &AppState, tenant: &str) -> Result<(), ApiError> {
+    if editable(state) {
+        open(state)?.forget(tenant)?;
+    }
+    Ok(())
+}
+
 pub fn editable(state: &AppState) -> bool {
     state.cfg.policy.database.is_some()
 }
@@ -120,11 +128,11 @@ pub async fn save(
     policy.validate()?;
     let details = serde_json::to_value(&policy).map_err(ApiError::internal)?;
     let target = policy.id.clone();
+    let tenant = owner.clone();
+    let work = state.run(move |s| Ok(open(s)?.upsert(owner.as_deref(), &policy)?));
+    let tenant = tenant.as_deref();
     state
-        .audit(actor, owner.as_deref(), "policy.update", &target, details)
-        .await?;
-    state
-        .run(move |s| Ok(open(s)?.upsert(owner.as_deref(), &policy)?))
+        .audited(actor, tenant, "policy.update", &target, details, work)
         .await
 }
 
@@ -250,11 +258,11 @@ pub async fn import(
     parsed.validate()?;
     let ids: Vec<&str> = parsed.policies.iter().map(|p| p.id.as_str()).collect();
     let details = serde_json::json!({ "policies": ids });
+    let tenant = owner.clone();
+    let work = state.run(move |s| Ok(open(s)?.import(owner.as_deref(), &parsed)?));
+    let tenant = tenant.as_deref();
     state
-        .audit(&actor, owner.as_deref(), "policy.import", "pack", details)
-        .await?;
-    state
-        .run(move |s| Ok(open(s)?.import(owner.as_deref(), &parsed)?))
+        .audited(&actor, tenant, "policy.import", "pack", details, work)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -78,6 +78,17 @@ impl ApiError {
 
 /// `the thing failed` as `The thing failed.`
 fn sentence(text: &str) -> String {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    // An address or a domain name stays as it is written.
+    if first.contains(['@', '.']) {
+        let text = text.trim();
+        let end = if text.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        return format!("{text}{end}");
+    }
     let mut chars = text.trim().chars();
     let mut out: String = match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),

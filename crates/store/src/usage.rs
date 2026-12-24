@@ -89,7 +89,7 @@ impl UsageStore {
             sql.push_str(&format!(" AND month = ?{}", args.len()));
         }
         sql.push_str(" ORDER BY month DESC, tenant_id LIMIT 5000");
-        self.db.with(|conn| {
+        self.db.search(|conn| {
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(args), |row| {
                 Ok(Usage {
