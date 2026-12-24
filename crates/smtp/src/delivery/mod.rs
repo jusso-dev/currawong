@@ -82,6 +82,12 @@ const PERM: &str = "perm";
 const BOUNCED: &str = "bounced";
 const DELIVERED: &str = "delivered";
 
+/// Told about each recipient's delivery result, once it is on disk.
+pub trait DeliveryObserver: Send + Sync {
+    /// `status` is `delivered`, `temp`, `perm` or `bounced`.
+    fn delivery(&self, env: &Envelope, recipient: &str, status: &str, detail: &str);
+}
+
 pub struct Deliverer<D: DnsLookup> {
     pub spool: Arc<Spool>,
     pub cfg: Arc<Config>,
@@ -102,6 +108,7 @@ pub struct Deliverer<D: DnsLookup> {
     /// DSNs sent this hour, per sender address and per sender domain.
     dsn_counts: Mutex<HashMap<String, (Instant, u32)>>,
     exchange_tls: exchange::ExchangeTlsCache,
+    observer: Option<Arc<dyn DeliveryObserver>>,
 }
 
 /// The TLS rule for one MX host, chosen in RFC 7672 / RFC 8461 order.
@@ -164,6 +171,24 @@ impl<D: DnsLookup> Deliverer<D> {
             destinations: dashmap::DashMap::new(),
             dsn_counts: Mutex::new(HashMap::new()),
             exchange_tls: exchange::ExchangeTlsCache::default(),
+            observer: None,
+        }
+    }
+
+    pub fn with_observer(mut self, observer: Arc<dyn DeliveryObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    /// Report the recipients whose status is not what it was in `before`.
+    fn observe(&self, env: &Envelope, before: &[RcptStatus]) {
+        let Some(observer) = &self.observer else {
+            return;
+        };
+        for status in &env.rcpt_status {
+            if status.status != PENDING && !before.contains(status) {
+                observer.delivery(env, &status.address, &status.status, &status.detail);
+            }
         }
     }
 
@@ -198,6 +223,7 @@ impl<D: DnsLookup> Deliverer<D> {
                 set_status(&mut env, &rcpt, PENDING, "");
             }
         }
+        let before = env.rcpt_status.clone();
         let pending: Vec<String> = env
             .rcpt_status
             .iter()
@@ -296,6 +322,7 @@ impl<D: DnsLookup> Deliverer<D> {
                 .await
                 .map_err(|err| err.to_string())?;
         }
+        self.observe(&env, &before);
         Ok(outcome)
     }
 

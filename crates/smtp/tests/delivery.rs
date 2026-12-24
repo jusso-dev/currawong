@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use currawong_core::config::{Config, DomainRoute};
 use currawong_smtp::{
-    delivery::{Deliverer, DeliveryOutcome},
+    delivery::{Deliverer, DeliveryObserver, DeliveryOutcome},
     dns::{Answer, DnsLookup, LookupError, MapDns},
 };
 use currawong_spool::{Envelope, RcptStatus, Spool, SpoolState};
@@ -753,5 +753,53 @@ async fn bad_recipient_domains_never_reach_dns() {
     assert!(
         matches!(&outcome, DeliveryOutcome::PermFail(d) if d.starts_with("5.1.2")),
         "{outcome:?}"
+    );
+}
+
+#[derive(Default)]
+struct Results(std::sync::Mutex<Vec<(String, String)>>);
+
+impl DeliveryObserver for Results {
+    fn delivery(&self, _: &Envelope, recipient: &str, status: &str, _: &str) {
+        let mut seen = self.0.lock().unwrap();
+        seen.push((recipient.into(), status.into()));
+    }
+}
+
+#[tokio::test]
+async fn the_observer_hears_each_result_once() {
+    let h = harness().await;
+    let sink = sink(Script::rcpt(|rcpt| match rcpt {
+        "gone@example.test" => b"550 5.1.1 no such user\r\n".to_vec(),
+        "busy@example.test" => b"450 4.2.0 busy\r\n".to_vec(),
+        _ => b"250 2.1.5 ok\r\n".to_vec(),
+    }))
+    .await;
+    let mut cfg = h.cfg.clone();
+    route(&mut cfg, "example.test", sink.addr);
+    let env = queue(
+        &h.spool,
+        envelope(
+            "a@outside.test",
+            &["ok@example.test", "gone@example.test", "busy@example.test"],
+        ),
+    )
+    .await;
+    let results = Arc::new(Results::default());
+    let deliverer = Deliverer::new(Arc::clone(&h.spool), Arc::new(cfg), Arc::new(MapDns::new()))
+        .with_observer(results.clone());
+    deliverer.deliver(&env.id).await.unwrap();
+    // The retry repeats only what is still pending, and tells nobody twice.
+    deliverer.deliver(&env.id).await.unwrap();
+    let mut seen = results.0.lock().unwrap().clone();
+    seen.sort();
+    let expected = [
+        ("busy@example.test", "temp"),
+        ("gone@example.test", "bounced"),
+        ("ok@example.test", "delivered"),
+    ];
+    assert_eq!(
+        seen,
+        expected.map(|(rcpt, status)| (rcpt.to_string(), status.to_string()))
     );
 }

@@ -163,6 +163,16 @@ async fn deliver_released(
     }
     env.pipeline = "deliver".into();
     spool.update(&env).await.map_err(|err| err.to_string())?;
+    // A release has its own message id, so it gets its own log rows.
+    let event = currawong_integrations::export::Event::message_verdict(
+        item.tenant_id.as_deref(),
+        &env.id,
+        env.direction,
+        &env.mail_from,
+        &env.rcpt_to,
+        &Verdict::Deliver,
+    );
+    crate::state::record_verdict(pipeline, &event, &env, &raw, item.score).await;
     tracing::info!(id = %env.id, "released from quarantine, policy skipped");
     Ok(())
 }
@@ -367,6 +377,8 @@ async fn act(
     rewritten: Option<&[u8]>,
 ) -> Result<(), String> {
     let cfg = &pipeline.cfg;
+    // The addresses decided about, before a redirect or bcc changes them.
+    let recipients = env.rcpt_to.clone();
     tracing::info!(id = %env.id, explanation = %decision.explanation.join("; "), "policy decision");
     // Replace, never extend: a re-evaluated deferred message must not
     // carry a second set of our headers.
@@ -402,10 +414,32 @@ async fn act(
                     store: quarantine,
                     hold: hold_for(&env, decision, plan, decision.queue(), String::new()),
                 };
-                return encrypt::deliver_encrypted(
-                    spool, &fallback, pipeline, env, raw, sent, mode,
+                let original = env.clone();
+                encrypt::deliver_encrypted(spool, &fallback, pipeline, env, raw, sent, mode)
+                    .await?;
+                // Mail that could not be encrypted was held instead.
+                let done = spool
+                    .load(&original.id)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                let applied = if done.pipeline == "quarantine" {
+                    Verdict::Quarantine {
+                        reason: quarantine.reason(done.id.as_str()).unwrap_or_default(),
+                    }
+                } else {
+                    Verdict::Deliver
+                };
+                report(
+                    pipeline,
+                    &original,
+                    decision,
+                    &recipients,
+                    &applied,
+                    raw,
+                    plan.score,
                 )
                 .await;
+                return Ok(());
             }
             let original = original_path(spool, &env.id);
             if let Some(body) = rewritten {
@@ -496,15 +530,39 @@ async fn act(
             tracing::info!(id = %env.id, "discarded");
         }
     }
-    currawong_integrations::export::emit(currawong_integrations::export::Event::message_verdict(
-        env.tenant_id.as_deref(),
+    report(
+        pipeline,
+        &env,
+        decision,
+        &recipients,
+        verdict,
+        raw,
+        plan.score,
+    )
+    .await;
+    Ok(())
+}
+
+/// Log and export the verdict that was applied to `recipients`.
+async fn report(
+    pipeline: &Pipeline,
+    env: &Envelope,
+    decision: &Decision,
+    recipients: &[String],
+    verdict: &Verdict,
+    raw: &[u8],
+    score: Option<f64>,
+) {
+    let event = currawong_integrations::export::Event::message_verdict(
+        decision.tenant_id.as_deref().or(env.tenant_id.as_deref()),
         &env.id,
         env.direction,
         &env.mail_from,
-        &env.rcpt_to,
-        &decision.verdict,
-    ));
-    Ok(())
+        recipients,
+        verdict,
+    );
+    crate::state::record_verdict(pipeline, &event, env, raw, score).await;
+    currawong_integrations::export::emit(event);
 }
 
 /// Bounce only to senders we can stand behind: our own authenticated users,
@@ -720,7 +778,7 @@ fn forward_allowed(cfg: &Config, tenant: Option<&str>, to: &str) -> bool {
 }
 
 /// Unfolded header fields of the message.
-fn headers(raw: &[u8]) -> Vec<(String, String)> {
+pub(crate) fn headers(raw: &[u8]) -> Vec<(String, String)> {
     let end = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")

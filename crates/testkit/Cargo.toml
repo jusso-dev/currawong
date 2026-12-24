@@ -8,6 +8,7 @@ license.workspace = true
 currawong-core = { path = "../core" }
 currawong-smtp = { path = "../smtp" }
 currawong-spool = { path = "../spool" }
+currawong-store = { path = "../store" }
 currawong-auth = { path = "../auth" }
 currawong-quarantine = { path = "../quarantine" }
 currawongd = { path = "../currawongd" }

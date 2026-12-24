@@ -56,6 +56,33 @@ pub enum EventKind {
         to: String,
         changed_by: String,
     },
+    /// A delivered copy was removed from a mailbox, or could not be.
+    MessageRemediated {
+        message_id: String,
+        recipient: String,
+        /// `m365`, `google_workspace` or `exchange_ews`.
+        provider: String,
+        /// `removed`, `not_found` or `failed`.
+        outcome: String,
+        requested_by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Mail refused because it has been through this gateway too often.
+    RoutingLoop {
+        mail_from: String,
+        rcpt_to: Vec<String>,
+        remote_ip: String,
+        /// `Received` headers naming this gateway, and in total.
+        own_hops: u32,
+        total_hops: u32,
+    },
+    /// An Exchange server started or stopped passing its health check.
+    ExchangeHealthChanged {
+        host: String,
+        healthy: bool,
+        detail: String,
+    },
 }
 
 impl Event {
@@ -103,6 +130,9 @@ impl Event {
             EventKind::QuarantineRelease { .. } => "quarantine_release",
             EventKind::AdminAction { .. } => "admin_action",
             EventKind::VerdictChanged { .. } => "verdict_changed",
+            EventKind::MessageRemediated { .. } => "message_remediated",
+            EventKind::RoutingLoop { .. } => "routing_loop",
+            EventKind::ExchangeHealthChanged { .. } => "exchange_health_changed",
         }
     }
 
@@ -121,6 +151,12 @@ impl Event {
             EventKind::UrlClick { .. } => 3,
             EventKind::QuarantineRelease { .. } | EventKind::VerdictChanged { .. } => 5,
             EventKind::AdminAction { .. } => 3,
+            // A copy that could not be removed is still in a mailbox.
+            EventKind::MessageRemediated { outcome, .. } if outcome == "failed" => 8,
+            EventKind::MessageRemediated { .. } => 5,
+            EventKind::RoutingLoop { .. } => 7,
+            EventKind::ExchangeHealthChanged { healthy: false, .. } => 8,
+            EventKind::ExchangeHealthChanged { .. } => 3,
         }
     }
 
@@ -202,6 +238,38 @@ pub(crate) mod tests {
                     from: "quarantine".into(),
                     to: "deliver".into(),
                     changed_by: "admin@example.com.au".into(),
+                },
+            ),
+            mk(
+                "01JA0000000000000000000006",
+                1_792_195_500,
+                EventKind::MessageRemediated {
+                    message_id: "01JA00000000000000000000M1".into(),
+                    recipient: "ap@example.com.au".into(),
+                    provider: "m365".into(),
+                    outcome: "removed".into(),
+                    requested_by: "sandbox".into(),
+                    reason: Some("sandbox: malicious".into()),
+                },
+            ),
+            mk(
+                "01JA0000000000000000000007",
+                1_792_195_560,
+                EventKind::RoutingLoop {
+                    mail_from: "ap@example.com.au".into(),
+                    rcpt_to: vec!["cfo@example.com.au".into()],
+                    remote_ip: "192.0.2.10".into(),
+                    own_hops: 4,
+                    total_hops: 12,
+                },
+            ),
+            mk(
+                "01JA0000000000000000000008",
+                1_792_195_620,
+                EventKind::ExchangeHealthChanged {
+                    host: "exch01.example.com.au:25".into(),
+                    healthy: false,
+                    detail: "the certificate expired 3 days ago".into(),
                 },
             ),
         ]

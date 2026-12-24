@@ -119,6 +119,36 @@ pub fn ocsf(event: &Event) -> Value {
             0,
             json!({ "actor": { "user": { "name": actor } }, "api": { "operation": action } }),
         ),
+        EventKind::MessageRemediated {
+            message_id,
+            recipient,
+            outcome,
+            ..
+        } => (
+            EMAIL_ACTIVITY,
+            99,
+            if outcome == "removed" { 5 } else { 0 }, // Deleted
+            json!({ "email": { "uid": message_id, "to": [recipient] } }),
+        ),
+        EventKind::RoutingLoop {
+            mail_from, rcpt_to, ..
+        } => (
+            EMAIL_ACTIVITY,
+            2, // Receive
+            2, // Blocked
+            json!({ "direction_id": 1, "email": { "from": mail_from, "to": rcpt_to } }),
+        ),
+        EventKind::ExchangeHealthChanged { host, healthy, .. } => (
+            API_ACTIVITY,
+            99,
+            0,
+            json!({
+                "actor": { "user": { "name": "currawong" } },
+                "api": { "operation": "exchange.probe" },
+                "dst_endpoint": { "hostname": host },
+                "status_id": if *healthy { 1 } else { 2 },
+            }),
+        ),
     };
     let mut out = json!({
         "class_uid": class_uid,

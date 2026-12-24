@@ -21,6 +21,9 @@ Every event is a JSON object with these common fields and a `type` tag.
 | `quarantine_release` | `message_id`, `released_by`, `rcpt_to` (array) |
 | `admin_action` | `actor`, `action`, `target` |
 | `verdict_changed` | `message_id`, `from`, `to`, `changed_by` |
+| `message_remediated` | `message_id`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
+| `routing_loop` | `mail_from`, `rcpt_to` (array), `remote_ip`, `own_hops`, `total_hops` |
+| `exchange_health_changed` | `host`, `healthy` (boolean), `detail` |
 
 Example:
 
@@ -44,6 +47,9 @@ CEF severity (0 to 10) is the base. Syslog and OCSF severities are derived from 
 | `url_click` blocked / allowed | 7 / 3 | 4 / 6 | 4 / 2 |
 | `quarantine_release`, `verdict_changed` | 5 | 5 notice | 3 |
 | `admin_action` | 3 | 6 informational | 2 |
+| `message_remediated` failed / otherwise | 8 / 5 | 4 / 5 | 4 / 3 |
+| `routing_loop` | 7 | 4 warning | 4 |
+| `exchange_health_changed` unhealthy / healthy | 8 / 3 | 4 / 6 | 4 / 2 |
 
 ## CEF
 
@@ -65,6 +71,11 @@ Header fields escape `\` and `|`, and line breaks become spaces. Extension value
 | `url` | `request` |
 | `target` | `cs3` (`cs3Label=target`) |
 | `from` (previous verdict) | `cs4` (`cs4Label=previousVerdict`) |
+| `provider` | `cs3` (`cs3Label=provider`) |
+| `outcome`, `healthy` | `outcome` |
+| `remote_ip` | `src` |
+| `host` | `dhost` |
+| `own_hops`, `total_hops` | `cn1` (`cn1Label=ownHops`), `cn2` (`cn2Label=totalHops`) |
 
 ## Syslog
 
@@ -97,6 +108,9 @@ Wedgetail's ingest API could not be checked for this release (see `docs/VALIDATI
 | `quarantine_release` | Email Activity (4009) | 99 Other | 9 Restored |
 | `url_click` | Email URL Activity (4012) | 3 Scan | blocked 2, allowed 1 |
 | `admin_action` | API Activity (6003) | 99 Other | 0 |
+| `message_remediated` | Email Activity (4009) | 99 Other | removed 5 Deleted, otherwise 0 |
+| `routing_loop` | Email Activity (4009) | 2 Receive | 2 Blocked |
+| `exchange_health_changed` | API Activity (6003) | 99 Other | 0 |
 
 Common OCSF fields: `category_uid`, `type_uid` (`class_uid * 100 + activity_id`), `time` (milliseconds), `severity_id`, `message` (the event type), `metadata.uid` (event id), `metadata.tenant_uid`, `metadata.product`, `metadata.version`. Email Activity adds `email.uid`, `email.from`, `email.to` and `direction_id` (1 inbound, 2 outbound). The full Currawong event is kept in `unmapped.currawong`, so nothing is lost when a field has no OCSF home.
 

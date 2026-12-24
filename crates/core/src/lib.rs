@@ -2,12 +2,14 @@
 pub mod config;
 pub mod content;
 pub mod directory;
+pub mod remediation;
 pub mod report;
 pub mod residency;
 pub mod secret;
 pub mod telemetry;
 
 pub use config::{Config, ConfigError};
+pub use remediation::{VerdictChange, VerdictSink};
 pub use report::{
     AuthMethodResult, AuthResults, BecReason, BecReport, Classification, DlpKind, DlpReport,
     DlpSample, EngineFinding, FoundUrl, LookalikeFinding, LookalikeTechnique, MarkingReport,

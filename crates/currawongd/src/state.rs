@@ -1,0 +1,186 @@
+//! The daemon's use of the state database: verdicts and delivery results go
+//! to the message log, and the recipient directory answers `RCPT TO`.
+use crate::Pipeline;
+use currawong_integrations::export::{Event, EventKind};
+use currawong_smtp::{
+    checks::{RecipientVerdict, RecipientVerifier},
+    delivery::DeliveryObserver,
+};
+use currawong_spool::Envelope;
+use currawong_store::{Lookup, MessageLog, NewMessage, RecipientDirectory, State};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+/// The decoded subject and the `Message-ID` header of `raw`.
+pub(crate) fn header_summary(raw: &[u8]) -> (String, String) {
+    let Some(message) = mail_parser::MessageParser::new().parse_headers(raw) else {
+        return Default::default();
+    };
+    let subject = message.subject().unwrap_or_default().to_string();
+    let id = message.message_id().unwrap_or_default().trim();
+    let id = if id.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", id.trim_matches(['<', '>']))
+    };
+    (subject, id)
+}
+
+/// Log the verdict in `event`. A failure is logged and does not hold up mail.
+pub(crate) async fn record_verdict(
+    pipeline: &Pipeline,
+    event: &Event,
+    env: &Envelope,
+    raw: &[u8],
+    score: Option<f64>,
+) {
+    let Some(state) = pipeline.state.clone() else {
+        return;
+    };
+    let EventKind::MessageVerdict {
+        rcpt_to,
+        verdict,
+        reason,
+        ..
+    } = event.kind.clone()
+    else {
+        return;
+    };
+    let (subject, internet_message_id) = header_summary(raw);
+    let (tenant, env) = (event.tenant_id.clone(), env.clone());
+    let logged = tokio::task::spawn_blocking(move || {
+        state.messages.record(&NewMessage {
+            id: &env.id,
+            tenant_id: tenant.as_deref(),
+            direction: env.direction,
+            mail_from: &env.mail_from,
+            recipients: &rcpt_to,
+            subject: &subject,
+            internet_message_id: &internet_message_id,
+            verdict: &verdict,
+            reason: reason.as_deref().unwrap_or_default(),
+            monitor: false,
+            score,
+            received_at: env.received_at.unix_timestamp(),
+        })
+    })
+    .await;
+    match logged {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => tracing::error!(%err, "message log not written"),
+        Err(err) => tracing::error!(%err, "message log not written"),
+    }
+}
+
+/// Delivery results for the message log.
+pub struct LogDeliveries(pub MessageLog);
+
+impl DeliveryObserver for LogDeliveries {
+    fn delivery(&self, env: &Envelope, recipient: &str, status: &str, detail: &str) {
+        let write = || self.0.delivery(env.id.as_str(), recipient, status, detail);
+        // SQLite may wait for another writer, so let the runtime move other
+        // work off this thread. Tests run on a current-thread runtime.
+        let multi = tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        });
+        let written = if multi {
+            tokio::task::block_in_place(write)
+        } else {
+            write()
+        };
+        if let Err(err) = written {
+            tracing::error!(id = %env.id, %err, "delivery result not logged");
+        }
+    }
+}
+
+/// `recipients.validate`: refuse addresses missing from a directory that
+/// covers their domain. A directory that cannot be read refuses nothing.
+pub struct DirectoryVerifier(pub RecipientDirectory);
+
+#[async_trait::async_trait]
+impl RecipientVerifier for DirectoryVerifier {
+    async fn verify(&self, address: &str) -> RecipientVerdict {
+        // RFC 5321 section 4.5.1: postmaster is always accepted.
+        if address
+            .split('@')
+            .next()
+            .is_some_and(|local| local.eq_ignore_ascii_case("postmaster"))
+        {
+            return RecipientVerdict::Exists;
+        }
+        let (directory, owned) = (self.0.clone(), address.to_string());
+        match tokio::task::spawn_blocking(move || directory.lookup(&owned)).await {
+            Ok(Ok(Lookup::Known { .. })) => RecipientVerdict::Exists,
+            Ok(Ok(Lookup::Unknown)) => RecipientVerdict::DoesNotExist,
+            Ok(Ok(Lookup::NoData)) => RecipientVerdict::NoOpinion,
+            Ok(Err(err)) => {
+                tracing::error!(%err, "recipient directory unavailable, address accepted");
+                RecipientVerdict::NoOpinion
+            }
+            Err(err) => {
+                tracing::error!(%err, "recipient directory unavailable, address accepted");
+                RecipientVerdict::NoOpinion
+            }
+        }
+    }
+}
+
+/// Hourly: drop message log rows older than `state.message_retention_days`.
+pub async fn purge_messages(state: State, retention_days: u64, shutdown: CancellationToken) {
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = tick.tick() => {}
+        }
+        let keep = i64::try_from(retention_days.saturating_mul(86_400)).unwrap_or(i64::MAX);
+        let before = time::OffsetDateTime::now_utc()
+            .unix_timestamp()
+            .saturating_sub(keep);
+        let log = state.messages.clone();
+        match tokio::task::spawn_blocking(move || log.purge(before)).await {
+            Ok(Ok(0)) => {}
+            Ok(Ok(rows)) => tracing::info!(rows, "old message log rows removed"),
+            Ok(Err(err)) => tracing::error!(%err, "message log purge failed"),
+            Err(err) => tracing::error!(%err, "message log purge failed"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_summary_decodes_the_subject_and_keeps_the_brackets() {
+        let raw = b"Subject: =?utf-8?Q?Caf=C3=A9?=\r\n menu\r\nMessage-Id: <a@b.example>\r\n\r\nx";
+        assert_eq!(
+            header_summary(raw),
+            ("Café menu".into(), "<a@b.example>".into())
+        );
+        assert_eq!(header_summary(b"\r\nbody"), Default::default());
+    }
+
+    #[tokio::test]
+    async fn only_a_directory_that_covers_the_domain_refuses() {
+        let state = State::in_memory().unwrap();
+        state
+            .recipients
+            .replace(
+                "a",
+                "csv",
+                &[currawong_store::Recipient::new("sam@a.example")],
+            )
+            .unwrap();
+        let verifier = DirectoryVerifier(state.recipients);
+        for (address, expected) in [
+            ("Sam@A.example", RecipientVerdict::Exists),
+            ("nobody@a.example", RecipientVerdict::DoesNotExist),
+            ("Postmaster@a.example", RecipientVerdict::Exists),
+            ("nobody@b.example", RecipientVerdict::NoOpinion),
+        ] {
+            assert_eq!(verifier.verify(address).await, expected, "{address}");
+        }
+    }
+}

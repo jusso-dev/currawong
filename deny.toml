@@ -4,14 +4,7 @@ all-features = false
 [advisories]
 yanked = "warn"
 unmaintained = "none"
-ignore = [
-    # Key generation on the appliance, and S/MIME key transport with the
-    # recipient's public key. The rsa crate never decrypts or signs with a
-    # private key on network input. Signing uses mail-auth's aws-lc backend.
-    # rsa 0.9.10 stays until cms ships a stable 0.3 release (only 0.3.0-rc.2
-    # exists on crates.io).
-    "RUSTSEC-2023-0071",
-]
+ignore = []
 
 [licenses]
 version = 2

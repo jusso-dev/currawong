@@ -80,10 +80,10 @@ http = "1"
 libc = "0.2"
 rlimit = "0.10"
 pin-project-lite = "0.2"
-rsa = { version = "0.9", features = ["sha2", "pem"] }
-pkcs1 = { version = "0.7", features = ["pem"] }
-pkcs8 = { version = "0.10", features = ["pem"] }
-cms = { version = "0.2", features = ["builder"] }
+# RSA key generation and S/MIME encryption. mail-auth already links it.
+aws-lc-rs = "1"
+# ASN.1 types only: the `builder` feature pulls in the rsa crate (RUSTSEC-2023-0071).
+cms = { version = "0.2", features = ["std"] }
 x509-cert = "0.2"
 zeroize = "1"
 pdf-extract = "0.12"
@@ -115,11 +115,4 @@ encoding_rs = "0.8"
 opt-level = 3
 
 [profile.dev.package.blake2]
-opt-level = 3
-
-# RSA-2048 key generation is very slow unoptimised, and tests generate keys.
-[profile.dev.package.rsa]
-opt-level = 3
-
-[profile.dev.package.num-bigint-dig]
 opt-level = 3

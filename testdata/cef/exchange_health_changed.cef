@@ -1,0 +1,1 @@
+CEF:0|Currawong|Currawong Gateway|0.0.1|exchange_health_changed|Exchange health changed|8|rt=1792195620000 externalId=01JA0000000000000000000008 cs1Label=tenant cs1=tenant-a dhost=exch01.example.com.au:25 outcome=unhealthy reason=the certificate expired 3 days ago

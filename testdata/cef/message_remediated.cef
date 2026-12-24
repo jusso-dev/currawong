@@ -1,0 +1,1 @@
+CEF:0|Currawong|Currawong Gateway|0.0.1|message_remediated|Message remediated|5|rt=1792195500000 externalId=01JA0000000000000000000006 cs1Label=tenant cs1=tenant-a cs2Label=messageId cs2=01JA00000000000000000000M1 act=remediate outcome=removed suser=sandbox duser=ap@example.com.au cs3Label=provider cs3=m365 reason=sandbox: malicious

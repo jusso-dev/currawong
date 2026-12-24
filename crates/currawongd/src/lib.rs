@@ -6,6 +6,7 @@ mod health;
 mod periodic;
 mod pipeline;
 mod scheduler;
+mod state;
 
 pub use dmarc::{is_public, send_dmarc_reports, supervise, BimiJob, BimiWorker, BIMI_QUEUE};
 pub use encrypt::SpoolMailer;
@@ -19,6 +20,7 @@ pub use periodic::{
 };
 pub use pipeline::{worker_binary, worker_pool, Pipeline};
 pub use scheduler::{classify_pending, pending_scan, ready_to_deliver};
+pub use state::{purge_messages, DirectoryVerifier, LogDeliveries};
 
 use currawong_admin::routes::click::{ClickLimits, ClickLog, ClickState};
 use currawong_core::{config::Config, residency::ResidencyGuard, Config as CoreConfig};

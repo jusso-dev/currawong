@@ -1,0 +1,1 @@
+CEF:0|Currawong|Currawong Gateway|0.0.1|routing_loop|Routing loop|7|rt=1792195560000 externalId=01JA0000000000000000000007 cs1Label=tenant cs1=tenant-a act=reject src=192.0.2.10 suser=ap@example.com.au duser=cfo@example.com.au cn1Label=ownHops cn1=4 cn2Label=totalHops cn2=12

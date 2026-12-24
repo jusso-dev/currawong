@@ -3,28 +3,39 @@
 //! random key that is wrapped with each recipient's RSA public key. The
 //! routing headers stay readable; `Content-*` headers move inside.
 //!
-//! Uses the pure Rust `cms` crate rather than OpenSSL's `Pkcs7::encrypt`, so
-//! the gateway does not link a system OpenSSL.
+//! The structures are the `cms` crate's ASN.1 types and the cryptography is
+//! `aws-lc-rs`, so the gateway does not link a system OpenSSL. Recipient keys
+//! must be RSA of 2048 to 8192 bits.
 use super::{field_name, split_message};
+use aws_lc_rs::{
+    cipher::{PaddedBlockEncryptingKey, UnboundCipherKey, AES_256, AES_256_KEY_LEN},
+    rsa::{Pkcs1PublicEncryptingKey, PublicEncryptingKey},
+};
 use base64::Engine;
 use cms::{
-    builder::{
-        ContentEncryptionAlgorithm, EnvelopedDataBuilder, KeyEncryptionInfo,
-        KeyTransRecipientInfoBuilder,
-    },
     cert::IssuerAndSerialNumber,
-    content_info::ContentInfo,
-    enveloped_data::RecipientIdentifier,
+    content_info::{CmsVersion, ContentInfo},
+    enveloped_data::{
+        EncryptedContentInfo, EnvelopedData, KeyTransRecipientInfo, RecipientIdentifier,
+        RecipientInfo, RecipientInfos,
+    },
 };
-use rsa::{pkcs8::DecodePublicKey, RsaPublicKey};
 use std::path::Path;
 use x509_cert::{
-    der::{oid::ObjectIdentifier, Any, Decode, DecodePem, Encode},
+    der::{asn1::OctetString, oid::ObjectIdentifier, Any, Decode, DecodePem, Encode},
+    spki::AlgorithmIdentifierOwned,
     Certificate,
 };
+use zeroize::Zeroizing;
 
 /// id-envelopedData, RFC 5652 section 6.
 const ID_ENVELOPED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.3");
+/// id-data, RFC 5652 section 4.
+const ID_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
+/// rsaEncryption (PKCS#1 v1.5), RFC 3370 section 4.2.1.
+const RSA_ENCRYPTION: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
+/// aes256-CBC, RFC 3565 section 4.1.
+const AES256_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.42");
 
 #[derive(Debug, thiserror::Error)]
 pub enum SmimeError {
@@ -40,7 +51,7 @@ pub enum SmimeError {
 pub struct Recipient {
     pub address: String,
     cert: Certificate,
-    key: RsaPublicKey,
+    key: Pkcs1PublicEncryptingKey,
 }
 
 impl Recipient {
@@ -65,8 +76,12 @@ impl Recipient {
             .subject_public_key_info
             .to_der()
             .map_err(|err| bad(err.to_string()))?;
-        let key = RsaPublicKey::from_public_key_der(&spki)
-            .map_err(|_| bad("only RSA certificates are supported".into()))?;
+        let key = PublicEncryptingKey::from_der(&spki)
+            .ok()
+            .and_then(|key| Pkcs1PublicEncryptingKey::new(key).ok())
+            .ok_or_else(|| {
+                bad("only RSA certificates with keys of 2048 to 8192 bits are supported".into())
+            })?;
         Ok(Self {
             address: address.to_string(),
             cert,
@@ -113,30 +128,7 @@ pub fn encrypt(raw: &[u8], recipients: &[Recipient]) -> Result<Vec<u8>, SmimeErr
     inner.extend_from_slice(b"\r\n");
     inner.extend_from_slice(&crlf(body));
 
-    let enveloped = {
-        let mut rngs = vec![rand::rngs::OsRng; recipients.len()];
-        let mut builder =
-            EnvelopedDataBuilder::new(None, &inner, ContentEncryptionAlgorithm::Aes256Cbc, None)
-                .map_err(|err| SmimeError::Encrypt(err.to_string()))?;
-        for (recipient, rng) in recipients.iter().zip(rngs.iter_mut()) {
-            let rid = RecipientIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
-                issuer: recipient.cert.tbs_certificate.issuer.clone(),
-                serial_number: recipient.cert.tbs_certificate.serial_number.clone(),
-            });
-            let info = KeyTransRecipientInfoBuilder::new(
-                rid,
-                KeyEncryptionInfo::Rsa(recipient.key.clone()),
-                rng,
-            )
-            .map_err(|err| SmimeError::Encrypt(err.to_string()))?;
-            builder
-                .add_recipient_info(info)
-                .map_err(|err| SmimeError::Encrypt(err.to_string()))?;
-        }
-        builder
-            .build_with_rng(&mut rand::rngs::OsRng)
-            .map_err(|err| SmimeError::Encrypt(err.to_string()))?
-    };
+    let enveloped = enveloped_data(inner, recipients)?;
     let der = ContentInfo {
         content_type: ID_ENVELOPED_DATA,
         content: Any::encode_from(&enveloped)
@@ -144,7 +136,6 @@ pub fn encrypt(raw: &[u8], recipients: &[Recipient]) -> Result<Vec<u8>, SmimeErr
     }
     .to_der()
     .map_err(|err| SmimeError::Encrypt(err.to_string()))?;
-    inner.iter_mut().for_each(|b| *b = 0);
 
     outer.extend_from_slice(
         b"MIME-Version: 1.0\r\n\
@@ -158,6 +149,64 @@ pub fn encrypt(raw: &[u8], recipients: &[Recipient]) -> Result<Vec<u8>, SmimeErr
         outer.extend_from_slice(b"\r\n");
     }
     Ok(outer)
+}
+
+/// `content` under a fresh AES-256 key, wrapped for every recipient.
+fn enveloped_data(
+    mut content: Vec<u8>,
+    recipients: &[Recipient],
+) -> Result<EnvelopedData, SmimeError> {
+    let failed = |what: &'static str| move |_| SmimeError::Encrypt(what.into());
+    let der = |err: x509_cert::der::Error| SmimeError::Encrypt(err.to_string());
+    let mut cek = Zeroizing::new([0u8; AES_256_KEY_LEN]);
+    aws_lc_rs::rand::fill(cek.as_mut()).map_err(failed("no random bytes"))?;
+
+    let mut infos = Vec::with_capacity(recipients.len());
+    for recipient in recipients {
+        let mut wrapped = vec![0u8; recipient.key.ciphertext_size()];
+        let wrapped = recipient
+            .key
+            .encrypt(cek.as_ref(), &mut wrapped)
+            .map_err(failed("key transport"))?;
+        infos.push(RecipientInfo::Ktri(KeyTransRecipientInfo {
+            // v0 with an issuer and serial number, RFC 5652 section 6.2.1.
+            version: CmsVersion::V0,
+            rid: RecipientIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+                issuer: recipient.cert.tbs_certificate.issuer.clone(),
+                serial_number: recipient.cert.tbs_certificate.serial_number.clone(),
+            }),
+            key_enc_alg: AlgorithmIdentifierOwned {
+                oid: RSA_ENCRYPTION,
+                parameters: Some(Any::null()),
+            },
+            enc_key: OctetString::new(&*wrapped).map_err(der)?,
+        }));
+    }
+
+    let cipher = UnboundCipherKey::new(&AES_256, cek.as_ref())
+        .and_then(PaddedBlockEncryptingKey::cbc_pkcs7)
+        .map_err(failed("content cipher"))?;
+    // Encrypts in place with a random IV, so no clear copy is left behind.
+    let context = cipher
+        .encrypt(&mut content)
+        .map_err(failed("content encryption"))?;
+    let iv: &[u8] = (&context).try_into().map_err(failed("content IV"))?;
+    Ok(EnvelopedData {
+        version: CmsVersion::V0,
+        originator_info: None,
+        recip_infos: RecipientInfos::try_from(infos).map_err(der)?,
+        encrypted_content: EncryptedContentInfo {
+            content_type: ID_DATA,
+            content_enc_alg: AlgorithmIdentifierOwned {
+                oid: AES256_CBC,
+                parameters: Some(
+                    Any::encode_from(&OctetString::new(iv).map_err(der)?).map_err(der)?,
+                ),
+            },
+            encrypted_content: Some(OctetString::new(content).map_err(der)?),
+        },
+        unprotected_attrs: None,
+    })
 }
 
 /// Bare LF line endings become CRLF.
@@ -177,18 +226,24 @@ fn crlf(bytes: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cms::enveloped_data::{EnvelopedData, RecipientInfo};
-    use rsa::{pkcs8::EncodePrivateKey, Pkcs1v15Encrypt, RsaPrivateKey};
-    use x509_cert::der::asn1::OctetString;
+    use aws_lc_rs::{
+        cipher::{DecryptionContext, PaddedBlockDecryptingKey},
+        encoding::{AsDer, Pkcs8V1Der},
+        iv::FixedLength,
+        rsa::{KeySize, Pkcs1PrivateDecryptingKey, PrivateDecryptingKey},
+    };
 
     const NOW: u64 = 1_790_000_000;
 
     /// A self-signed RSA certificate generated for the test.
-    fn identity(address: &str) -> (RsaPrivateKey, Vec<u8>) {
-        let key = RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).unwrap();
-        let pem = key.to_pkcs8_pem(Default::default()).unwrap();
-        let pair =
-            rcgen::KeyPair::from_pkcs8_pem_and_sign_algo(&pem, &rcgen::PKCS_RSA_SHA256).unwrap();
+    fn identity(address: &str) -> (Pkcs1PrivateDecryptingKey, Vec<u8>) {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048).unwrap();
+        let der: Pkcs8V1Der = key.as_der().unwrap();
+        let pair = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
+            &der.as_ref().to_vec().into(),
+            &rcgen::PKCS_RSA_SHA256,
+        )
+        .unwrap();
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         params
             .distinguished_name
@@ -196,11 +251,13 @@ mod tests {
         params.not_before = rcgen::date_time_ymd(2025, 1, 1);
         params.not_after = rcgen::date_time_ymd(2035, 1, 1);
         let cert = params.self_signed(&pair).unwrap();
-        (key, cert.pem().into_bytes())
+        (
+            Pkcs1PrivateDecryptingKey::new(key).unwrap(),
+            cert.pem().into_bytes(),
+        )
     }
 
-    fn decrypt(message: &[u8], key: &RsaPrivateKey) -> Vec<u8> {
-        use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    fn decrypt(message: &[u8], key: &Pkcs1PrivateDecryptingKey) -> Vec<u8> {
         let (_, body) = split_message(message);
         let text: String = String::from_utf8_lossy(body).split_whitespace().collect();
         let der = base64::engine::general_purpose::STANDARD
@@ -209,29 +266,38 @@ mod tests {
         let info = ContentInfo::from_der(&der).unwrap();
         assert_eq!(info.content_type, ID_ENVELOPED_DATA);
         let enveloped: EnvelopedData = info.content.decode_as().unwrap();
-        let cek = enveloped
+        // PKCS#1 v1.5 decryption with the wrong key returns random bytes
+        // (implicit rejection), so try every recipient's key on the content.
+        enveloped
             .recip_infos
             .0
             .iter()
-            .find_map(|ri| match ri {
-                RecipientInfo::Ktri(ktri) => {
-                    key.decrypt(Pkcs1v15Encrypt, ktri.enc_key.as_bytes()).ok()
-                }
-                _ => None,
+            .find_map(|ri| {
+                let RecipientInfo::Ktri(ktri) = ri else {
+                    return None;
+                };
+                let mut cek = vec![0u8; key.min_output_size()];
+                let cek = key.decrypt(ktri.enc_key.as_bytes(), &mut cek).ok()?;
+                let content = &enveloped.encrypted_content;
+                assert_eq!(content.content_enc_alg.oid, AES256_CBC);
+                let iv: OctetString = content
+                    .content_enc_alg
+                    .parameters
+                    .as_ref()
+                    .unwrap()
+                    .decode_as()
+                    .unwrap();
+                let iv = FixedLength::<16>::try_from(iv.as_bytes()).unwrap();
+                let cipher = UnboundCipherKey::new(&AES_256, cek)
+                    .and_then(PaddedBlockDecryptingKey::cbc_pkcs7)
+                    .ok()?;
+                let mut text = content.encrypted_content.as_ref()?.as_bytes().to_vec();
+                let plain = cipher
+                    .decrypt(&mut text, DecryptionContext::Iv128(iv))
+                    .ok()?;
+                plain.starts_with(b"Content-Type:").then(|| plain.to_vec())
             })
-            .expect("a recipient info for this key");
-        let content = &enveloped.encrypted_content;
-        let iv: OctetString = content
-            .content_enc_alg
-            .parameters
-            .as_ref()
-            .unwrap()
-            .decode_as()
-            .unwrap();
-        cbc::Decryptor::<aes::Aes256>::new_from_slices(&cek, iv.as_bytes())
-            .unwrap()
-            .decrypt_padded_vec_mut::<Pkcs7>(content.encrypted_content.as_ref().unwrap().as_bytes())
-            .unwrap()
+            .expect("a recipient info for this key")
     }
 
     const MESSAGE: &[u8] = b"From: payroll@example.com.au\r\n\

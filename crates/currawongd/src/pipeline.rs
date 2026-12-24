@@ -25,6 +25,7 @@ use currawong_scan::{
 };
 use currawong_smtp::checks::{CheckStack, VerdictSignal};
 use currawong_spool::Envelope;
+use currawong_store::State;
 use std::{path::Path, sync::Arc};
 use tracing::Instrument;
 
@@ -60,6 +61,9 @@ pub struct Pipeline {
     /// Secure portal for `encrypt` and `encrypt_portal`. `None` when
     /// `encrypt.portal.enabled` is off: such mail is quarantined instead.
     pub portal: Option<Arc<PortalStore>>,
+    /// Message log and the rest of the state database. `None` in tests that
+    /// do not look at it.
+    pub state: Option<State>,
 }
 
 impl Pipeline {
@@ -115,7 +119,13 @@ impl Pipeline {
             classifier,
             classify_error,
             portal: None,
+            state: None,
         }
+    }
+
+    pub fn with_state(mut self, state: State) -> Self {
+        self.state = Some(state);
+        self
     }
 
     pub fn with_portal(mut self, portal: Arc<PortalStore>) -> Self {

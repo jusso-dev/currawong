@@ -79,11 +79,31 @@ pub trait ConnectionCheck: Send + Sync {
     }
 }
 
+/// Whether a local recipient exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecipientVerdict {
+    Exists,
+    DoesNotExist,
+    /// This source does not know: ask the next one, else accept.
+    NoOpinion,
+}
+
+/// A source of truth about local mailboxes: the recipient directory, or a
+/// probe of the next hop.
+#[async_trait]
+pub trait RecipientVerifier: Send + Sync {
+    async fn verify(&self, address: &str) -> RecipientVerdict;
+}
+
 pub struct CheckStack {
     pub dnsbl: Option<DnsblCheck>,
     pub rate: Option<RateLimitCheck>,
     pub greylist: Option<GreylistCheck>,
     pub reputation: Option<Reputation>,
+    /// Asked in order until one has an opinion.
+    recipients: Vec<Arc<dyn RecipientVerifier>>,
+    /// More checks, such as threat intelligence, run after the built-in ones.
+    extra: Vec<Arc<dyn ConnectionCheck>>,
     allow: Vec<IpNet>,
 }
 
@@ -132,8 +152,20 @@ impl CheckStack {
             rate,
             greylist,
             reputation,
+            recipients: Vec::new(),
+            extra: Vec::new(),
             allow,
         })
+    }
+
+    pub fn with_recipient_verifier(mut self, verifier: Arc<dyn RecipientVerifier>) -> Self {
+        self.recipients.push(verifier);
+        self
+    }
+
+    pub fn with_check(mut self, check: Arc<dyn ConnectionCheck>) -> Self {
+        self.extra.push(check);
+        self
     }
 
     pub fn disabled() -> Self {
@@ -142,6 +174,8 @@ impl CheckStack {
             rate: None,
             greylist: None,
             reputation: None,
+            recipients: Vec::new(),
+            extra: Vec::new(),
             allow: Vec::new(),
         }
     }
@@ -173,6 +207,12 @@ impl CheckStack {
                 return result;
             }
         }
+        for check in &self.extra {
+            let result = check.on_connect(ctx).await;
+            if blocking(&result) {
+                return result;
+            }
+        }
         CheckResult::Pass
     }
 
@@ -181,17 +221,47 @@ impl CheckStack {
             return CheckResult::Pass;
         }
         if let Some(rate) = &self.rate {
-            return rate.on_mail(ctx).await;
+            let result = rate.on_mail(ctx).await;
+            if blocking(&result) {
+                return result;
+            }
+        }
+        for check in &self.extra {
+            let result = check.on_mail(ctx).await;
+            if blocking(&result) {
+                return result;
+            }
         }
         CheckResult::Pass
     }
 
+    /// Whether the mailbox exists is asked first, and for `allow_cidrs`
+    /// networks too: it says nothing about the sender, and an address that
+    /// does not exist should not wait out greylisting before it is refused.
     pub async fn on_rcpt(&self, ctx: &RcptCtx) -> CheckResult {
+        for verifier in &self.recipients {
+            match verifier.verify(&ctx.recipient).await {
+                RecipientVerdict::Exists => break,
+                RecipientVerdict::DoesNotExist => {
+                    return CheckResult::Reject("550 5.1.1 no such mailbox here".into())
+                }
+                RecipientVerdict::NoOpinion => {}
+            }
+        }
         if self.allowed(ctx.ip) {
             return CheckResult::Pass;
         }
         if let Some(greylist) = &self.greylist {
-            return greylist.on_rcpt(ctx).await;
+            let result = greylist.on_rcpt(ctx).await;
+            if blocking(&result) {
+                return result;
+            }
+        }
+        for check in &self.extra {
+            let result = check.on_rcpt(ctx).await;
+            if blocking(&result) {
+                return result;
+            }
         }
         CheckResult::Pass
     }
