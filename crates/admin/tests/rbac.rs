@@ -19,6 +19,8 @@ const ROLES: [Role; 5] = [
 fn concrete(path: &str) -> String {
     path.replace("{id}", "nothing")
         .replace("{domain}", "nothing.example")
+        .replace("{platform}", "m365")
+        .replace("{name}", "nothing")
 }
 
 async fn everyone() -> (Admin, Vec<(Role, Browser)>) {

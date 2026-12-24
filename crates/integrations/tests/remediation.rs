@@ -701,6 +701,11 @@ async fn an_administrators_search_stays_in_scope_and_needs_a_filter() {
         ..Logged::default()
     }
     .record(&state);
+    Logged {
+        id: "M4",
+        ..Logged::default()
+    }
+    .record(&state);
     let by_sender = || MessageQuery {
         sender: Some("billing@example.net".into()),
         ..MessageQuery::default()
@@ -733,12 +738,21 @@ async fn an_administrators_search_stays_in_scope_and_needs_a_filter() {
         counts,
         Queued {
             queued: 1,
+            held_back: 1,
             not_delivered: 1,
             ..Queued::default()
         }
     );
     finish(&engine).await;
     assert_eq!(ours.asked(), ["sam@agency.example"]);
+    // The deliverer reads this before it sends M4.
+    let waiting = MessageQuery {
+        id: Some("M4".into()),
+        ..MessageQuery::default()
+    };
+    let rows = state.messages.list(&Scope::All, &waiting).unwrap();
+    assert_eq!(rows[0].verdict, "quarantine");
+    assert!(engine.job("M4", &rows[0].recipient).unwrap().is_none());
     assert!(theirs.asked().is_empty());
     let nobody = engine
         .search_and_remove(Scope::Tenants(Vec::new()), by_sender(), actor, "phish")

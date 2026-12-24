@@ -1,0 +1,28 @@
+{% extends "ui/base.html" %}
+{% macro top(title, name, rows) %}
+<section class="stack"><h2>{{ title }}</h2><div class="scroll"><table><thead><tr><th scope="col">{{ name }}</th><th scope="col" class="number">Messages</th></tr></thead><tbody>
+{% for (label, count) in rows %}<tr><td class="wrap">{{ label }}</td><td class="number">{{ count }}</td></tr>
+{% endfor %}</tbody></table></div></section>
+{% endmacro %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/reports">Reports</a></div><h1>Trial report</h1><p>What Currawong would have done with mail it only watched.</p></div></div>
+<form class="filters" method="get" action="/reports/trial">
+<div><label for="f-since">From</label><input id="f-since" type="date" name="since" value="{{ search.since }}"></div>
+<div><label for="f-until">To</label><input id="f-until" type="date" name="until" value="{{ search.until }}"></div>
+{% include "ui/tenant_filter.html" %}
+<div><button class="main">Show</button></div></form>
+<div class="stack">
+{% if !unreadable.is_empty() %}<div class="note wait"><p>{{ unreadable }} journal reports could not be read and are not counted. The gateway's log says why.</p></div>{% endif %}
+{% if none %}<div class="scroll empty"><p>No mail was watched in this period. Without dates, this covers the last 30 days.</p></div>{% else %}
+<section class="stack"><h2>{{ messages }} {% if messages == "1" %}message{% else %}messages{% endif %} watched</h2>
+<div class="scroll"><table><thead><tr><th scope="col">Verdict</th><th scope="col">Direction</th><th scope="col" class="number">Messages</th><th scope="col" class="number">Recipients</th></tr></thead><tbody>
+{% for row in verdicts %}<tr><td><span class="tag {{ row.kind }}">{{ row.label }}</span></td><td>{{ row.direction }}</td><td class="number">{{ row.messages }}</td><td class="number">{{ row.recipients }}</td></tr>
+{% endfor %}</tbody></table></div></section>
+{% if !threats.is_empty() %}<div class="two">
+{% call top("Why mail would be stopped", "Rule", threats) %}{% endcall %}
+{% call top("Who it was sent to", "Recipient", targets) %}{% endcall %}</div>
+<section class="stack"><h2>Examples</h2><div class="scroll"><table><thead><tr><th scope="col">Sender</th><th scope="col">Subject</th><th scope="col">Result</th></tr></thead><tbody>
+{% for row in examples %}<tr><td class="wrap">{{ row.sender }}</td><td class="subject wrap">{{ row.subject }}</td><td class="wrap"><span class="tag {{ row.kind }}">{{ row.label }}</span><span class="sub">{{ row.reason }}</span></td></tr>
+{% endfor %}</tbody></table></div></section>{% endif %}{% endif %}
+</div>
+{% endblock %}

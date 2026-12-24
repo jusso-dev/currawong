@@ -17,14 +17,15 @@ pub const BYPASS_COMMAND: &str = "Get-TransportService | Get-MessageTrackingLog 
 /// Lines quoted back to the administrator, at most.
 const MAX_UNREADABLE: usize = 20;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Source {
+    #[schema(value_type = String)]
     pub address: IpAddr,
     pub messages: u64,
 }
 
 /// Each list has the busiest address first.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct BypassReport {
     /// Internet hosts that delivered straight to Exchange.
     pub bypassing: Vec<Source>,

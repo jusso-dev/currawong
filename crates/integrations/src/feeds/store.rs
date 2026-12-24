@@ -47,7 +47,7 @@ const MIGRATIONS: Migrations = &[(
 const BATCH: usize = 1000;
 
 /// How one feed is doing, for the admin UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct FeedStatus {
     pub name: String,
     /// Unix seconds.

@@ -180,6 +180,7 @@ td.when { white-space: nowrap; color: var(--soft); }
 td.number, th.number { text-align: right; }
 td .sub { display: block; color: var(--soft); font-size: 0.88rem; }
 .wrap { overflow-wrap: anywhere; }
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 td.subject { min-width: 14rem; }
 td.actions { white-space: nowrap; text-align: right; }
 td.actions form { display: inline; }
@@ -253,6 +254,10 @@ td details > summary { font-weight: 500; color: var(--action); }
 .copy { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
 .copy code { background: var(--quiet-bg); padding: 0.3rem 0.55rem; border-radius: 4px; overflow-wrap: anywhere; }
 .secret { font-family: var(--mono); font-size: 1.15rem; background: var(--quiet-bg); padding: 0.75rem 1rem; border-radius: var(--radius); overflow-wrap: anywhere; user-select: all; }
+
+.script .head { margin-bottom: 0.75rem; align-items: start; }
+.script pre { background: var(--quiet-bg); padding: 0.8rem 1rem; border-radius: 4px; max-height: 24rem; overflow: auto; }
+.checked { margin: 0.9rem 0; }
 
 /* Overview */
 .tallies { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.7rem; }

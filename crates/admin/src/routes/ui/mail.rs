@@ -209,13 +209,14 @@ fn delivery_text(row: &MessageRow) -> String {
     if row.remediated_at.is_some() {
         return "Removed from mailbox".into();
     }
-    if row.monitor {
+    if row.monitor && row.delivery.is_none() {
         return "Recorded only".into();
     }
     match (row.verdict.as_str(), row.delivery.as_deref()) {
         (_, Some("delivered")) => "Accepted by mail server".into(),
         (_, Some("temp")) => "Retrying".into(),
         (_, Some("perm" | "bounced")) => "Refused by mail server".into(),
+        (_, Some("recalled")) => "Held before delivery".into(),
         ("deliver", None) => "Queued".into(),
         _ => String::new(),
     }
@@ -305,10 +306,11 @@ pub async fn message(
         .await
         .on(&actor)?;
     let can_remove = actor.can(Permission::MessagesRemove)
-        && state.verdicts.is_some()
-        && rows
-            .iter()
-            .any(|row| row.delivery.as_deref() == Some("delivered") && row.remediated_at.is_none());
+        && rows.iter().any(|row| match row.delivery.as_deref() {
+            Some("delivered") => row.remediated_at.is_none(),
+            None | Some("temp") => row.verdict == "deliver" && !row.monitor,
+            _ => false,
+        });
     let Some(head) = rows.first().cloned() else {
         return Err(super::Failed(
             Box::new(actor),
@@ -341,7 +343,7 @@ pub async fn remove_message(
 ) -> Page {
     let removal = messages::Removal {
         reason: form.reason,
-        recipients: Vec::new(),
+        recipient: None,
     };
     messages::claw_back(&state, &actor, actor.scope.clone(), id.clone(), removal)
         .await

@@ -1,0 +1,12 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/tenants">Tenants</a> / <a href="{{ back }}">{{ tenant }}</a></div><h1>Recipients imported</h1></div></div>
+<div class="stack">
+<div class="note good" role="status"><p>{{ addresses }} addresses for {{ mailboxes }} mailboxes are now in the directory.</p></div>
+{% if !warnings.is_empty() %}<div class="note wait"><p><strong>Check this first.</strong></p><ul>{% for warning in warnings %}<li>{{ warning }}</li>{% endfor %}</ul></div>{% endif %}
+{% if !other.is_empty() %}<section class="panel"><h2>Left out</h2><p>This tenant has not proved that it owns these domains.</p>
+<ul>{% for (domain, count) in other %}<li class="wrap">{{ domain }}: {{ count }}</li>{% endfor %}</ul></section>{% endif %}
+<p>{% if validated %}Mail to any other address in the tenant's domains is refused.{% else %}Unknown addresses are still accepted. To refuse them, set <code>recipients.validate</code> in the configuration file.{% endif %}</p>
+<p><a class="button" href="{{ back }}">Done</a></p>
+</div>
+{% endblock %}

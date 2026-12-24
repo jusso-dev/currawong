@@ -3,7 +3,9 @@
 pub mod access;
 pub mod mail;
 pub mod manage;
+pub mod setup;
 pub mod sign_in;
+pub mod watch;
 
 use super::{Method, Route};
 use crate::{
@@ -32,7 +34,12 @@ pub fn table() -> Vec<Route> {
         get "/quarantine/{id}" QuarantineRead mail::held;
         post "/quarantine/{id}/release" QuarantineAct mail::release;
         post "/quarantine/{id}/delete" QuarantineAct mail::delete_held;
+        get "/removals" MessagesRead watch::removals;
+        post "/removals" MessagesRemove watch::remove;
         get "/reports" ReportsRead mail::reports;
+        get "/reports/trial" ReportsRead watch::trial;
+        get "/health" DomainsRead watch::health;
+        post "/feeds/{name}/import" PlatformWrite watch::import_feed;
 
         get "/policies" PoliciesRead manage::policies;
         get "/policies/edit" PoliciesRead manage::edit_policy;
@@ -43,6 +50,9 @@ pub fn table() -> Vec<Route> {
         get "/domains/{domain}" DomainsRead manage::domain;
         post "/domains/{domain}/verify" DomainsWrite manage::verify_domain;
         post "/domains/{domain}/route" DomainsWrite manage::route_domain;
+        get "/domains/{domain}/setup" DomainsRead setup::connectors;
+        post "/domains/{domain}/check" DomainsWrite setup::check;
+        post "/domains/{domain}/bypass" DomainsWrite setup::bypass;
         post "/domains/{domain}/activate" DomainsWrite manage::activate_domain;
         post "/domains/{domain}/deactivate" DomainsWrite manage::deactivate_domain;
         post "/domains/{domain}/remove" DomainsWrite manage::remove_domain;
@@ -53,6 +63,10 @@ pub fn table() -> Vec<Route> {
         post "/tenants/{id}/delete" TenantsWrite manage::delete_tenant;
         post "/tenants/{id}/branding" TenantSettings manage::save_branding;
         get "/tenants/{id}/logo" TenantsRead manage::logo;
+        post "/tenants/{id}/mailboxes/{platform}/secret" TenantSettings setup::save_secret;
+        post "/tenants/{id}/mailboxes/sync" TenantSettings setup::sync_directory;
+        post "/tenants/{id}/recipients" TenantSettings setup::import_recipients;
+        get "/tenants/{id}/journal" TenantsRead setup::journal;
 
         get "/users" UsersRead access::users;
         post "/users" UsersWrite access::add_user;
@@ -87,13 +101,14 @@ pub struct Ctx {
     pub done: Option<&'static str>,
 }
 
-const NAV: [(&str, &str, Permission); 10] = [
+const NAV: [(&str, &str, Permission); 11] = [
     ("/messages", "Messages", MessagesRead),
     ("/quarantine", "Quarantine", QuarantineRead),
     ("/policies", "Policies", PoliciesRead),
     ("/domains", "Domains", DomainsRead),
     ("/users", "Users", UsersRead),
     ("/tenants", "Tenants", TenantsRead),
+    ("/health", "Health", DomainsRead),
     ("/reports", "Reports", ReportsRead),
     ("/audit", "Audit log", AuditRead),
     ("/settings", "Settings", PlatformRead),
@@ -140,13 +155,16 @@ impl Ctx {
                 "saved" => "Saved.",
                 "removed" => "Removed.",
                 "added" => "Added.",
-                "removal" => "Removal queued. The result for each mailbox appears below.",
+                "removal" => "Removal queued. Each mailbox's result appears here when it is done.",
                 "verified" => "Ownership confirmed. Next, say where mail is delivered.",
                 "routed" => "Mail server saved. Activate the domain to start accepting mail.",
                 "active" => "The domain is active and accepts mail.",
                 "inactive" => "The domain no longer accepts mail.",
                 "password" => "Password changed. Other sessions were signed out.",
                 "revoked" => "Token revoked.",
+                "sealed" => "Secret saved. It is used from the next request.",
+                "synced" => "Directory read.",
+                "imported" => "Feed imported.",
                 _ => return None,
             })
         });

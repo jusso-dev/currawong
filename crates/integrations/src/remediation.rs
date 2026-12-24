@@ -100,7 +100,7 @@ impl Options {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Job {
     pub id: i64,
     #[serde(skip)]
@@ -132,12 +132,14 @@ pub struct Job {
 }
 
 /// What a request did with each matching recipient.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Queued {
     pub queued: usize,
+    /// Still waiting for delivery: held in quarantine at the next attempt.
+    pub held_back: usize,
     /// Removed earlier.
     pub already_removed: usize,
-    /// Still in the spool or in quarantine, or never delivered.
+    /// In quarantine, or never delivered.
     pub not_delivered: usize,
     /// Mail to an outside address, which no tenant's platform holds.
     pub outside: usize,
@@ -201,8 +203,9 @@ impl Remediator {
     }
 
     /// Remove every delivered copy that `query` matches in the tenants of
-    /// `scope`, whatever mode the tenant is in. `actor` is the
-    /// administrator's address and `reason` is theirs; both are audited.
+    /// `scope`, whatever mode the tenant is in, and stop the ones that still
+    /// wait for delivery. `actor` is the administrator's address and
+    /// `reason` is theirs; both are audited.
     pub async fn search_and_remove(
         self: &Arc<Self>,
         scope: Scope,
@@ -250,15 +253,25 @@ impl Remediator {
         query.cursor = None;
         let rows = self.rows(scope, query, MAX_SEARCH)?;
         let mut counts = Queued::default();
-        // The verdict the rows had, by message.
-        let mut messages: BTreeMap<(String, String), Vec<MessageRow>> = BTreeMap::new();
+        // By message and the verdict its rows had: every copy whose verdict
+        // changes, and the ones to take out of a mailbox.
+        let mut messages: BTreeMap<(String, String), (Vec<MessageRow>, Vec<MessageRow>)> =
+            BTreeMap::new();
         for row in rows {
-            if self.sort(&row, true, &mut counts) {
-                let key = (row.id.clone(), row.verdict.clone());
-                messages.entry(key).or_default().push(row);
+            let waiting = waiting(&row);
+            if waiting {
+                counts.held_back += 1;
+            } else if !self.sort(&row, true, &mut counts) {
+                continue;
             }
+            let key = (row.id.clone(), row.verdict.clone());
+            let (changed, delivered) = messages.entry(key).or_default();
+            if !waiting {
+                delivered.push(row.clone());
+            }
+            changed.push(row);
         }
-        for ((id, from), rows) in messages {
+        for ((id, from), (rows, delivered)) in messages {
             let change = VerdictChange {
                 message_id: id,
                 from,
@@ -267,7 +280,7 @@ impl Remediator {
                 changed_by: actor.into(),
                 recipients: rows.iter().map(|row| row.recipient.clone()).collect(),
             };
-            counts.queued += self.record(&change, &rows, &rows)?;
+            counts.queued += self.record(&change, &rows, &delivered)?;
         }
         let mut entry = AuditEntry::new(actor, None, "remediation.search", "messages").details(
             json!({ "query": described, "reason": reason, "counts": counts, "scope": match scope {
@@ -903,6 +916,15 @@ impl Remediator {
                 .optional()?)
         })
     }
+}
+
+/// Passed for delivery and not there yet. The deliverer looks at the logged
+/// verdict before each attempt, so changing it is enough. In monitor mode it
+/// delivers whatever the verdict.
+fn waiting(row: &MessageRow) -> bool {
+    !row.monitor
+        && row.verdict == "deliver"
+        && matches!(row.delivery.as_deref(), None | Some("temp"))
 }
 
 #[async_trait]

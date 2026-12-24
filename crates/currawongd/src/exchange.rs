@@ -2,6 +2,7 @@
 //! what they feed (metrics, events, `/readyz`, the board the admin UI reads),
 //! recipient callout, and `currawongd exchange`.
 use crate::{business_hours::BusinessHours, supervise};
+use currawong_admin::state::RouteCheck;
 use currawong_core::{
     config::{Config, DomainRoute, MailboxPlatform},
     telemetry::ReadinessCheck,
@@ -12,8 +13,8 @@ use currawong_smtp::{
     checks::{CalloutVerifier, CheckStack},
     dns::DnsLookup,
     exchange_health::{
-        probe, verify_domain, FlowHealth, HealthBoard, HostHealth, ProbeResult, EXPIRY_NOTICE_DAYS,
-        EXPIRY_URGENT_DAYS, PROBE_TIMEOUT,
+        probe, verify_domain, DomainCheck, FlowHealth, HealthBoard, HostHealth, ProbeResult,
+        EXPIRY_NOTICE_DAYS, EXPIRY_URGENT_DAYS, PROBE_TIMEOUT,
     },
     exchange_probe::Prober,
 };
@@ -117,6 +118,43 @@ fn level(result: &ProbeResult) -> Level {
     }
 }
 
+/// Asks Exchange servers whether they would take our mail. A route a tenant
+/// set for itself is checked at public addresses only.
+pub struct Probers {
+    open: Prober,
+    public: Prober,
+}
+
+impl Probers {
+    pub fn new(cfg: &Config, dns: Arc<dyn DnsLookup>) -> Self {
+        let hostname = &cfg.gateway.hostname;
+        Self {
+            open: Prober::new(hostname, Arc::clone(&dns)),
+            public: Prober::new(hostname, dns).public_only(),
+        }
+    }
+
+    fn of(&self, vetted: bool) -> &Prober {
+        if vetted {
+            &self.open
+        } else {
+            &self.public
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl RouteCheck for Probers {
+    async fn check(&self, route: &DomainRoute, vetted: bool) -> Option<DomainCheck> {
+        match route.platform {
+            Some(MailboxPlatform::ExchangeOnPrem { .. }) => {
+                Some(verify_domain(route, self.of(vetted)).await)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Where alerts go: the event bus, or a test.
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 
@@ -124,9 +162,7 @@ pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 /// tenants whose mail has stopped.
 pub struct ExchangeMonitor {
     cfg: Arc<Config>,
-    prober: Prober,
-    /// For routes a tenant set for itself.
-    public_prober: Prober,
+    probers: Probers,
     messages: MessageLog,
     emit: Emit,
     board: HealthBoard,
@@ -144,8 +180,7 @@ impl ExchangeMonitor {
     ) -> Option<Self> {
         cfg.exchange.health.enabled.then(|| Self {
             cfg: Arc::clone(cfg),
-            prober: Prober::new(&cfg.gateway.hostname, Arc::clone(&dns)),
-            public_prober: Prober::new(&cfg.gateway.hostname, dns).public_only(),
+            probers: Probers::new(cfg, dns),
             messages: state.messages.clone(),
             emit,
             board: HealthBoard::default(),
@@ -227,11 +262,8 @@ impl ExchangeMonitor {
     }
 
     async fn probe_one(&self, route: &DomainRoute, host: &str, now: OffsetDateTime) -> HostHealth {
-        let prober = if self.cfg.live().route_vetted(&route.domain) {
-            &self.prober
-        } else {
-            &self.public_prober
-        };
+        let vetted = self.cfg.live().route_vetted(&route.domain);
+        let prober = self.probers.of(vetted);
         HostHealth {
             tenant_id: self.cfg.live().owner(&route.domain),
             domain: route.domain.clone(),

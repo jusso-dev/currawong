@@ -8,11 +8,10 @@ use crate::{
     error::ApiError,
 };
 use async_trait::async_trait;
-use currawong_core::{
-    config::{Config, DomainRoute},
-    VerdictSink,
-};
+use currawong_core::config::{Config, DomainRoute};
+use currawong_integrations::{directory_sync::DirectorySync, remediation::Remediator};
 use currawong_quarantine::QuarantineStore;
+use currawong_smtp::exchange_health::{DomainCheck, HealthBoard};
 use currawong_spool::Spool;
 use currawong_store::State as Store;
 use ipnet::IpNet;
@@ -25,34 +24,19 @@ pub trait TxtLookup: Send + Sync {
     async fn txt(&self, name: &str) -> Result<Vec<String>, String>;
 }
 
-/// Asks the mail server behind a route whether it will take our mail.
+/// Asks the mail servers behind a route whether they will take our mail.
 #[async_trait]
 pub trait RouteCheck: Send + Sync {
-    async fn check(&self, route: &DomainRoute) -> RouteReport;
+    /// `vetted`: the gateway's operator set the route, so its servers may
+    /// have private addresses. `None` for a platform that is not probed.
+    async fn check(&self, route: &DomainRoute, vetted: bool) -> Option<DomainCheck>;
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct RouteReport {
-    pub ok: bool,
-    pub lines: Vec<RouteLine>,
-}
-
-#[derive(Debug, Clone)]
-pub struct RouteLine {
-    pub host: String,
-    pub ok: bool,
-    /// Plain words for the person setting it up.
-    pub message: String,
-}
-
-impl RouteReport {
-    pub fn problems(&self) -> Vec<String> {
-        self.lines
-            .iter()
-            .filter(|line| !line.ok)
-            .map(|line| format!("{}: {}.", line.host, line.message.trim_end_matches('.')))
-            .collect()
-    }
+/// Downloads a threat feed when asked.
+#[async_trait]
+pub trait FeedImport: Send + Sync {
+    /// The feed's indicators in use afterwards.
+    async fn import(&self, name: &str) -> Result<usize, String>;
 }
 
 #[derive(Clone)]
@@ -65,9 +49,13 @@ pub struct Inner {
     pub quarantine: QuarantineStore,
     pub spool: Arc<Spool>,
     pub dns: Arc<dyn TxtLookup>,
-    /// Removes delivered mail when an administrator asks. `None` when no
-    /// mailbox provider is configured.
-    pub verdicts: Option<Arc<dyn VerdictSink>>,
+    /// Removes delivered mail when an administrator asks.
+    pub remediator: Arc<Remediator>,
+    pub directory: Arc<DirectorySync>,
+    /// The last Exchange health checks. Empty when they are off.
+    pub exchange: HealthBoard,
+    /// `None` when no feed is configured.
+    pub feeds: Option<Arc<dyn FeedImport>>,
     /// Run before a domain is activated. `None` skips it.
     pub route_check: Option<Arc<dyn RouteCheck>>,
     pub providers: Vec<Provider>,
@@ -92,7 +80,10 @@ pub struct Parts {
     pub quarantine: QuarantineStore,
     pub spool: Arc<Spool>,
     pub dns: Arc<dyn TxtLookup>,
-    pub verdicts: Option<Arc<dyn VerdictSink>>,
+    pub remediator: Arc<Remediator>,
+    pub directory: Arc<DirectorySync>,
+    pub exchange: HealthBoard,
+    pub feeds: Option<Arc<dyn FeedImport>>,
     pub route_check: Option<Arc<dyn RouteCheck>>,
 }
 
@@ -128,7 +119,10 @@ impl AppState {
             quarantine: parts.quarantine,
             spool: parts.spool,
             dns: parts.dns,
-            verdicts: parts.verdicts,
+            remediator: parts.remediator,
+            directory: parts.directory,
+            exchange: parts.exchange,
+            feeds: parts.feeds,
             route_check: parts.route_check,
             providers,
             throttle: Throttle::default(),

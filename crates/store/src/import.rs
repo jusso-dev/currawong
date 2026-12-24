@@ -27,7 +27,7 @@ const ADDRESS_COLUMNS: [&str; 8] = [
 ];
 const NAME_COLUMNS: [&str; 2] = ["displayname", "name"];
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ImportReport {
     /// Addresses now in the directory from this source.
     pub addresses: usize,

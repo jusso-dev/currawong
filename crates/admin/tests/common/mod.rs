@@ -13,13 +13,19 @@ use currawong_admin::{
         SESSION_COOKIE,
     },
     server::Peer,
-    state::{AppState, Parts, TxtLookup},
+    state::{AppState, Parts, RouteCheck, TxtLookup},
 };
 use currawong_core::{
-    config::{Config, OidcConfig},
-    Direction, MessageId, VerdictChange, VerdictSink,
+    config::{Config, DomainRoute, MailboxPlatform, OidcConfig},
+    Direction, MessageId,
+};
+use currawong_integrations::{
+    directory_sync::DirectorySync,
+    mailbox::Router as Mailboxes,
+    remediation::{Options, Remediator},
 };
 use currawong_quarantine::{Hold, QuarantineStore, Role};
+use currawong_smtp::exchange_health::{DomainCheck, HealthBoard, ProbeResult};
 use currawong_spool::Spool;
 use currawong_store::{NewTenant, State, TenantKind};
 use std::{
@@ -47,13 +53,51 @@ impl TxtLookup for Dns {
     }
 }
 
+pub fn probed(host: &str, problem: Option<&str>) -> ProbeResult {
+    ProbeResult {
+        host: host.into(),
+        tcp_ok: true,
+        banner: None,
+        starttls: true,
+        cert_valid: problem.is_none(),
+        cert_expiry_days: Some(90),
+        certificate: None,
+        rcpt_ok: problem.is_none(),
+        latency_ms: 12,
+        problem: problem.map(str::to_string),
+        warning: None,
+    }
+}
+
+/// Answers for every Exchange server with `problem`, and keeps what it was
+/// asked.
 #[derive(Default)]
-pub struct Changes(pub Mutex<Vec<VerdictChange>>);
+pub struct Checks {
+    pub problem: Mutex<Option<String>>,
+    pub asked: Mutex<Vec<(String, bool)>>,
+}
 
 #[async_trait]
-impl VerdictSink for Changes {
-    async fn verdict_changed(&self, change: VerdictChange) {
-        self.0.lock().unwrap().push(change);
+impl RouteCheck for Checks {
+    async fn check(&self, route: &DomainRoute, vetted: bool) -> Option<DomainCheck> {
+        let platform @ MailboxPlatform::ExchangeOnPrem { .. } = route.platform.as_ref()? else {
+            return None;
+        };
+        self.asked
+            .lock()
+            .unwrap()
+            .push((route.domain.clone(), vetted));
+        let problem = self.problem.lock().unwrap().clone();
+        Some(DomainCheck {
+            domain: route.domain.clone(),
+            passed: problem.is_none(),
+            hosts: platform
+                .delivery_hosts()
+                .iter()
+                .map(|host| probed(host, problem.as_deref()))
+                .collect(),
+            messages: problem.into_iter().collect(),
+        })
     }
 }
 
@@ -61,7 +105,8 @@ pub struct Admin {
     pub state: AppState,
     pub app: Router,
     pub dns: Arc<Dns>,
-    pub changes: Arc<Changes>,
+    pub checks: Arc<Checks>,
+    pub board: HealthBoard,
     _dir: tempfile::TempDir,
 }
 
@@ -115,25 +160,33 @@ pub async fn admin_with(change: impl FnOnce(&mut Config)) -> Admin {
     let spool = Arc::new(Spool::open(&cfg.spool.dir).await.unwrap());
     let quarantine = QuarantineStore::open(dir.path().join("held")).unwrap();
     let store = State::in_memory().unwrap();
-    let (dns, changes) = (Arc::new(Dns::default()), Arc::new(Changes::default()));
+    let (dns, checks) = (Arc::new(Dns::default()), Arc::new(Checks::default()));
+    let board = HealthBoard::default();
+    let mailboxes = Mailboxes::new(store.recipients.clone()).with_live(cfg.overlay.clone());
+    let mailboxes = Arc::new(mailboxes);
+    let options = Options::from_config(&cfg.mailboxes, 30);
     let quarantine = quarantine.with_audit(Arc::new(currawong_admin::audit::QuarantineAudit(
         store.audit.clone(),
     )));
     let state = AppState::new(Parts {
+        remediator: Remediator::new(store.clone(), Arc::clone(&mailboxes), options).unwrap(),
+        directory: DirectorySync::new(store.clone(), mailboxes, None).unwrap(),
+        exchange: board.clone(),
+        feeds: None,
         cfg: Arc::new(cfg),
         store,
         quarantine,
         spool,
         dns: dns.clone(),
-        verdicts: Some(changes.clone()),
-        route_check: None,
+        route_check: Some(checks.clone()),
     })
     .unwrap();
     Admin {
         app: currawong_admin::router(state.clone()),
         state,
         dns,
-        changes,
+        checks,
+        board,
         _dir: dir,
     }
 }

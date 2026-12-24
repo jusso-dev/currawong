@@ -1354,6 +1354,7 @@ dependencies = [
  "currawong-policy",
  "currawong-quarantine",
  "currawong-scan",
+ "currawong-smtp",
  "currawong-spool",
  "currawong-store",
  "governor",
@@ -1535,6 +1536,7 @@ dependencies = [
  "tracing",
  "ulid",
  "url",
+ "utoipa",
  "webpki-roots",
  "zeroize",
 ]

@@ -1,0 +1,6 @@
+<div class="scroll"><table><thead><tr><th scope="col">Server</th><th scope="col">Result</th><th scope="col">Certificate</th><th scope="col">Checked</th></tr></thead><tbody>
+{% for row in servers %}<tr><td class="wrap">{{ row.check.host }}<span class="sub">for {{ row.check.domain }}</span></td>
+<td class="wrap"><span class="tag {% if !row.check.ok %}bad{% else if row.check.warning.is_some() %}wait{% else %}good{% endif %}">{% if !row.check.ok %}Failed{% else if row.check.warning.is_some() %}Needs attention{% else %}Passed{% endif %}</span>{% if let Some(text) = row.check.problem.as_ref() %}<span class="sub">{{ text }}</span>{% endif %}{% if let Some(text) = row.check.warning.as_ref() %}<span class="sub">{{ text }}</span>{% endif %}</td>
+<td class="wrap">{{ row.certificate }}{% if !row.check.ok %}{% if let Some(pin) = row.check.key_pin.as_ref() %}<details><summary>Pin</summary><span class="sub">Add this to the mail server's certificate pins only if you are sure this is your server: <code>{{ pin }}</code></span></details>{% endif %}{% endif %}</td>
+<td class="when"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></td></tr>
+{% endfor %}</tbody></table></div>

@@ -29,7 +29,7 @@ const MIGRATIONS: currawong_store::Migrations = &[(
 const RETRY: Duration = Duration::from_secs(900);
 
 /// The last sync of one tenant's directory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct SyncStatus {
     pub tenant_id: String,
     /// `m365` or `google_workspace`.

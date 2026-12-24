@@ -1,10 +1,12 @@
 //! Policies, domains and tenants.
-use super::{back_to, link, page, segment, tenant_choices, text, when, Ctx, For, Page, When};
+use super::{
+    back_to, grouped, link, page, segment, tenant_choices, text, when, Ctx, For, Page, When,
+};
 use crate::{
     auth::Actor,
     error::ApiError,
     rbac::Permission,
-    routes::{domains, policies, tenants},
+    routes::{domains, mailboxes, policies, setup, tenants},
     state::AppState,
 };
 use askama::Template;
@@ -34,7 +36,7 @@ impl At {
         }
     }
 
-    fn tenant(&self) -> domains::Tenant {
+    pub fn tenant(&self) -> domains::Tenant {
         domains::Tenant {
             tenant: text(&Some(self.tenant.clone())),
         }
@@ -411,6 +413,19 @@ pub struct RouteForm {
     /// One host per line.
     pub mailbox_hosts: String,
     pub tls_cert_name: String,
+    /// Edge Transport servers, one per line.
+    pub edge_hosts: String,
+    /// Exchange Online's host name, for a hybrid organisation.
+    pub exchange_online: String,
+    /// Certificate pins, one per line.
+    pub tls_pins: String,
+}
+
+/// One item per line, or separated by commas or spaces.
+fn lines(text: &str) -> Vec<&str> {
+    text.split(['\n', '\r', ',', ' '])
+        .filter(|item| !item.is_empty())
+        .collect()
 }
 
 impl RouteForm {
@@ -436,9 +451,18 @@ impl RouteForm {
             version,
             mailbox_hosts,
             tls_cert_name,
+            exchange_edge,
+            tls_pins,
             ..
         }) = &route.platform
         {
+            form.next_hop = String::new();
+            form.exchange_online = route.exchange_online().unwrap_or_default().into();
+            if let Some(edge) = exchange_edge {
+                form.edge_hosts = edge.edge_hosts.join("\n");
+            }
+            let pins: Vec<String> = tls_pins.iter().map(ToString::to_string).collect();
+            form.tls_pins = pins.join("\n");
             form.exchange_version = match version {
                 ExchangeVersion::Ex2016 => "2016",
                 ExchangeVersion::Ex2019 => "2019",
@@ -463,18 +487,35 @@ impl RouteForm {
             fields.insert("mailbox_platform".into(), self.platform.clone().into());
         }
         if self.platform == "exchange_onprem" {
-            let hosts: Vec<&str> = self
-                .mailbox_hosts
-                .split(['\n', ',', ' '])
-                .map(str::trim)
-                .filter(|host| !host.is_empty())
-                .collect();
             fields.insert(
                 "exchange_version".into(),
                 self.exchange_version.clone().into(),
             );
-            fields.insert("mailbox_hosts".into(), hosts.into());
+            fields.insert("mailbox_hosts".into(), lines(&self.mailbox_hosts).into());
             fields.insert("tls_cert_name".into(), self.tls_cert_name.trim().into());
+            let edge = lines(&self.edge_hosts);
+            let pins = lines(&self.tls_pins);
+            let online = self.exchange_online.trim();
+            for (name, value) in [
+                (
+                    "exchange_edge",
+                    (!edge.is_empty()).then(|| serde_json::json!({ "edge_hosts": edge })),
+                ),
+                ("tls_pins", (!pins.is_empty()).then(|| pins.into())),
+                (
+                    "exchange_online",
+                    (!online.is_empty()).then(|| online.into()),
+                ),
+            ] {
+                match value {
+                    Some(value) => fields.insert(name.into(), value),
+                    None => fields.remove(name),
+                };
+            }
+            // Pins replace the check against a CA file.
+            if fields.contains_key("tls_pins") {
+                fields.remove("ca_file");
+            }
         } else {
             fields.insert("next_hop".into(), self.next_hop.trim().into());
         }
@@ -500,6 +541,12 @@ struct DomainPage {
     can_write: bool,
     path: String,
     gateway: String,
+    /// The connector scripts, for platforms that have some.
+    setup: Option<String>,
+    /// Its servers can be checked.
+    exchange: bool,
+    check: Option<setup::Check>,
+    servers: Vec<super::watch::ServerLine>,
 }
 
 pub async fn domain(
@@ -508,13 +555,31 @@ pub async fn domain(
     Path(domain): Path<String>,
     Query(at): Query<At>,
 ) -> Page {
-    let info = domains::one(&state, &actor, &at.tenant(), &domain)
+    show_domain(&state, &actor, &domain, &at, None).await
+}
+
+/// The domain's page, with the result of a server check when there is one.
+pub async fn show_domain(
+    state: &AppState,
+    actor: &Actor,
+    domain: &str,
+    at: &At,
+    check: Option<setup::Check>,
+) -> Page {
+    let info = domains::one(state, actor, &at.tenant(), domain)
         .await
-        .on(&actor)?;
+        .on(actor)?;
+    let form = RouteForm::from_route(info.route.as_ref(), info.tenant_id.as_deref().unwrap_or(""));
+    let scripted = matches!(
+        info.route
+            .as_ref()
+            .and_then(|route| route.platform.as_ref()),
+        Some(MailboxPlatform::ExchangeOnPrem { .. } | MailboxPlatform::M365)
+    );
     let (label, kind) = domain_state(&info);
     let tenant = info.tenant_id.clone().unwrap_or_default();
     Ok(page(&DomainPage {
-        ctx: Ctx::new(&actor, info.domain.clone(), "/domains").done(at.done.as_deref()),
+        ctx: Ctx::new(actor, info.domain.clone(), "/domains").done(at.done.as_deref()),
         state: label,
         kind,
         managed: info.source == "file",
@@ -523,10 +588,23 @@ pub async fn domain(
         verified: info.verified_at.map(when),
         active: info.active,
         route: info.route.as_ref().map(route_text),
-        form: RouteForm::from_route(info.route.as_ref(), &tenant),
         can_write: actor.can(Permission::DomainsWrite) && info.source == "admin",
         path: format!("/domains/{}", segment(&info.domain)),
         gateway: state.cfg.gateway.hostname.clone(),
+        setup: scripted.then(|| {
+            link(
+                &format!("/domains/{}/setup", segment(&info.domain)),
+                &[("tenant", &tenant)],
+            )
+        }),
+        exchange: form.platform == "exchange_onprem" && info.route.is_some(),
+        servers: check
+            .iter()
+            .flat_map(|check| check.servers.iter().cloned())
+            .map(super::watch::server_line)
+            .collect(),
+        check,
+        form,
         domain: info.domain,
         tenant,
     }))
@@ -695,6 +773,33 @@ struct TenantPage {
     platform: bool,
     own: bool,
     created: When,
+    mailboxes: mailboxes::Mailboxes,
+    sources: Vec<SourceLine>,
+    syncs: Vec<SyncLine>,
+    can_sync: bool,
+    export_command: &'static str,
+    journaled: bool,
+}
+
+struct SourceLine {
+    name: String,
+    addresses: String,
+    at: When,
+}
+
+struct SyncLine {
+    source: &'static str,
+    error: String,
+}
+
+pub fn platform_label(id: &str) -> &'static str {
+    match id {
+        "m365" => "Microsoft 365",
+        "google_workspace" => "Google Workspace",
+        "exchange_ews" => "Exchange Server",
+        "csv" => "Imported file",
+        _ => "Other",
+    }
 }
 
 pub async fn tenant(
@@ -705,7 +810,34 @@ pub async fn tenant(
 ) -> Page {
     let tenant = tenants::one(&state, &actor, &id).await.on(&actor)?;
     let look = tenants::look(&state, &actor, &id).await.on(&actor)?;
+    let mailboxes = mailboxes::look(&state, &actor, &id).await.on(&actor)?;
+    let journaled = state
+        .cfg
+        .live()
+        .tenant(&tenant.id)
+        .is_some_and(|tenant| tenant.journal_address.is_some());
     Ok(page(&TenantPage {
+        sources: mailboxes
+            .recipients
+            .iter()
+            .map(|source| SourceLine {
+                name: platform_label(&source.name).into(),
+                addresses: grouped(source.addresses as i64),
+                at: when(source.updated_at),
+            })
+            .collect(),
+        syncs: mailboxes
+            .syncs
+            .iter()
+            .map(|sync| SyncLine {
+                source: platform_label(&sync.source),
+                error: sync.error.clone(),
+            })
+            .collect(),
+        can_sync: mailboxes.platforms.iter().any(|platform| platform.syncs),
+        mailboxes,
+        export_command: crate::onboarding::exchange::RECIPIENT_EXPORT_COMMAND,
+        journaled,
         ctx: Ctx::new(&actor, tenant.name.clone(), "/tenants").done(at.done.as_deref()),
         networks: tenant.trusted_cidrs.join("\n"),
         has_logo: look.branding.logo.is_some(),

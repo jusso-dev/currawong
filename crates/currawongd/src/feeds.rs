@@ -15,6 +15,17 @@ use currawong_store::State;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+#[async_trait::async_trait]
+impl currawong_admin::state::FeedImport for ThreatIntel {
+    async fn import(&self, name: &str) -> Result<usize, String> {
+        match ThreatIntel::import(self, name).await {
+            Some(Ok(done)) => Ok(done.indicators),
+            Some(Err(err)) => Err(err.to_string()),
+            None => Err("it is not configured".into()),
+        }
+    }
+}
+
 /// Matches kept on one report. More add nothing to the decision.
 const MAX_MATCHES: usize = 50;
 

@@ -4,12 +4,17 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{admin, Admin, Browser};
+use common::{admin_with, probed, Admin, Browser};
 use currawong_admin::routes;
-use currawong_core::config::DomainRoute;
+use currawong_core::{
+    config::{DomainRoute, M365Config},
+    Direction, MessageId,
+};
+use currawong_integrations::credentials::m365_secret;
 use currawong_quarantine::{ListQuery, Principal, Role};
+use currawong_smtp::exchange_health::{FlowHealth, HostHealth};
 use currawong_store::{
-    AuditEntry, AuditQuery, Branding, MessageQuery, Recipient, Scope, TenantKind,
+    AuditEntry, AuditQuery, Branding, MessageQuery, NewMessage, Recipient, Scope, TenantKind,
 };
 
 const MARK: &str = "BRAVO";
@@ -23,7 +28,20 @@ struct World {
 }
 
 async fn world() -> World {
-    let admin = admin().await;
+    let admin = admin_with(|cfg| {
+        cfg.mailboxes.m365 = vec![M365Config {
+            tenant: "bravo".into(),
+            directory_id: "bravo-directory".into(),
+            client_id: format!("{MARK}-client"),
+            client_secret_file: None,
+            sync_directory: true,
+            vip_group: None,
+            login_url: "https://login.example".into(),
+            graph_url: "https://graph.example".into(),
+            ca_file: None,
+        }];
+    })
+    .await;
     for (id, kind, parent) in [
         ("msp-a", TenantKind::Msp, None),
         ("msp-b", TenantKind::Msp, None),
@@ -43,6 +61,35 @@ async fn world() -> World {
         "ceo@bravo.example",
         &format!("{MARK} merger"),
     );
+    admin.board.set_hosts(vec![HostHealth {
+        tenant_id: Some("bravo".into()),
+        domain: "bravo-secret.example".into(),
+        checked_at: 0,
+        result: probed(&format!("{MARK}-exchange"), Some("it is down")),
+    }]);
+    admin.board.set_flows(vec![FlowHealth {
+        tenant_id: "bravo".into(),
+        direction: Direction::Inbound,
+        last: None,
+        stalled: true,
+    }]);
+    store
+        .messages
+        .record(&NewMessage {
+            id: &MessageId("01TRIALBRAVO".into()),
+            tenant_id: Some("bravo"),
+            direction: Direction::Inbound,
+            mail_from: "sender@outside.example",
+            recipients: &["ceo@bravo.example".into()],
+            subject: &format!("{MARK} trial"),
+            internet_message_id: "<t@outside.example>",
+            verdict: "quarantine",
+            reason: "malware",
+            monitor: true,
+            score: None,
+            received_at: time::OffsetDateTime::now_utc().unix_timestamp() - 5,
+        })
+        .unwrap();
     let held = admin
         .hold(
             "01ARZ3NDEKTSV4RRFFQ69G5FB1",
@@ -149,10 +196,14 @@ impl World {
             "policies" => "BRAVO-policy",
             "domains" => "bravo-secret.example",
             "me" | "account" => "not-a-token",
+            "feeds" => "nothing",
             other if !path.contains('{') => other,
             other => panic!("say which of bravo's ids {path} takes ({other})"),
         };
-        path.replace("{id}", id).replace("{domain}", id)
+        path.replace("{id}", id)
+            .replace("{domain}", id)
+            .replace("{name}", id)
+            .replace("{platform}", "m365")
     }
 
     /// Everything of bravo's that a write could change.
@@ -164,7 +215,7 @@ impl World {
         )
         .unwrap();
         format!(
-            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
             store.tenants.get("bravo").unwrap(),
             store.tenants.domains(&bravo).unwrap(),
             store.branding.own("bravo").unwrap(),
@@ -186,7 +237,13 @@ impl World {
                 )
                 .unwrap(),
             policies.list(Some("bravo")).unwrap(),
-            self.admin.changes.0.lock().unwrap(),
+            store.recipients.list(&bravo, 100).unwrap(),
+            store.secrets.exists(&m365_secret("bravo")).unwrap(),
+            self.admin
+                .state
+                .remediator
+                .jobs(&bravo, None, None, 100)
+                .unwrap(),
         )
     }
 }
@@ -201,6 +258,14 @@ fn body(path: &str) -> String {
         }
         Some("tenants") => r#"{"id":"new","name":"New","parent_id":"msp-b"}"#,
         Some("me/tokens") => r#"{"name":"t","days":1}"#,
+        Some("removals") => {
+            r#"{"sender":"sender@outside.example","tenant":"bravo","reason":"because"}"#
+        }
+        Some(path) if path.ends_with("/bypass") => r#"{"output":"","gateway_ips":"203.0.113.1"}"#,
+        Some(path) if path.ends_with("/secret") => r#"{"secret":"taken"}"#,
+        Some(path) if path.ends_with("/recipients") => {
+            return "Address\nnew@bravo-secret.example\n".into()
+        }
         Some("policy-pack") => return "[[policy]]\nid = \"x\"\nscope = \"tenant\"\n".into(),
         Some(path) if path.starts_with("policies/") => {
             r#"{"id":"BRAVO-policy","scope":"tenant","actions":["deliver"]}"#
@@ -215,8 +280,11 @@ fn body(path: &str) -> String {
         None if path.ends_with("/branding") => {
             return "--b\r\nContent-Disposition: form-data; name=\"display_name\"\r\n\r\nTaken\r\n--b--\r\n".into()
         }
+        None if path.ends_with("/recipients") => {
+            return "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"r.csv\"\r\n\r\nnew@bravo-secret.example\r\n--b--\r\n".into()
+        }
         None => {
-            return "reason=because&name=Taken&email=new%40bravo.example&role=end_user&tenant_id=bravo\
+            return "sender=sender%40outside.example&secret=taken&gateway_ips=203.0.113.1&reason=because&name=Taken&email=new%40bravo.example&role=end_user&tenant_id=bravo\
                     &tenant=bravo&domain=new.example&id=BRAVO-policy&was=BRAVO-policy&parent_id=msp-b\
                     &platform=smtp&next_hop=evil.example&suspended=1&disabled=1&days=1\
                     &toml=id%3D%22BRAVO-policy%22%0Ascope%3D%22tenant%22\

@@ -1,15 +1,18 @@
 //! The admin server, and the `currawongd admin` commands that work without it.
+use crate::{exchange::Probers, ThreatIntel};
 use currawong_admin::{
     auth::users::{normalise_email, valid_email, Lifetimes, NewUser, UserStore},
     rbac::parse_role,
     routes::users::one_time_password,
     server::{self, Acceptor},
-    state::{AppState, Parts, TxtLookup},
+    state::{AppState, FeedImport, Parts, TxtLookup},
 };
-use currawong_core::{config::Config, VerdictSink};
+use currawong_core::config::Config;
+use currawong_integrations::{directory_sync::DirectorySync, remediation::Remediator};
 use currawong_quarantine::{QuarantineStore, Role};
 use currawong_smtp::{
     dns::{DnsLookup, HickoryDns},
+    exchange_health::HealthBoard,
     tls::TlsManager,
 };
 use currawong_spool::Spool;
@@ -46,7 +49,11 @@ pub struct AdminParts {
     pub quarantine: QuarantineStore,
     pub spool: Arc<Spool>,
     pub tls: Option<Arc<TlsManager>>,
-    pub verdicts: Option<Arc<dyn VerdictSink>>,
+    pub remediator: Arc<Remediator>,
+    pub directory: Arc<DirectorySync>,
+    /// Empty when the scheduled Exchange checks are off.
+    pub exchange: HealthBoard,
+    pub feeds: Option<Arc<ThreatIntel>>,
 }
 
 /// Bind `admin.listen` and serve until shutdown. Does nothing when
@@ -61,14 +68,19 @@ pub async fn start(parts: AdminParts, shutdown: CancellationToken) -> Result<(),
         (true, Some(tls)) => Some(Arc::new(move || tls.acceptor().as_ref().clone())),
         (true, None) => return Err("admin.tls is on and the gateway has no certificate".into()),
     };
+    let dns = HickoryDns::system().map_err(|err| err.to_string())?;
+    let probers = Probers::new(&parts.cfg, Arc::new(dns));
     let app = AppState::new(Parts {
         cfg: parts.cfg,
         store: parts.state,
         quarantine: parts.quarantine,
         spool: parts.spool,
         dns: Arc::new(Txt(HickoryDns::system().map_err(|err| err.to_string())?)),
-        verdicts: parts.verdicts,
-        route_check: None,
+        remediator: parts.remediator,
+        directory: parts.directory,
+        exchange: parts.exchange,
+        feeds: parts.feeds.map(|feeds| feeds as Arc<dyn FeedImport>),
+        route_check: Some(Arc::new(probers)),
     })?;
     if !app
         .users

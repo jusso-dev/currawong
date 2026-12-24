@@ -1,0 +1,3 @@
+{% for script in scripts %}<section class="panel script"><div class="head"><div><h3>{{ script.title }}</h3><p>{{ script.run_on }}</p></div><button type="button" class="small" data-copy="script-{{ script.id }}" hidden>Copy</button></div>
+<pre id="script-{{ script.id }}" tabindex="0">{{ script.text }}</pre></section>
+{% endfor %}

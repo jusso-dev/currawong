@@ -11,6 +11,7 @@ currawong-scan = { path = "../scan" }
 currawong-integrations = { path = "../integrations" }
 currawong-policy = { path = "../policy" }
 currawong-quarantine = { path = "../quarantine" }
+currawong-smtp = { path = "../smtp" }
 currawong-spool = { path = "../spool" }
 currawong-store = { path = "../store" }
 argon2 = { workspace = true }
@@ -45,7 +46,6 @@ thiserror = { workspace = true }
 [dev-dependencies]
 rcgen = { workspace = true }
 rustls = { workspace = true }
-currawong-store = { path = "../store" }
 tempfile = { workspace = true }
 tower = { workspace = true }
 mail-parser = { workspace = true }

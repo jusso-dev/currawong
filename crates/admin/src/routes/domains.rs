@@ -36,6 +36,9 @@ pub struct DomainInfo {
     /// Where mail is delivered, with the fields of `[[domains.routes]]`.
     #[schema(value_type = Option<Object>)]
     pub route: Option<DomainRoute>,
+    /// The gateway's operator set the route, so it may lead to a private
+    /// address.
+    pub route_vetted: bool,
 }
 
 impl From<Domain> for DomainInfo {
@@ -49,6 +52,7 @@ impl From<Domain> for DomainInfo {
             verified_at: domain.verified_at,
             active: domain.active,
             route: domain.route,
+            route_vetted: domain.route_vetted,
         }
     }
 }
@@ -94,6 +98,7 @@ pub async fn all(state: &AppState, scope: Scope) -> Result<Vec<DomainInfo>, ApiE
                     verified_at: None,
                     active: live.accepts(&domain),
                     route: cfg.domains.route_for(&domain).cloned(),
+                    route_vetted: true,
                     domain,
                 })
                 .filter(|info| scope.allows(info.tenant_id.as_deref()))
@@ -274,12 +279,12 @@ pub async fn switch(
     let (tenant, claim) = claimed(state, actor, at, domain).await?;
     if active && claim.verified_at.is_some() {
         if let (Some(check), Some(route)) = (&state.route_check, &claim.route) {
-            let report = check.check(route).await;
-            if !report.ok {
+            let found = check.check(route, claim.route_vetted).await;
+            if let Some(found) = found.filter(|found| !found.passed) {
                 return Err(ApiError::Conflict(format!(
                     "{} was not activated. {}",
                     claim.domain,
-                    report.problems().join(" ")
+                    found.messages.join(" ")
                 )));
             }
         }

@@ -1,6 +1,6 @@
 {% extends "ui/base.html" %}
 {% block main %}
-<div class="head"><h1>Messages</h1></div>
+<div class="head"><h1>Messages</h1><a href="/removals">Remove delivered mail</a></div>
 <form class="filters" method="get" action="/messages" role="search" hx-get="/messages" hx-target="#results" hx-select="#results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change, input delay:400ms from:find input[type=text]">
 <div><label for="f-sender">Sender</label><input id="f-sender" type="text" name="sender" value="{{ search.sender }}" autocomplete="off"></div>
 <div><label for="f-recipient">Recipient</label><input id="f-recipient" type="text" name="recipient" value="{{ search.recipient }}" autocomplete="off"></div>

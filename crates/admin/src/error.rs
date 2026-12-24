@@ -5,6 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use currawong_integrations::feeds::FeedError;
 use currawong_policy::PolicyError;
 use currawong_quarantine::QuarantineError;
 use currawong_store::{StoreError, TenantError};
@@ -100,6 +101,12 @@ impl IntoResponse for ApiError {
 
 impl From<StoreError> for ApiError {
     fn from(err: StoreError) -> Self {
+        Self::internal(err)
+    }
+}
+
+impl From<FeedError> for ApiError {
+    fn from(err: FeedError) -> Self {
         Self::internal(err)
     }
 }

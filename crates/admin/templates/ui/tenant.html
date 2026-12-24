@@ -19,6 +19,30 @@
 {% if has_logo && !inherited %}<div class="check"><input id="remove_logo" type="checkbox" name="remove_logo" value="1"><label for="remove_logo">Remove the logo</label></div>{% endif %}
 {% if can_brand %}<div class="buttons"><button class="main">Save branding</button></div>{% endif %}</fieldset></form>
 </div>
+<div class="two">
+<section class="panel fields"><h2>Mailbox access</h2>
+<p class="hint">Lets Currawong remove delivered mail and read who works here. Accounts are set in the gateway's configuration file; their secrets are entered here, sealed, and never shown again.</p>
+{% if mailboxes.platforms.is_empty() %}<p>No mailbox platform is configured for this tenant.</p>{% endif %}
+{% for platform in mailboxes.platforms %}<div class="fields"><h3>{{ crate::routes::ui::manage::platform_label(&platform.id) }} <span class="tag {% if platform.secret == "missing" %}wait{% else %}good{% endif %}">{% if platform.secret == "missing" %}Secret needed{% else if platform.secret == "file" %}Secret in a file{% else %}Secret saved{% endif %}</span></h3>
+<p class="hint wrap">Signs in as {{ platform.account }}</p>
+{% if can_brand && platform.secret != "file" %}<details{% if platform.secret == "missing" %} open{% endif %}><summary>{% if platform.secret == "missing" %}Enter the secret{% else %}Replace the secret{% endif %}</summary>
+<form class="fields" method="post" action="/tenants/{{ tenant.id }}/mailboxes/{{ platform.id }}/secret" autocomplete="off"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+{% if platform.id == "google_workspace" %}<div><label for="s-{{ platform.id }}">Service account key</label><textarea id="s-{{ platform.id }}" class="code" name="secret" rows="4" spellcheck="false" required></textarea><p class="hint">The whole JSON file.</p></div>
+{% else %}<div><label for="s-{{ platform.id }}">{% if platform.id == "m365" %}Client secret{% else %}Password{% endif %}</label><input id="s-{{ platform.id }}" type="password" name="secret" autocomplete="new-password" required></div>{% endif %}
+<div class="buttons"><button>Save secret</button></div></form></details>{% endif %}</div>
+{% endfor %}</section>
+<section class="panel fields"><h2>Recipients</h2>
+<p class="hint">{% if mailboxes.validated %}Mail to addresses that are not listed is refused.{% else %}Unknown addresses are accepted, because <code>recipients.validate</code> is off.{% endif %}</p>
+{% if sources.is_empty() %}<p>No addresses are known yet.</p>{% else %}<ul class="plain">{% for source in sources %}<li>{{ source.name }}: {{ source.addresses }} addresses <span class="hint"><time datetime="{{ source.at.iso }}">{{ source.at.text }}</time></span></li>{% endfor %}</ul>{% endif %}
+{% for sync in syncs %}{% if !sync.error.is_empty() %}<div class="note bad"><p>The last read of {{ sync.source }} failed: {{ sync.error }}</p></div>{% endif %}{% endfor %}
+{% if can_brand %}{% if can_sync %}<form method="post" action="/tenants/{{ tenant.id }}/mailboxes/sync"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button>Read the directory now</button></form>{% endif %}
+<details><summary>Import a file</summary><form class="fields" method="post" action="/tenants/{{ tenant.id }}/recipients" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+<p class="hint">Replaces the last import. For Exchange, run this in the Exchange Management Shell and choose the file it writes:</p>
+<div class="copy"><code id="export-command">{{ export_command }}</code><button type="button" class="small" data-copy="export-command" hidden>Copy</button></div>
+<div><label for="file">CSV file</label><input id="file" type="file" name="file" accept=".csv,.txt,text/csv" required><p class="hint">Up to 10 MB.</p></div>
+<div class="buttons"><button>Import</button></div></form></details>{% endif %}
+{% if journaled %}<p><a href="/tenants/{{ tenant.id }}/journal">Set up a trial through journaling</a></p>{% endif %}</section>
+</div>
 {% if can_write && !own && !tenant.managed %}<form method="post" action="/tenants/{{ tenant.id }}/delete" data-confirm="Delete this tenant?"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="danger">Delete tenant</button></form>{% endif %}
 </div>
 {% endblock %}

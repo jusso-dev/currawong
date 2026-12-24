@@ -213,6 +213,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     if let Some(intel) = &intel {
         intel.spawn(&shutdown).await;
     }
+    let board = exchange.as_ref().map(|m| m.board()).unwrap_or_default();
     if let Some(monitor) = exchange {
         monitor.spawn(shutdown.clone());
     }
@@ -330,7 +331,10 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             quarantine: quarantine.clone(),
             spool: Arc::clone(&spool),
             tls: tls.clone(),
-            verdicts: None,
+            remediator: Arc::clone(&remediation.remediator),
+            directory: Arc::clone(&remediation.directory),
+            exchange: board,
+            feeds: intel.clone(),
         },
         shutdown.clone(),
     )
@@ -388,8 +392,8 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             match pipeline.reload_policies().await {
                 Ok(true) => {
                     tracing::info!("policies reloaded");
-                    // No admin API yet: the policy files or database changed.
-                    // TODO: emit the admin user once the admin API exists.
+                    // Who changed them, when it was the admin API, is in the
+                    // audit log.
                     currawong_integrations::export::emit(
                         currawong_integrations::export::Event::new(
                             None,

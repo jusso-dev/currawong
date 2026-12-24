@@ -18,12 +18,16 @@ pub mod account;
 pub mod audit;
 pub mod click;
 pub mod domains;
+pub mod health;
+pub mod mailboxes;
 pub mod messages;
 pub mod policies;
 pub mod portal;
 pub mod quarantine;
+pub mod removals;
 pub mod reports;
 pub mod settings;
+pub mod setup;
 pub mod tenants;
 pub mod ui;
 pub mod users;
@@ -77,6 +81,8 @@ pub fn api() -> Vec<Route> {
         get "/api/v1/messages" MessagesRead messages::list;
         get "/api/v1/messages/{id}" MessagesRead messages::get;
         post "/api/v1/messages/{id}/remove" MessagesRemove messages::remove;
+        get "/api/v1/removals" MessagesRead removals::list;
+        post "/api/v1/removals" MessagesRemove removals::create;
 
         get "/api/v1/quarantine" QuarantineRead quarantine::list;
         get "/api/v1/quarantine/{id}" QuarantineRead quarantine::get;
@@ -98,6 +104,9 @@ pub fn api() -> Vec<Route> {
         put "/api/v1/domains/{domain}/route" DomainsWrite domains::set_route;
         post "/api/v1/domains/{domain}/activate" DomainsWrite domains::activate;
         post "/api/v1/domains/{domain}/deactivate" DomainsWrite domains::deactivate;
+        get "/api/v1/domains/{domain}/setup" DomainsRead setup::get;
+        post "/api/v1/domains/{domain}/check" DomainsWrite setup::check_now;
+        post "/api/v1/domains/{domain}/bypass" DomainsWrite setup::check_pasted;
 
         get "/api/v1/users" UsersRead users::list;
         post "/api/v1/users" UsersWrite users::create;
@@ -114,9 +123,18 @@ pub fn api() -> Vec<Route> {
         get "/api/v1/tenants/{id}/branding" TenantsRead tenants::branding;
         put "/api/v1/tenants/{id}/branding" TenantSettings tenants::set_branding;
         put "/api/v1/tenants/{id}/branding/logo" TenantSettings tenants::set_logo;
+        get "/api/v1/tenants/{id}/mailboxes" TenantsRead mailboxes::get;
+        put "/api/v1/tenants/{id}/mailboxes/{platform}/secret" TenantSettings mailboxes::put_secret;
+        post "/api/v1/tenants/{id}/mailboxes/sync" TenantSettings mailboxes::sync_now;
+        put "/api/v1/tenants/{id}/recipients" TenantSettings mailboxes::put_recipients;
+        get "/api/v1/tenants/{id}/journal" TenantsRead setup::journal;
 
         get "/api/v1/reports/usage" ReportsRead reports::usage;
         get "/api/v1/reports/summary" ReportsRead reports::summary;
+        get "/api/v1/reports/trial" ReportsRead reports::trial;
+
+        get "/api/v1/health" DomainsRead health::get;
+        post "/api/v1/feeds/{name}/import" PlatformWrite health::import;
 
         get "/api/v1/audit" AuditRead audit::list;
         get "/api/v1/audit/verify" PlatformRead audit::verify;

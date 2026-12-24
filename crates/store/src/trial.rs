@@ -17,7 +17,7 @@ const MESSAGE: &str = "COALESCE(NULLIF(internet_message_id, ''), id)";
 /// Verdicts that enforcing would have acted on.
 const THREAT: &str = "verdict NOT IN ('deliver', 'defer', 'unreadable')";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct TrialReport {
     /// Unix seconds, both ends included.
     pub since: i64,
@@ -35,7 +35,8 @@ pub struct TrialReport {
     pub examples: Vec<Example>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[schema(as = TrialVerdictCount)]
 pub struct VerdictCount {
     /// The would-be verdict.
     pub verdict: String,
@@ -45,21 +46,21 @@ pub struct VerdictCount {
     pub recipients: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ThreatCount {
     /// Policy id or floor rule, for example `malware`.
     pub reason: String,
     pub messages: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct TargetCount {
     pub recipient: String,
     pub messages: u64,
 }
 
 /// The sender and subject are all it shows of the message.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Example {
     pub reason: String,
     pub verdict: String,
