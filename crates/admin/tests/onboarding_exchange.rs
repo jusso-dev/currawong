@@ -102,7 +102,7 @@ fn onboarding_exchange_partner_matches_golden() {
     assert_no_placeholders(&scripts);
     check_golden("partner", &scripts);
     // The issue's cmdlets, with the tenant's values.
-    assert!(scripts.receive.contains("New-ReceiveConnector -Name \"Currawong Inbound\" -Server EXCH02 -TransportRole FrontendTransport -Usage Partner -Bindings 0.0.0.0:25 -RemoteIPRanges 203.0.113.10,203.0.113.11 -RequireTLS $true -AuthMechanism Tls -PermissionGroups Partners"));
+    assert!(scripts.receive.contains("New-ReceiveConnector -Name \"Currawong Inbound\" -Server EXCH02 -TransportRole FrontendTransport -Usage Partner -Bindings \"0.0.0.0:25\",\"[::]:25\" -RemoteIPRanges 203.0.113.10,203.0.113.11 -RequireTLS $true -AuthMechanism Tls -PermissionGroups Partners"));
     assert!(scripts.send.contains("-SourceTransportServers EXCH01,EXCH02 -SmartHosts gw.currawong.example -SmartHostAuthMechanism None"));
     assert!(scripts.send.contains("-Port 25"));
     assert!(scripts
@@ -219,6 +219,8 @@ fn onboarding_exchange_wizard_defaults_come_from_config() {
             ca_file: None,
             client_cert: None,
             client_key: None,
+            exchange_edge: None,
+            tls_pins: Vec::new(),
         }),
     });
     let mut wizard = ExchangeOnboarding::from_config(&cfg, "agency.example").unwrap();

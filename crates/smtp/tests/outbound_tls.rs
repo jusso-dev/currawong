@@ -811,6 +811,8 @@ async fn exchange_setup(hosts: &[String], ca_pem: Option<&str>) -> Setup {
             ca_file,
             client_cert: None,
             client_key: None,
+            exchange_edge: None,
+            tls_pins: Vec::new(),
         }),
     });
     setup

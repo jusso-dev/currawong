@@ -1,0 +1,10 @@
+# Currawong inbound Receive connector for {{ c.version }} Edge Transport.
+# Run in the Exchange Management Shell on each Edge Transport server
+# ({{ c.source_servers }}): an Edge server keeps its own Receive connectors, and
+# EdgeSync does not copy them. It is safe to run again. Only Currawong
+# ({{ c.remote_ips }}) may use the connector, over TLS.
+$name = "$env:COMPUTERNAME\Currawong Inbound"
+if (-not (Get-ReceiveConnector $name -ErrorAction SilentlyContinue)) {
+    New-ReceiveConnector -Name "Currawong Inbound" -Usage Custom -Bindings "0.0.0.0:25","[::]:25" -RemoteIPRanges {{ c.remote_ips }} -PermissionGroups AnonymousUsers,Partners -AuthMechanism Tls -RequireTLS $true -MaxMessageSize {{ c.size }}
+}
+Set-ReceiveConnector $name -Bindings "0.0.0.0:25","[::]:25" -RequireTLS $true -AuthMechanism Tls -PermissionGroups AnonymousUsers,Partners -RemoteIPRanges {{ c.remote_ips }} -MaxMessageSize {{ c.size }} -ProtocolLoggingLevel Verbose

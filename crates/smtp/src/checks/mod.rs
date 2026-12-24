@@ -1,11 +1,13 @@
 //! Cheap pre-DATA checks. Each one can be left unset to disable it.
 //! The session skips them for trusted tenant networks and authenticated
 //! submission; `allow_cidrs` skips them for listed networks.
+mod callout;
 mod dnsbl;
 mod greylist;
 mod ratelimit;
 mod reputation;
 
+pub use callout::CalloutVerifier;
 pub use dnsbl::DnsblCheck;
 pub use greylist::{GreylistCheck, GreylistDecision};
 pub use ratelimit::RateLimitCheck;

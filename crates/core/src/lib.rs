@@ -1,6 +1,7 @@
 //! Shared types for Currawong: identifiers, verdicts, configuration and reports.
 pub mod config;
 pub mod content;
+pub mod csv;
 pub mod directory;
 pub mod remediation;
 pub mod report;

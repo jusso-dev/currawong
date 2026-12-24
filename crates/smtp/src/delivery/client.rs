@@ -10,7 +10,7 @@ use tokio::{
     net::TcpStream,
     time::timeout,
 };
-use tokio_rustls::TlsConnector;
+use tokio_rustls::{client::TlsStream, TlsConnector};
 
 /// RFC 5321 section 4.5.3.2 timeouts, connect excepted.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -115,7 +115,7 @@ pub async fn send<S>(
     stream: S,
     tx: &Transaction<'_>,
     tls: Option<&Starttls>,
-) -> Result<Vec<(String, DeliveryOutcome)>, HostFailure>
+) -> Result<Sent, HostFailure>
 where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -129,14 +129,13 @@ async fn send_inner<S>(
     mut conn: BufReader<S>,
     tx: &Transaction<'_>,
     tls: Option<&Starttls>,
-) -> Result<Vec<(String, DeliveryOutcome)>, HostFailure>
+) -> Result<Sent, HostFailure>
 where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {
     let greeting = read_reply_timed(&mut conn, COMMAND_TIMEOUT).await?;
     expect_2xx(&greeting, "greeting")?;
-    let ehlo = command(&mut conn, &format!("EHLO {}\r\n", tx.helo)).await?;
-    expect_2xx(&ehlo, "EHLO")?;
+    let ehlo = ehlo(&mut conn, tx.helo, "EHLO").await?;
     let Some(starttls) = tls else {
         return finish(conn, tx, false).await;
     };
@@ -164,6 +163,33 @@ where
         cleartext_fallback(starttls, "starttls_refused", &reason);
         return finish(conn, tx, false).await;
     }
+    let conn = handshake(conn, tx.helo, starttls).await?;
+    finish(conn, tx, true).await
+}
+
+pub(crate) async fn ehlo<S>(
+    conn: &mut BufReader<S>,
+    helo: &str,
+    stage: &str,
+) -> Result<Reply, HostFailure>
+where
+    S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let reply = command(conn, &format!("EHLO {helo}\r\n")).await?;
+    expect_2xx(&reply, stage)?;
+    Ok(reply)
+}
+
+/// The TLS handshake once the server has said 220 to STARTTLS, and the EHLO
+/// that follows it.
+pub(crate) async fn handshake<S>(
+    conn: BufReader<S>,
+    helo: &str,
+    starttls: &Starttls,
+) -> Result<BufReader<TlsStream<S>>, HostFailure>
+where
+    S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
+{
     // Bytes already buffered arrived before TLS; reading them as if they
     // came over TLS is the classic STARTTLS injection.
     if !conn.buffer().is_empty() {
@@ -190,9 +216,8 @@ where
         }
     };
     let mut conn = BufReader::new(stream);
-    let ehlo = command(&mut conn, &format!("EHLO {}\r\n", tx.helo)).await?;
-    expect_2xx(&ehlo, "EHLO after STARTTLS")?;
-    finish(conn, tx, true).await
+    ehlo(&mut conn, helo, "EHLO after STARTTLS").await?;
+    Ok(conn)
 }
 
 /// Every message that leaves without TLS is logged and counted.
@@ -201,7 +226,7 @@ pub fn cleartext_fallback(starttls: &Starttls, reason: &'static str, detail: &st
     metrics::counter!("currawong_delivery_tls_fallback_total", "reason" => reason).increment(1);
 }
 
-fn offers(ehlo: &Reply, keyword: &str) -> bool {
+pub(crate) fn offers(ehlo: &Reply, keyword: &str) -> bool {
     ehlo.lines.iter().skip(1).any(|line| {
         line.split_whitespace()
             .next()
@@ -235,7 +260,7 @@ pub(crate) async fn finish<S>(
     mut conn: BufReader<S>,
     tx: &Transaction<'_>,
     tls: bool,
-) -> Result<Vec<(String, DeliveryOutcome)>, HostFailure>
+) -> Result<Sent, HostFailure>
 where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -245,12 +270,12 @@ where
         format!("<{}>", tx.mail_from)
     } else {
         let detail = "550 5.1.7 bad sender address syntax".to_string();
-        return Ok(all(tx.rcpts, DeliveryOutcome::PermFail(detail)));
+        return Ok(Sent::all(tx.rcpts, DeliveryOutcome::PermFail(detail)));
     };
     let mail = command(&mut conn, &format!("MAIL FROM:{from}\r\n")).await?;
     if mail.code >= 300 {
         quit(&mut conn).await;
-        return Ok(all(tx.rcpts, mail.outcome()));
+        return Ok(Sent::all(tx.rcpts, mail.outcome()));
     }
     let mut results = Vec::with_capacity(tx.rcpts.len());
     let mut accepted = Vec::new();
@@ -270,7 +295,10 @@ where
     }
     if accepted.is_empty() {
         quit(&mut conn).await;
-        return Ok(results);
+        return Ok(Sent {
+            results,
+            put_off: false,
+        });
     }
     let data = command(&mut conn, "DATA\r\n").await?;
     let end = if data.code == 354 {
@@ -293,21 +321,40 @@ where
     } else {
         data
     };
+    let end = end.outcome();
     for index in accepted {
-        results[index].1 = end.outcome();
+        results[index].1 = end.clone();
     }
     quit(&mut conn).await;
-    Ok(results)
+    Ok(Sent {
+        results,
+        put_off: matches!(end, DeliveryOutcome::TempFail(_)),
+    })
 }
 
-fn all(rcpts: &[String], outcome: DeliveryOutcome) -> Vec<(String, DeliveryOutcome)> {
-    rcpts
-        .iter()
-        .map(|rcpt| (rcpt.clone(), outcome.clone()))
-        .collect()
+/// What a server said about each recipient.
+#[derive(Debug)]
+pub struct Sent {
+    pub results: Vec<(String, DeliveryOutcome)>,
+    /// The server put the message itself off, at `MAIL` or `DATA`. It would
+    /// say the same whoever the recipients were, as under back pressure.
+    pub put_off: bool,
 }
 
-fn expect_2xx(reply: &Reply, stage: &str) -> Result<(), HostFailure> {
+impl Sent {
+    /// The server refused the message before any recipient.
+    fn all(rcpts: &[String], outcome: DeliveryOutcome) -> Self {
+        Self {
+            put_off: matches!(outcome, DeliveryOutcome::TempFail(_)),
+            results: rcpts
+                .iter()
+                .map(|rcpt| (rcpt.clone(), outcome.clone()))
+                .collect(),
+        }
+    }
+}
+
+pub(crate) fn expect_2xx(reply: &Reply, stage: &str) -> Result<(), HostFailure> {
     if (200..300).contains(&reply.code) {
         Ok(())
     } else {
@@ -327,7 +374,7 @@ where
     read_reply_timed(conn, COMMAND_TIMEOUT).await
 }
 
-async fn quit<S>(conn: &mut BufReader<S>)
+pub(crate) async fn quit<S>(conn: &mut BufReader<S>)
 where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {

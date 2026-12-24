@@ -6,16 +6,20 @@ mod dsn;
 mod exchange;
 pub mod mta_sts;
 pub mod outbound_tls;
+pub mod pin;
+mod rotation;
 pub mod route;
 
 use crate::{dns::DnsLookup, tlsrpt::TlsRpt};
 pub use dsn::{build_dsn, status_code};
 pub use exchange::check_exchange_tls;
+pub(crate) use exchange::{record, ExchangeTlsCache, ExchangeTlsFiles};
 pub use outbound_tls::OutboundTls;
+pub(crate) use rotation::HostRotation;
 pub use route::{resolve_route, RouteError};
 
 use crate::tlsrpt::{PolicyDetails, PolicyType, ResultType};
-use client::{HostFailure, Starttls, Transaction};
+use client::{HostFailure, Sent, Starttls, Transaction};
 use currawong_core::{
     config::{Config, MailboxPlatform},
     MessageId, TlsRequirement,
@@ -108,6 +112,8 @@ pub struct Deliverer<D: DnsLookup> {
     /// DSNs sent this hour, per sender address and per sender domain.
     dsn_counts: Mutex<HashMap<String, (Instant, u32)>>,
     exchange_tls: exchange::ExchangeTlsCache,
+    /// Turns among each Exchange route's servers.
+    exchange_hosts: HostRotation,
     observer: Option<Arc<dyn DeliveryObserver>>,
 }
 
@@ -118,8 +124,8 @@ enum Plan {
     Sts(Arc<mta_sts::Policy>),
     Opportunistic,
     /// An Exchange on-premises route: STARTTLS required, the certificate
-    /// valid for `name` and trusted by WebPKI or the route's `ca_file`, and
-    /// a client certificate presented when one is configured.
+    /// valid for `name` and trusted by WebPKI, the route's `ca_file` or its
+    /// `tls_pins`, and a client certificate presented when one is configured.
     Exchange {
         name: String,
         files: exchange::ExchangeTlsFiles,
@@ -171,6 +177,7 @@ impl<D: DnsLookup> Deliverer<D> {
             destinations: dashmap::DashMap::new(),
             dsn_counts: Mutex::new(HashMap::new()),
             exchange_tls: exchange::ExchangeTlsCache::default(),
+            exchange_hosts: HostRotation::default(),
             observer: None,
         }
     }
@@ -468,7 +475,7 @@ impl<D: DnsLookup> Deliverer<D> {
                 "4.3.0 delivery shutting down".into(),
             ));
         };
-        let route = match resolve_route(domain, &self.cfg, self.dns.as_ref()).await {
+        let mut route = match resolve_route(domain, &self.cfg, self.dns.as_ref()).await {
             Ok(mut route) => {
                 if route.via_mx {
                     for addr in route.hops.iter_mut().flat_map(|hop| hop.addrs.iter_mut()) {
@@ -480,6 +487,12 @@ impl<D: DnsLookup> Deliverer<D> {
             Err(RouteError::Temp(detail)) => return all(DeliveryOutcome::TempFail(detail)),
             Err(RouteError::Perm(detail)) => return all(DeliveryOutcome::PermFail(detail)),
         };
+        let exchange = matches!(route.platform, Some(MailboxPlatform::ExchangeOnPrem { .. }));
+        if exchange {
+            route.hops = self
+                .exchange_hosts
+                .order(domain, route.hops, |hop| hop.to_string());
+        }
         let report = !message.is_report;
         let sts = match (&self.mta_sts, route.via_mx) {
             (Some(sts), true) => {
@@ -521,10 +534,13 @@ impl<D: DnsLookup> Deliverer<D> {
                     .attempt(domain, hop, *addr, &plan, env.tls, &tx, report)
                     .await
                 {
-                    Ok(results) => {
+                    Ok(sent) => {
+                        if exchange {
+                            self.exchange_hosts.record(&hop.to_string(), !sent.put_off);
+                        }
                         all_permanent = false;
                         remaining.clear();
-                        for (rcpt, outcome) in results {
+                        for (rcpt, outcome) in sent.results {
                             match outcome {
                                 DeliveryOutcome::TempFail(detail) => {
                                     deferred.insert(rcpt.clone(), detail);
@@ -545,6 +561,9 @@ impl<D: DnsLookup> Deliverer<D> {
                         last = failure;
                     }
                 }
+            }
+            if exchange {
+                self.exchange_hosts.record(&hop.to_string(), false);
             }
         }
         for rcpt in remaining {
@@ -691,7 +710,7 @@ impl<D: DnsLookup> Deliverer<D> {
         wanted: TlsRequirement,
         tx: &Transaction<'_>,
         record: bool,
-    ) -> Result<Vec<(String, DeliveryOutcome)>, HostFailure> {
+    ) -> Result<Sent, HostFailure> {
         // A policy's require_tls turns every fallback to clear text off.
         let policy_tls = wanted >= TlsRequirement::Required;
         let server_name = ServerName::try_from(hop.host.clone())
@@ -703,7 +722,9 @@ impl<D: DnsLookup> Deliverer<D> {
                     .exchange_tls
                     .config(&self.tls, files)
                     .await
-                    .map_err(HostFailure::temp)?;
+                    .map_err(HostFailure::temp)?
+                    .config
+                    .clone();
                 let server_name = ServerName::try_from(name.clone()).map_err(|_| {
                     HostFailure::temp(format!("4.7.5 bad tls_cert_name {name} for {domain}"))
                 })?;

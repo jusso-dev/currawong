@@ -1348,6 +1348,7 @@ dependencies = [
  "currawong-dlp",
  "currawong-integrations",
  "currawong-scan",
+ "currawong-store",
  "governor",
  "ipnet",
  "mail-parser",
