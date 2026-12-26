@@ -256,3 +256,100 @@ fn bec_vip_spoof_alone_reaches_the_threshold_and_staff_subdomains_are_internal()
     let (score, _) = reasons(&message("From: x <x@vendor.test>", "nothing to see"));
     assert_eq!(score.to_bits(), 0.0_f64.to_bits(), "no negative zero");
 }
+
+#[test]
+fn bec_payroll_and_html_only_fixtures_score_over_threshold_while_benign_invoice_passes() {
+    let payroll = classifier()
+        .classify_with(
+            &tenant(),
+            &fixture("payroll-bank-change.eml"),
+            "",
+            &[],
+            inbound(),
+        )
+        .bec
+        .unwrap();
+    assert!(payroll.score >= THRESHOLD, "{payroll:?}");
+    assert!(
+        payroll.reasons.contains(&BecReason::DisplayNameSpoof),
+        "{payroll:?}"
+    );
+    assert!(
+        payroll.reasons.contains(&BecReason::PaymentChange),
+        "{payroll:?}"
+    );
+
+    let html = classifier()
+        .classify_with(
+            &tenant(),
+            &fixture("html-only-bank-change.eml"),
+            "",
+            &[],
+            inbound(),
+        )
+        .bec
+        .unwrap();
+    assert!(html.score >= THRESHOLD, "{html:?}");
+    assert!(html.reasons.contains(&BecReason::PaymentChange), "{html:?}");
+    assert!(
+        html.reasons.contains(&BecReason::ReplyToMismatch),
+        "{html:?}"
+    );
+
+    let benign = classifier()
+        .classify_with(
+            &tenant(),
+            &fixture("benign-invoice.eml"),
+            "",
+            &[],
+            inbound(),
+        )
+        .bec
+        .unwrap();
+    assert!(benign.score < THRESHOLD, "{benign:?}");
+    assert!(!benign.reasons.contains(&BecReason::PaymentChange));
+}
+
+#[test]
+fn bec_second_subject_and_worst_reply_to_mismatch_are_used() {
+    let raw = b"From: Accounts <accounts@vendor.test>\r\n\
+Reply-To: billing@other-corp.test, attacker@gmail.com\r\n\
+To: ap@acme.test\r\n\
+Subject: Hello\r\n\
+Subject: Change of bank details\r\n\
+\r\n\
+Please use BSB 062-000 Account 12345678.\r\n";
+    let bec = classifier()
+        .classify_with(&tenant(), raw, "", &[], inbound())
+        .bec
+        .unwrap();
+    assert!(bec.reasons.contains(&BecReason::PaymentChange), "{bec:?}");
+    assert!(
+        bec.explanation
+            .iter()
+            .any(|line| line.contains("free mail")),
+        "{bec:?}"
+    );
+}
+
+#[test]
+fn bec_multipart_alternative_cannot_hide_in_html_behind_plain_stub() {
+    let raw = b"From: Accounts <accounts@vendor.test>\r\n\
+To: ap@acme.test\r\n\
+Subject: Invoice update\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/alternative; boundary=b\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/plain\r\n\
+\r\n\
+Please view this message in an HTML mail client.\r\n\
+--b\r\n\
+Content-Type: text/html\r\n\
+\r\n\
+<p>Please update our bank details. New BSB 062-000, Account number 12345678.</p>\r\n\
+--b--\r\n";
+    let (score, found) = reasons(raw);
+    assert!(found.contains(&BecReason::PaymentChange), "{found:?}");
+    assert!(score >= THRESHOLD, "{score} {found:?}");
+}

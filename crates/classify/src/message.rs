@@ -7,7 +7,9 @@
 //! (its recursion would overflow the stack and abort the process), and the
 //! parse runs on its own thread with a large stack so a panic or a deep but
 //! allowed message yields an empty view instead of taking down the pipeline.
-use mail_parser::{AddressList, HeaderForm, HeaderName, HeaderValue, MessageParser, PartFlags};
+use mail_parser::{
+    AddressList, HeaderForm, HeaderName, HeaderValue, MessageParser, PartFlags, PartKind,
+};
 use regex::{bytes::Regex as BytesRegex, Regex};
 use std::{collections::HashSet, sync::OnceLock};
 
@@ -137,21 +139,35 @@ impl MessageView {
             })
             .unwrap_or_default()
         };
-        // Links come from every text part and the HTML markup (`body_text`
-        // flattens HTML and drops href targets), up to the raw cap.
-        let mut link_text = String::new();
-        for text in message.text_bodies() {
-            link_text.push_str(&text);
-            link_text.push('\n');
+        // Plain text and tag-stripped HTML go into `body` so HTML-only mail
+        // and multipart/alternative messages with a benign text/plain stub
+        // cannot hide BEC or spam payloads. Raw HTML is also scanned for
+        // links so `href` targets are never lost.
+        let mut body_full = String::new();
+        for part in message.text_body() {
+            if matches!(part.kind(), PartKind::Html) {
+                continue;
+            }
+            if part.text_into(&mut body_full) {
+                body_full.push('\n');
+            }
         }
-        let mut body = link_text.clone();
-        let body_tail = tail(&link_text, MAX_BODY_CHARS);
-        truncate(&mut body, MAX_BODY_CHARS);
+        let mut link_text = body_full.clone();
         for part in message.html_body() {
+            let start = link_text.len();
             if part.text_into(&mut link_text) {
+                let html = &link_text[start..];
+                let stripped = strip_html_text(html);
+                if !stripped.is_empty() {
+                    body_full.push_str(&stripped);
+                    body_full.push('\n');
+                }
                 link_text.push('\n');
             }
         }
+        let mut body = body_full.clone();
+        let body_tail = tail(&body_full, MAX_BODY_CHARS);
+        truncate(&mut body, MAX_BODY_CHARS);
         let mut links_truncated = link_text.len() > MAX_RAW_BYTES;
         truncate(&mut link_text, MAX_RAW_BYTES);
         let (urls, hosts, capped) = links_in(&link_text);
@@ -196,7 +212,9 @@ impl MessageView {
 /// The first From address of a raw message, from its headers only.
 pub fn from_address(raw: &[u8]) -> Option<String> {
     let head = &raw[..raw.len().min(MAX_RAW_BYTES)];
-    let message = MessageParser::new().parse_headers(head)?;
+    let message = MessageParser::new()
+        .max_header_size(MAX_RAW_BYTES)
+        .parse_headers(head)?;
     let found = message
         .from()?
         .mailboxes()
@@ -289,6 +307,161 @@ fn truncate(text: &mut String, max: usize) {
             end -= 1;
         }
         text.truncate(end);
+    }
+}
+
+/// Linear-time HTML-to-text extractor for classification. Drops `<style>` and
+/// `<script>` blocks and HTML comments (so comment/span splitting cannot break
+/// phrases), inserts newlines on block/break tags, and decodes common named
+/// and numeric entities.
+fn strip_html_text(html: &str) -> String {
+    let capped = if html.len() > MAX_RAW_BYTES {
+        let mut end = MAX_RAW_BYTES;
+        while !html.is_char_boundary(end) {
+            end -= 1;
+        }
+        &html[..end]
+    } else {
+        html
+    };
+    let mut out = String::with_capacity(capped.len().min(MAX_BODY_CHARS));
+    let mut rest = capped;
+    let mut hidden_tag: Option<&str> = None;
+    while let Some(open) = rest.find('<') {
+        if hidden_tag.is_none() {
+            out.push_str(&rest[..open]);
+        }
+        let tail = &rest[open..];
+        if let Some(after_comment) = tail.strip_prefix("<!--") {
+            rest = match after_comment.find("-->") {
+                Some(end) => &after_comment[end + 3..],
+                None => "",
+            };
+            continue;
+        }
+        match html_tag_end(&tail[1..]) {
+            Some(len) => {
+                let tag = &tail[1..1 + len];
+                let closing = tag.trim_start().starts_with('/');
+                let name = tag
+                    .trim_start()
+                    .trim_start_matches('/')
+                    .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if let Some(active) = hidden_tag {
+                    if closing && name == active {
+                        hidden_tag = None;
+                    }
+                } else if !closing && matches!(name.as_str(), "style" | "script") {
+                    hidden_tag = Some(if name == "style" { "style" } else { "script" });
+                } else if !out.is_empty()
+                    && !out.ends_with('\n')
+                    && matches!(
+                        name.as_str(),
+                        "p" | "br"
+                            | "div"
+                            | "td"
+                            | "th"
+                            | "tr"
+                            | "li"
+                            | "table"
+                            | "hr"
+                            | "h1"
+                            | "h2"
+                            | "h3"
+                            | "h4"
+                            | "h5"
+                            | "h6"
+                            | "section"
+                            | "article"
+                            | "header"
+                            | "footer"
+                            | "blockquote"
+                            | "pre"
+                    )
+                {
+                    out.push('\n');
+                }
+                rest = &tail[len + 2..];
+            }
+            None => {
+                if hidden_tag.is_none() {
+                    out.push('<');
+                }
+                rest = &tail[1..];
+            }
+        }
+        if out.len() >= MAX_RAW_BYTES {
+            break;
+        }
+    }
+    if hidden_tag.is_none() && out.len() < MAX_RAW_BYTES {
+        out.push_str(rest);
+    }
+    decode_html_entities(&out)
+}
+
+fn html_tag_end(text: &str) -> Option<usize> {
+    let first = text.bytes().next()?;
+    if !(first.is_ascii_alphabetic() || matches!(first, b'/' | b'!' | b'?')) {
+        return None;
+    }
+    let mut quote: Option<u8> = None;
+    for (i, b) in text.bytes().enumerate() {
+        match (quote, b) {
+            (_, b'<') => return None,
+            (None, b'>') => return Some(i),
+            (None, b'"' | b'\'') => quote = Some(b),
+            (Some(q), _) if b == q => quote = None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn decode_html_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let tail = &rest[amp..];
+        let decoded = tail.as_bytes()[1..]
+            .iter()
+            .take(11)
+            .position(|b| *b == b';')
+            .and_then(|semi| html_entity(tail.get(1..1 + semi)?).map(|c| (c, semi + 2)));
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &tail[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn html_entity(name: &str) -> Option<char> {
+    if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+        return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+    }
+    if let Some(dec) = name.strip_prefix('#') {
+        return dec.parse().ok().and_then(char::from_u32);
+    }
+    match name {
+        "nbsp" => Some(' '),
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => None,
     }
 }
 
@@ -408,5 +581,32 @@ mod tests {
         let view = MessageView::parse(raw.as_bytes());
         let subject = view.header("subject").next().unwrap();
         assert!(subject.len() <= MAX_HEADER_CHARS && subject.len() > 1000);
+    }
+
+    #[test]
+    fn html_only_and_stubbed_multipart_expose_stripped_body_text() {
+        let html_only = b"From: a@example.test\r\nSubject: update\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<style>.x{color:red}</style><p>Our b<!--x--><span>a</span>nk details have ch&#97;nged.</p><table><tr><td>BSB</td><td>062-000</td></tr></table>\r\n";
+        let view = MessageView::parse(html_only);
+        assert!(
+            view.body.contains("Our bank details have changed."),
+            "{:?}",
+            view.body
+        );
+        assert!(view.body.contains("BSB\n062-000"), "{:?}", view.body);
+        assert!(!view.body.contains("color:red"), "{:?}", view.body);
+
+        let stubbed = b"From: a@example.test\r\nSubject: update\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nPlease view this email in HTML.\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>New bank details: BSB 062-000 Account 12345678</p>\r\n--b--\r\n";
+        let view = MessageView::parse(stubbed);
+        assert!(view.body.contains("New bank details"), "{:?}", view.body);
+    }
+
+    #[test]
+    fn from_address_reads_past_large_padding_headers() {
+        let long = format!("X-Pad: {}\r\n", "a".repeat(900)).repeat(1300);
+        let raw = format!("{long}From: Late <late@example.test>\r\nSubject: hi\r\n\r\nhi\r\n");
+        assert_eq!(
+            from_address(raw.as_bytes()).as_deref(),
+            Some("late@example.test")
+        );
     }
 }

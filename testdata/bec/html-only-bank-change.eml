@@ -1,0 +1,16 @@
+From: Accounts Team <billing@supplier-ops.test>
+Reply-To: supplier.billing.au@gmail.com
+To: ap@acme.test
+Subject: Updated remittance notice
+Date: Wed, 14 Oct 2026 02:15:00 +0000
+Message-ID: <html-bec-1@example.invalid>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head><style>body { font-family: Arial, sans-serif; }</style></head>
+<body>
+<p>Hi Accounts,</p>
+<p>Please note our b<!--x--><span>a</span>nk details have ch&#97;nged for your next payment.</p>
+<table><tr><td>BSB</td><td>062-000</td></tr><tr><td>Account number</td><td>00000000</td></tr></table>
+<p>Please treat this as urgent.</p>
+</body></html>

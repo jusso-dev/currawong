@@ -113,7 +113,10 @@ impl RuleSet {
             .iter()
             .filter(|rule| match &rule.target {
                 Target::Header(name) => view.header(name).any(|value| rule.pattern.is_match(value)),
-                Target::Body => rule.pattern.is_match(&view.body),
+                Target::Body => {
+                    rule.pattern.is_match(&view.body)
+                        || (!view.body_tail.is_empty() && rule.pattern.is_match(&view.body_tail))
+                }
                 Target::Uri => view
                     .urls
                     .iter()

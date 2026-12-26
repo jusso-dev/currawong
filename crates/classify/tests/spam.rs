@@ -380,3 +380,32 @@ fn spam_degraded_scoring_is_noted() {
         result.notes
     );
 }
+
+#[test]
+fn spam_body_rules_match_html_only_and_padded_body_tail() {
+    let spam = classifier(None);
+    let html_only = b"From: a@promo.example\r\nSubject: news\r\nMIME-Version: 1.0\r\nContent-Type: text/html\r\n\r\n<p>Please act now before midnight.</p>\r\n";
+    let html_report = spam.score("t", &MessageView::parse(html_only), &[]);
+    assert!(
+        html_report
+            .rules_hit
+            .iter()
+            .any(|hit| hit.name == "body_urgency"),
+        "{:?}",
+        html_report.rules_hit
+    );
+
+    let padded = format!(
+        "From: a@promo.example\r\nSubject: news\r\n\r\n{}\r\nAct now to claim.\r\n",
+        "filler ".repeat(12_000)
+    );
+    let padded_report = spam.score("t", &MessageView::parse(padded.as_bytes()), &[]);
+    assert!(
+        padded_report
+            .rules_hit
+            .iter()
+            .any(|hit| hit.name == "body_urgency"),
+        "{:?}",
+        padded_report.rules_hit
+    );
+}

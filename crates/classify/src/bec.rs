@@ -167,6 +167,7 @@ pub fn analyse(
     }
 
     let from_domains: Vec<&str> = view.from.iter().filter_map(|a| address_domain(a)).collect();
+    let mut reply_mismatch: Option<(f64, &'static str)> = None;
     for reply in &view.reply_to {
         let same_address = view
             .from
@@ -177,24 +178,19 @@ pub fn analyse(
         };
         let same_domain = from_domains.iter().any(|f| f.eq_ignore_ascii_case(domain));
         if !same_address && is_free_mail(domain) {
-            reasons.push((
-                BecReason::ReplyToMismatch,
-                0.25,
-                "replies go to a different free mail address".into(),
-            ));
+            reply_mismatch = Some((0.25, "replies go to a different free mail address"));
             break;
         }
-        if !same_domain {
-            reasons.push((
-                BecReason::ReplyToMismatch,
-                0.15,
-                "replies go to another domain".into(),
-            ));
-            break;
+        if !same_domain && reply_mismatch.is_none() {
+            reply_mismatch = Some((0.15, "replies go to another domain"));
         }
     }
+    if let Some((weight, detail)) = reply_mismatch {
+        reasons.push((BecReason::ReplyToMismatch, weight, detail.into()));
+    }
 
-    let subject = view.header("Subject").next().unwrap_or("");
+    // Join every Subject header so a second Subject cannot hide BEC wording.
+    let subject = view.header("Subject").collect::<Vec<_>>().join("\n");
     let text = fold(&format!("{subject}\n{}\n{}", view.body, view.body_tail));
     let change = lexicon.hits(&text, Category::PaymentChange);
     let invoice = lexicon.hits(&text, Category::Invoice);

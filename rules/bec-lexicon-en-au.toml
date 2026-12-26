@@ -130,3 +130,51 @@ category = "payment_change"
 [[phrase]]
 text = "payment details have changed"
 category = "payment_change"
+
+[[phrase]]
+text = "update my bank details"
+category = "payment_change"
+
+[[phrase]]
+text = "change my bank details"
+category = "payment_change"
+
+[[phrase]]
+text = "update our bank details"
+category = "payment_change"
+
+[[phrase]]
+text = "updated banking details"
+category = "payment_change"
+
+[[phrase]]
+text = "changed my bank"
+category = "payment_change"
+
+[[phrase]]
+text = "update my direct deposit"
+category = "payment_change"
+
+[[phrase]]
+text = "new payroll account"
+category = "payment_change"
+
+[[phrase]]
+text = "apple gift card"
+category = "gift_card"
+
+[[phrase]]
+text = "apple gift cards"
+category = "gift_card"
+
+[[phrase]]
+text = "woolworths wish card"
+category = "gift_card"
+
+[[phrase]]
+text = "coles gift card"
+category = "gift_card"
+
+[[phrase]]
+text = "steam gift card"
+category = "gift_card"
