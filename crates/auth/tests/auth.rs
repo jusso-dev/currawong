@@ -1,6 +1,6 @@
 use currawong_auth::{
-    generate, publishable, seed_txt, sign, sign_message, sign_outbound, AuthChecker, KeyStore,
-    StoredKey,
+    generate, publishable, seed_txt, seed_txt_error, sign, sign_message, sign_outbound,
+    AuthChecker, KeyStore, StoredKey,
 };
 use currawong_core::{Direction, MessageId};
 use currawong_spool::{Envelope, SpoolState};
@@ -459,4 +459,188 @@ async fn sign_oversigned_headers_cannot_be_added_in_transit() {
             results.header
         );
     }
+}
+
+#[tokio::test]
+async fn malformed_message_still_evaluates_spf() {
+    let checker = AuthChecker::offline("currawong.example.test").unwrap();
+    seed_txt(
+        checker.cache(),
+        "example.test",
+        "v=spf1 ip4:203.0.113.5 -all",
+    )
+    .unwrap();
+    seed_txt(checker.cache(), "attacker.test", "v=spf1 -all").unwrap();
+
+    // Empty bytes do not parse as an RFC 5322 message, yet SPF depends only on
+    // the SMTP envelope and must still run.
+    let pass = checker.check(b"", &envelope("user@example.test")).await;
+    assert_eq!(pass.spf.result, "pass", "{}", pass.header);
+    assert_eq!(pass.spf.detail, "domain=example.test");
+    assert!(pass.header.contains("spf=pass"), "{}", pass.header);
+    assert_eq!(pass.dmarc.result, "none");
+
+    let fail = checker.check(b"", &envelope("spoof@attacker.test")).await;
+    assert_eq!(fail.spf.result, "fail", "{}", fail.header);
+    assert_eq!(fail.spf.detail, "domain=attacker.test");
+    assert!(fail.header.contains("spf=fail"), "{}", fail.header);
+}
+
+#[tokio::test]
+async fn bare_postmaster_and_trailing_dot_domains_normalise_for_spf_and_dmarc() {
+    let checker = AuthChecker::offline("currawong.example.test").unwrap();
+    seed_txt(
+        checker.cache(),
+        "client.example.test",
+        "v=spf1 ip4:203.0.113.5 -all",
+    )
+    .unwrap();
+    seed_txt(
+        checker.cache(),
+        "example.test",
+        "v=spf1 ip4:203.0.113.5 -all",
+    )
+    .unwrap();
+    seed_txt(checker.cache(), "_dmarc.example.test", "v=DMARC1; p=reject").unwrap();
+
+    let mut postmaster_env = envelope("POSTMASTER");
+    postmaster_env.helo = "client.example.test.".into();
+    let postmaster = checker.check(&message(), &postmaster_env).await;
+    assert_eq!(postmaster.spf.result, "pass", "{}", postmaster.header);
+    assert_eq!(postmaster.spf.detail, "domain=client.example.test");
+    assert!(
+        postmaster
+            .header
+            .contains("smtp.mailfrom=postmaster@client.example.test"),
+        "{}",
+        postmaster.header
+    );
+
+    let trailing = checker
+        .check(&message(), &envelope("user@example.test."))
+        .await;
+    assert_eq!(trailing.spf.result, "pass", "{}", trailing.header);
+    assert_eq!(trailing.spf.detail, "domain=example.test");
+    assert_eq!(trailing.dmarc.result, "pass", "{}", trailing.header);
+}
+
+#[tokio::test]
+async fn spf_edge_case_results_and_details() {
+    let checker = AuthChecker::offline("currawong.example.test").unwrap();
+    seed_txt(checker.cache(), "soft.test", "v=spf1 ~all").unwrap();
+    seed_txt(checker.cache(), "neutral.test", "v=spf1 ?all").unwrap();
+    seed_txt_error(checker.cache(), "temperr.test");
+
+    for (sender, want_result, want_detail) in [
+        ("a@soft.test", "softfail", "domain=soft.test"),
+        ("a@neutral.test", "neutral", "domain=neutral.test"),
+        ("a@temperr.test", "temperror", "domain=temperr.test"),
+        ("a@missing.test", "none", "domain=missing.test"),
+    ] {
+        let results = checker.check(&message(), &envelope(sender)).await;
+        assert_eq!(
+            results.spf.result, want_result,
+            "{sender}: {}",
+            results.header
+        );
+        assert_eq!(results.spf.detail, want_detail);
+    }
+}
+
+#[tokio::test]
+async fn multiple_dkim_signatures_one_aligned_pass_satisfies_dmarc() {
+    let good = key("good", "ed25519");
+    let bad = key("bad", "ed25519");
+    let wrong_pub = key("bad", "ed25519");
+    let raw = message();
+    let mut good_sig = sign(&raw, std::slice::from_ref(&good)).unwrap();
+    let bad_sig = sign(&raw, std::slice::from_ref(&bad)).unwrap();
+    good_sig.push_str(&bad_sig);
+    let mut combined = good_sig.into_bytes();
+    combined.extend_from_slice(&raw);
+
+    let checker = AuthChecker::offline("currawong.example.test").unwrap();
+    seed_txt(checker.cache(), &good.dns_name(), &good.public_txt).unwrap();
+    seed_txt(checker.cache(), &bad.dns_name(), &wrong_pub.public_txt).unwrap();
+    seed_txt(checker.cache(), "attacker.test", "v=spf1 -all").unwrap();
+    seed_txt(checker.cache(), "_dmarc.example.test", "v=DMARC1; p=reject").unwrap();
+
+    let results = checker
+        .check(&combined, &envelope("bounce@attacker.test"))
+        .await;
+    assert_eq!(
+        dkim_results(&results),
+        vec!["pass", "fail"],
+        "{}",
+        results.header
+    );
+    assert_eq!(results.dkim[0].detail, "d=example.test");
+    assert!(
+        results.dkim[1].detail.starts_with("d=example.test; "),
+        "{}",
+        results.dkim[1].detail
+    );
+    assert_eq!(results.dmarc.result, "pass", "{}", results.header);
+}
+
+#[tokio::test]
+async fn misaligned_third_party_dkim_pass_fails_dmarc_under_reject() {
+    let mut third_party = generate("local", "thirdparty.test", "tp", "ed25519").unwrap();
+    third_party.active = true;
+    let signed = sign_message(&message(), &third_party).unwrap();
+
+    let checker = AuthChecker::offline("currawong.example.test").unwrap();
+    seed_txt(
+        checker.cache(),
+        &third_party.dns_name(),
+        &third_party.public_txt,
+    )
+    .unwrap();
+    seed_txt(checker.cache(), "thirdparty.test", "v=spf1 -all").unwrap();
+    seed_txt(checker.cache(), "_dmarc.example.test", "v=DMARC1; p=reject").unwrap();
+
+    let results = checker
+        .check(&signed, &envelope("sender@thirdparty.test"))
+        .await;
+    assert_eq!(dkim_results(&results), vec!["pass"], "{}", results.header);
+    assert_eq!(results.dkim[0].detail, "d=thirdparty.test");
+    assert_eq!(results.dmarc.result, "fail", "{}", results.header);
+    assert!(!results.dmarc.detail.is_empty());
+    assert_eq!(results.dmarc_policy, "reject");
+    assert_eq!(results.dmarc_domain, "example.test");
+}
+
+#[tokio::test]
+async fn dmarc_subdomain_policy_and_dns_temperror() {
+    let checker = AuthChecker::offline("currawong.example.test").unwrap();
+    seed_txt(checker.cache(), "attacker.test", "v=spf1 -all").unwrap();
+    seed_txt(
+        checker.cache(),
+        "_dmarc.example.test",
+        "v=DMARC1; p=none; sp=reject",
+    )
+    .unwrap();
+    seed_txt_error(checker.cache(), "_dmarc.temperr.test");
+
+    let sub_msg = b"From: user@sub.example.test\r\n\
+To: dest@example.test\r\n\
+Subject: hi\r\n\
+\r\n\
+body\r\n";
+    let sub = checker
+        .check(sub_msg, &envelope("spoof@attacker.test"))
+        .await;
+    assert_eq!(sub.dmarc.result, "fail", "{}", sub.header);
+    assert_eq!(sub.dmarc_policy, "reject", "{}", sub.header);
+
+    let temp_msg = b"From: user@temperr.test\r\n\
+To: dest@example.test\r\n\
+Subject: hi\r\n\
+\r\n\
+body\r\n";
+    let temp = checker
+        .check(temp_msg, &envelope("spoof@attacker.test"))
+        .await;
+    assert_eq!(temp.dmarc.result, "temperror", "{}", temp.header);
+    assert!(!temp.dmarc.detail.is_empty());
 }

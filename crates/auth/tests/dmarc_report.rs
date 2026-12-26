@@ -616,6 +616,12 @@ fn dmarc_report_org_domain_buckets() {
     assert_eq!(org_domain("mail.example.com.au"), "example.com.au");
     assert_eq!(org_domain("example.com.au"), "example.com.au");
     assert_eq!(org_domain("a.b.example.co.uk"), "example.co.uk");
+    assert_eq!(org_domain("mail.agency.gov.au."), "agency.gov.au");
+    assert_eq!(org_domain("dept.nsw.gov.au"), "nsw.gov.au");
+    assert_eq!(org_domain("mail.school.nsw.edu.au"), "school.nsw.edu.au");
+    assert_eq!(org_domain("MAIL.UNI.EDU.AU"), "uni.edu.au");
+    assert_eq!(org_domain("sub.example.co.nz"), "example.co.nz");
+    assert_eq!(org_domain("localhost"), "localhost");
 }
 
 #[tokio::test]

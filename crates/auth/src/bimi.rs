@@ -138,15 +138,21 @@ async fn record_at_enforcement(txt: &dyn TxtLookup, domain: &str) -> bool {
     let mut name = domain;
     for _ in 0..MAX_WALK {
         let records = txt.txt(&format!("_dmarc.{name}")).await.unwrap_or_default();
-        if let Some(tags) = records
-            .iter()
-            .filter_map(|record| tags(record))
-            .find(|tags| {
-                tags.first().is_some_and(|(name, value)| {
-                    name == "v" && value.eq_ignore_ascii_case("DMARC1")
-                })
-            })
-        {
+        let mut dmarc_records = records.iter().filter(|record| {
+            let trimmed = record.trim_start();
+            trimmed.len() >= 8
+                && trimmed.as_bytes()[..8].eq_ignore_ascii_case(b"v=dmarc1")
+                && matches!(trimmed.as_bytes().get(8), None | Some(b';' | b' ' | b'\t'))
+        });
+        if let Some(record) = dmarc_records.next() {
+            // RFC 7489 section 6.6.3: multiple DMARC records at one name are
+            // discarded and treated as no DMARC record.
+            if dmarc_records.next().is_some() {
+                return false;
+            }
+            let Some(tags) = tags(record) else {
+                return false;
+            };
             let value = |key: &str| {
                 tags.iter()
                     .find(|(name, _)| name == key)

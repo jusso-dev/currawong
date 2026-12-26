@@ -24,6 +24,7 @@ use mail_auth::{
     AuthenticatedMessage, AuthenticationResults, DkimResult, DmarcResult, MessageAuthenticator,
     Parameters, SpfResult, Txt,
 };
+use std::borrow::Cow;
 use std::sync::Arc;
 
 pub struct AuthChecker {
@@ -162,34 +163,63 @@ impl AuthChecker {
         report: bool,
     ) -> Evaluation {
         let stripped = strip_forged(raw, &self.authserv_id);
+        let helo_trimmed = env.helo.trim().trim_end_matches('.');
+        let helo = if helo_trimmed.is_empty() {
+            "localhost"
+        } else {
+            helo_trimmed
+        };
+        // RFC 7208 section 2.4: a null reverse-path (or bare RFC 5321
+        // postmaster with no domain) is checked as postmaster@HELO.
+        let mail_from_trimmed = env.mail_from.trim();
+        let (sender, mail_from_domain): (Cow<'_, str>, &str) = if mail_from_trimmed.is_empty()
+            || mail_from_trimmed.eq_ignore_ascii_case("postmaster")
+        {
+            (Cow::Owned(format!("postmaster@{helo}")), helo)
+        } else if let Some((local, domain)) = mail_from_trimmed.rsplit_once('@') {
+            let clean_domain = domain.trim_end_matches('.');
+            let sender = if clean_domain.len() == domain.len() {
+                Cow::Borrowed(mail_from_trimmed)
+            } else {
+                Cow::Owned(format!("{local}@{clean_domain}"))
+            };
+            (sender, clean_domain)
+        } else {
+            // Malformed bare local part: never leak it as an envelope domain.
+            (Cow::Borrowed(mail_from_trimmed), "")
+        };
+        let spf_input = SpfParameters::verify_mail_from(
+            env.remote_ip,
+            helo,
+            &self.authserv_id,
+            sender.as_ref(),
+        );
+        let spf_params = Parameters::new(spf_input).with_txt_cache(&self.cache.spf);
+        let spf = self.resolver.verify_spf(spf_params).await;
+        // Even if the message itself is too malformed to parse, SPF depends
+        // only on the SMTP envelope and still produces a genuine result.
         let Some(message) = AuthenticatedMessage::parse(&stripped) else {
+            let built = AuthenticationResults::new(&self.authserv_id).with_spf_mailfrom_result(
+                &spf,
+                env.remote_ip,
+                sender.as_ref(),
+                helo,
+            );
             return Evaluation {
-                results: empty(&self.authserv_id),
+                results: AuthResults {
+                    spf: spf_method(spf.result(), mail_from_domain),
+                    dkim: Vec::new(),
+                    dmarc: AuthMethodResult::none(),
+                    arc: AuthMethodResult::none(),
+                    dmarc_policy: String::new(),
+                    dmarc_domain: String::new(),
+                    header: built.to_header(),
+                },
                 dmarc_event: None,
             };
         };
         let dkim_params = Parameters::new(&message).with_txt_cache(&self.cache.dkim);
         let dkim = self.resolver.verify_dkim(dkim_params).await;
-        let helo = if env.helo.is_empty() {
-            "localhost"
-        } else {
-            env.helo.as_str()
-        };
-        // RFC 7208 section 2.4: a null reverse-path is checked as postmaster@HELO.
-        let null_sender = format!("postmaster@{helo}");
-        let sender = if env.mail_from.is_empty() {
-            null_sender.as_str()
-        } else {
-            env.mail_from.as_str()
-        };
-        let spf_input =
-            SpfParameters::verify_mail_from(env.remote_ip, helo, &self.authserv_id, sender);
-        let spf_params = Parameters::new(spf_input).with_txt_cache(&self.cache.spf);
-        let spf = self.resolver.verify_spf(spf_params).await;
-        let mail_from_domain = sender
-            .rsplit_once('@')
-            .map(|(_, domain)| domain)
-            .unwrap_or(sender);
         let header_from = message.from.first().map(String::as_str).unwrap_or("");
         let dmarc_input = DmarcParameters::new(&message, &dkim, mail_from_domain, &spf);
         let dmarc_params = Parameters::new(dmarc_input).with_txt_cache(&self.cache.dmarc);
@@ -198,7 +228,7 @@ impl AuthChecker {
         let arc = self.resolver.verify_arc(arc_params).await;
         let built = AuthenticationResults::new(&self.authserv_id)
             .with_dkim_results(&dkim, header_from)
-            .with_spf_mailfrom_result(&spf, env.remote_ip, sender, helo)
+            .with_spf_mailfrom_result(&spf, env.remote_ip, sender.as_ref(), helo)
             .with_dmarc_result(&dmarc)
             .with_arc_result(&arc, env.remote_ip);
         let mut header = built.to_header();
@@ -213,33 +243,25 @@ impl AuthChecker {
             }
         }
         // The domain only: a bare local part must not reach a report.
-        let envelope_from = if env.mail_from.is_empty() {
-            helo
-        } else {
-            env.mail_from
-                .rsplit_once('@')
-                .map(|(_, domain)| domain)
-                .unwrap_or("")
-        };
         let dmarc_event = if report {
-            self.dmarc_event(env, envelope_from, &dkim, &spf, &dmarc)
+            self.dmarc_event(env, mail_from_domain, &dkim, &spf, &dmarc)
                 .await
         } else {
             None
         };
         let results = AuthResults {
-            spf: spf_method(spf.result()),
+            spf: spf_method(spf.result(), mail_from_domain),
             dkim: dkim
                 .iter()
                 .map(|item| AuthMethodResult {
                     result: dkim_label(item.result()).into(),
-                    detail: String::new(),
+                    detail: dkim_detail(item.signature().map(|s| s.d.as_str()), item.result()),
                 })
                 .collect(),
             dmarc: dmarc_method(dmarc.result()),
             arc: AuthMethodResult {
                 result: dkim_label(arc.result()).into(),
-                detail: String::new(),
+                detail: dkim_detail(None, arc.result()),
             },
             // From the evaluated DMARC record, never from header text: our
             // header echoes the attacker-controlled MAIL FROM.
@@ -260,18 +282,6 @@ pub struct Evaluation {
     pub dmarc_event: Option<DmarcEvent>,
 }
 
-fn empty(authserv_id: &str) -> AuthResults {
-    AuthResults {
-        spf: AuthMethodResult::none(),
-        dkim: Vec::new(),
-        dmarc: AuthMethodResult::none(),
-        arc: AuthMethodResult::none(),
-        dmarc_policy: String::new(),
-        dmarc_domain: String::new(),
-        header: format!("Authentication-Results: {authserv_id}; none\r\n"),
-    }
-}
-
 fn dkim_label(result: &DkimResult) -> &'static str {
     match result {
         DkimResult::Pass => "pass",
@@ -283,7 +293,23 @@ fn dkim_label(result: &DkimResult) -> &'static str {
     }
 }
 
-fn spf_method(result: SpfResult) -> AuthMethodResult {
+fn dkim_detail(domain: Option<&str>, result: &DkimResult) -> String {
+    let reason = match result {
+        DkimResult::Neutral(err)
+        | DkimResult::Fail(err)
+        | DkimResult::PermError(err)
+        | DkimResult::TempError(err) => Some(err.to_string()),
+        DkimResult::Pass | DkimResult::None => None,
+    };
+    match (domain.filter(|d| !d.is_empty()), reason) {
+        (Some(d), Some(err)) => format!("d={d}; {err}"),
+        (Some(d), None) => format!("d={d}"),
+        (None, Some(err)) => err,
+        (None, None) => String::new(),
+    }
+}
+
+fn spf_method(result: SpfResult, domain: &str) -> AuthMethodResult {
     let label = match result {
         SpfResult::Pass => "pass",
         SpfResult::Fail => "fail",
@@ -295,21 +321,25 @@ fn spf_method(result: SpfResult) -> AuthMethodResult {
     };
     AuthMethodResult {
         result: label.into(),
-        detail: String::new(),
+        detail: if domain.is_empty() {
+            String::new()
+        } else {
+            format!("domain={}", domain.to_ascii_lowercase())
+        },
     }
 }
 
 fn dmarc_method(result: DmarcResult) -> AuthMethodResult {
-    let label = match result {
-        DmarcResult::Pass => "pass",
-        DmarcResult::Fail(_) => "fail",
-        DmarcResult::TempError(_) => "temperror",
-        DmarcResult::PermError(_) => "permerror",
-        DmarcResult::None => "none",
+    let (label, detail) = match result {
+        DmarcResult::Pass => ("pass", String::new()),
+        DmarcResult::Fail(err) => ("fail", err.to_string()),
+        DmarcResult::TempError(err) => ("temperror", err.to_string()),
+        DmarcResult::PermError(err) => ("permerror", err.to_string()),
+        DmarcResult::None => ("none", String::new()),
     };
     AuthMethodResult {
         result: label.into(),
-        detail: String::new(),
+        detail,
     }
 }
 

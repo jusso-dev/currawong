@@ -529,25 +529,16 @@ enum Recorded {
     Capped(String),
 }
 
-/// Registrable domain without the Public Suffix List: the last two labels,
-/// or three under a two-letter country code's common second level, such as
-/// `example.com.au`. Close enough to keep one organisation's subdomains in
-/// one bucket for the daily caps.
+/// Registrable organisational domain via the Public Suffix List, falling back
+/// to the last two labels for single-label or synthetic names. Keeps one
+/// organisation's subdomains in one bucket for the daily caps.
 pub fn org_domain(domain: &str) -> String {
-    const SECOND_LEVEL: &[&str] = &[
-        "com", "net", "org", "edu", "gov", "asn", "id", "co", "ac", "ltd", "plc", "nsw", "vic",
-        "qld",
-    ];
-    let labels: Vec<&str> = domain.trim_end_matches('.').split('.').collect();
-    let take = match labels.as_slice() {
-        [.., second, tld]
-            if labels.len() >= 3 && tld.len() == 2 && SECOND_LEVEL.contains(second) =>
-        {
-            3
-        }
-        _ => 2,
-    };
-    labels[labels.len().saturating_sub(take)..].join(".")
+    let trimmed = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if let Some(registrable) = psl::domain_str(&trimmed) {
+        return registrable.to_string();
+    }
+    let labels: Vec<&str> = trimmed.split('.').collect();
+    labels[labels.len().saturating_sub(2)..].join(".")
 }
 
 /// Replace characters outside the XML 1.0 `Char` production. mail-auth

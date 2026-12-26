@@ -48,25 +48,29 @@ fn claims_id(field: &[u8], id: &[u8]) -> bool {
         .copied()
         .filter(|&byte| byte != b'\r' && byte != b'\n')
         .collect();
-    let found = authserv_id(&value);
+    let Some(found) = authserv_id(&value) else {
+        // Malformed CFWS (such as an unclosed comment) or a missing
+        // authserv-id cannot be trusted by downstream parsers, so drop it.
+        return true;
+    };
     // Control bytes (FF, VT, NUL, DEL...) hide an id from us while other
     // parsers may skip them, so such a header is never trusted.
-    found.iter().any(u8::is_ascii_control) || normalise(&found) == id
+    found.is_empty() || found.iter().any(u8::is_ascii_control) || normalise(&found) == id
 }
 
-/// First token or quoted-string after optional CFWS.
-fn authserv_id(value: &[u8]) -> Vec<u8> {
-    let mut index = skip_cfws(value, 0);
+/// First token or quoted-string after optional CFWS. `None` when CFWS has an
+/// unclosed comment or a quoted-string is never terminated.
+fn authserv_id(value: &[u8]) -> Option<Vec<u8>> {
+    let mut index = skip_cfws(value, 0)?;
     let mut out = Vec::new();
     if value.get(index) == Some(&b'"') {
         index += 1;
         while let Some(&byte) = value.get(index) {
             match byte {
-                b'"' => break,
+                b'"' => return Some(out),
                 b'\\' => {
-                    if let Some(&next) = value.get(index + 1) {
-                        out.push(next);
-                    }
+                    let &next = value.get(index + 1)?;
+                    out.push(next);
                     index += 2;
                 }
                 _ => {
@@ -75,7 +79,7 @@ fn authserv_id(value: &[u8]) -> Vec<u8> {
                 }
             }
         }
-        return out;
+        return None;
     }
     while let Some(&byte) = value.get(index) {
         if byte == b';' || byte == b'(' || byte == b' ' || byte == b'\t' {
@@ -84,10 +88,10 @@ fn authserv_id(value: &[u8]) -> Vec<u8> {
         out.push(byte);
         index += 1;
     }
-    out
+    Some(out)
 }
 
-fn skip_cfws(value: &[u8], mut index: usize) -> usize {
+fn skip_cfws(value: &[u8], mut index: usize) -> Option<usize> {
     let mut depth = 0usize;
     while let Some(&byte) = value.get(index) {
         match byte {
@@ -100,7 +104,7 @@ fn skip_cfws(value: &[u8], mut index: usize) -> usize {
         }
         index += 1;
     }
-    index
+    (depth == 0).then_some(index)
 }
 
 fn normalise(id: &[u8]) -> Vec<u8> {
@@ -142,6 +146,9 @@ mod tests {
             "authentication-results: CURRAWONG.Example.Test; dkim=pass\r\n",
             "Authentication-Results:\r\n currawong.example.test;\r\n dkim=pass\r\n",
             "Authentication-Results: currawong.example.test(c); dkim=pass\r\n",
+            "Authentication-Results: (unclosed currawong.example.test; dkim=pass\r\n",
+            "Authentication-Results: \"unclosed; dkim=pass\r\n",
+            "Authentication-Results: ; dkim=pass\r\n",
         ] {
             let text = stripped(forged);
             assert!(!text.contains("dkim=pass"), "kept {forged:?}: {text}");

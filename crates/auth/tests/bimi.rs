@@ -126,6 +126,23 @@ async fn bimi_two_records_mean_no_bimi() {
     assert!(lookup(&txt, &auth("pass", "reject")).await.is_none());
 }
 
+#[tokio::test]
+async fn bimi_duplicate_dmarc_records_mean_no_bimi() {
+    let mut txt = dns(REJECT, &["v=BIMI1; l=https://example.test/logo.svg"]);
+    txt.insert(
+        "_dmarc.example.test".into(),
+        vec![REJECT.to_string(), "v=DMARC1; p=quarantine".to_string()],
+    );
+    assert!(lookup(&txt, &auth("pass", "reject")).await.is_none());
+
+    // Even a malformed second v=DMARC1 record disqualifies enforcement.
+    txt.insert(
+        "_dmarc.example.test".into(),
+        vec![REJECT.to_string(), "v=DMARC1; malformed-tag".to_string()],
+    );
+    assert!(lookup(&txt, &auth("pass", "reject")).await.is_none());
+}
+
 #[test]
 fn bimi_record_parsing() {
     assert_eq!(
