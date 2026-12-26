@@ -5,7 +5,7 @@
 //! push them out of the budget. Anything that could not be read in full
 //! (budget reached, a document that failed to parse, or documents skipped
 //! because this is not a sandboxed worker) sets `incomplete`.
-use mail_parser::{MessagePart, MessageRef, PartKind};
+use mail_parser::{HeaderForm, HeaderName, MessagePart, MessageRef, PartKind};
 use serde::{Deserialize, Serialize};
 use std::io::{Cursor, Read};
 
@@ -38,6 +38,16 @@ impl std::fmt::Debug for DlpText {
 
 impl DlpText {
     fn push(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if !self.text.is_empty() {
+            if self.text.len() >= MAX_TEXT_BYTES {
+                self.incomplete = true;
+                return;
+            }
+            self.text.push('\n');
+        }
         let room = MAX_TEXT_BYTES.saturating_sub(self.text.len());
         let mut end = text.len().min(room);
         while !text.is_char_boundary(end) {
@@ -47,7 +57,6 @@ impl DlpText {
             self.incomplete = true;
         }
         self.text.push_str(&text[..end]);
-        self.text.push('\n');
     }
 }
 
@@ -64,16 +73,27 @@ pub fn message_text(message: MessageRef, documents: bool) -> DlpText {
 pub fn body_text(raw: &[u8]) -> DlpText {
     match crate::parse::parser().parse(raw) {
         Some(message) => message_text(message.root(), false),
-        None => DlpText {
-            text: String::from_utf8_lossy(raw).into_owned(),
-            incomplete: false,
-        },
+        None => {
+            let mut out = DlpText {
+                text: String::new(),
+                incomplete: true,
+            };
+            let capped = &raw[..raw.len().min(MAX_TEXT_BYTES + 4)];
+            out.push(&String::from_utf8_lossy(capped));
+            out
+        }
     }
 }
 
 fn collect(message: MessageRef, documents: bool, out: &mut DlpText, depth: u32) {
-    if let Some(subject) = message.subject() {
-        out.push(subject);
+    // Inspect every Subject header (not just the first) so a second Subject
+    // cannot smuggle sensitive identifiers past DLP.
+    for header in message.headers() {
+        if matches!(header.name(), HeaderName::Subject) {
+            if let Some(subject) = header.parse_as(HeaderForm::Text).value().as_text() {
+                out.push(subject);
+            }
+        }
     }
     for part in message.text_body().chain(message.html_body()) {
         push_text(part, out);
@@ -114,7 +134,9 @@ fn collect(message: MessageRef, documents: bool, out: &mut DlpText, depth: u32) 
 fn push_text(part: MessagePart, out: &mut DlpText) {
     let Some(text) = part.text() else { return };
     if matches!(part.kind(), PartKind::Html) {
-        out.push(&strip_markup(&text, Markup::Html));
+        let (stripped, truncated) = strip_markup(&text, Markup::Html);
+        out.incomplete |= truncated;
+        out.push(&stripped);
     } else {
         out.push(&text);
     }
@@ -184,8 +206,14 @@ fn pdf_text(bytes: &[u8]) -> Option<DlpText> {
 /// The body, headers, footers, footnotes, endnotes and comments. Text boxes
 /// live inside the body part.
 fn docx_text(bytes: &[u8]) -> Option<DlpText> {
+    std::panic::catch_unwind(|| docx_text_inner(bytes))
+        .ok()
+        .flatten()
+}
+
+fn docx_text_inner(bytes: &[u8]) -> Option<DlpText> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-    let names: Vec<String> = archive
+    let mut names: Vec<String> = archive
         .file_names()
         .filter_map(|name| name.ok().map(|name| name.to_string()))
         .filter(|name| {
@@ -205,6 +233,13 @@ fn docx_text(bytes: &[u8]) -> Option<DlpText> {
                 .any(|part| rest.starts_with(part))
         })
         .collect();
+    // Always read the main document body before auxiliary XML parts so padded
+    // comments or headers cannot push document text out of the budget.
+    names.sort_by(|a, b| {
+        let a_main = a == "word/document.xml";
+        let b_main = b == "word/document.xml";
+        b_main.cmp(&a_main).then_with(|| a.cmp(b))
+    });
     let mut out = DlpText::default();
     let mut budget = MAX_XML_BYTES;
     for name in names {
@@ -222,7 +257,9 @@ fn docx_text(bytes: &[u8]) -> Option<DlpText> {
             out.incomplete = true;
         }
         budget -= xml.len();
-        out.push(&strip_markup(&String::from_utf8_lossy(&xml), Markup::Word));
+        let (stripped, truncated) = strip_markup(&String::from_utf8_lossy(&xml), Markup::Word);
+        out.incomplete |= truncated;
+        out.push(&stripped);
     }
     Some(out)
 }
@@ -230,6 +267,12 @@ fn docx_text(bytes: &[u8]) -> Option<DlpText> {
 /// Streams cells, so a sparse sheet that claims a huge range is not
 /// expanded into a dense grid.
 fn xlsx_text(bytes: &[u8]) -> Option<DlpText> {
+    std::panic::catch_unwind(|| xlsx_text_inner(bytes))
+        .ok()
+        .flatten()
+}
+
+fn xlsx_text_inner(bytes: &[u8]) -> Option<DlpText> {
     use calamine::{DataRef, Reader};
     let mut workbook = calamine::Xlsx::new(Cursor::new(bytes)).ok()?;
     let mut out = DlpText::default();
@@ -255,6 +298,9 @@ fn xlsx_text(bytes: &[u8]) -> Option<DlpText> {
                         }
                         DataRef::SharedString(s) => out.push(s),
                         _ => {}
+                    }
+                    if out.incomplete && out.text.len() >= MAX_TEXT_BYTES {
+                        return Some(out);
                     }
                 }
                 Ok(None) => break,
@@ -299,8 +345,8 @@ fn is_break(markup: Markup, tag: &str) -> bool {
 /// Drops tag syntax and keeps everything else, including comment, CDATA,
 /// script and style content, and (for HTML) quoted attribute values. A `<`
 /// that does not start a well-formed tag is text, so `a < b` survives.
-/// Linear: a tag scan stops at the next `<`.
-fn strip_markup(markup: &str, kind: Markup) -> String {
+/// Linear: a tag scan stops at the next `<`. Returns `(text, truncated)`.
+fn strip_markup(markup: &str, kind: Markup) -> (String, bool) {
     let mut out = String::with_capacity(markup.len().min(MAX_TEXT_BYTES));
     let mut rest = markup;
     while let Some(open) = rest.find('<') {
@@ -311,6 +357,9 @@ fn strip_markup(markup: &str, kind: Markup) -> String {
             out.push_str(body);
             out.push('\n');
             rest = after;
+            if out.len() >= MAX_TEXT_BYTES {
+                return (decode_entities(&out), !rest.is_empty());
+            }
             continue;
         }
         match tag_end(&tail[1..]) {
@@ -340,11 +389,11 @@ fn strip_markup(markup: &str, kind: Markup) -> String {
             }
         }
         if out.len() >= MAX_TEXT_BYTES {
-            return decode_entities(&out);
+            return (decode_entities(&out), !rest.is_empty());
         }
     }
     out.push_str(rest);
-    decode_entities(&out)
+    (decode_entities(&out), false)
 }
 
 /// The content of a comment or CDATA section at the start of `tail`, and

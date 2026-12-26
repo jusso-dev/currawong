@@ -309,6 +309,41 @@ fn licences_need_a_context_word() {
 }
 
 #[test]
+fn licences_match_spaced_hyphenated_and_obfuscated_forms_without_dates() {
+    for (text, want) in [
+        ("Driver licence no 1234 5678", "1234 5678"),
+        ("NSW licence: 123 456 78", "123 456 78"),
+        ("VIC licence 123-456-789", "123-456-789"),
+        ("SA licence AB-123456", "AB-123456"),
+        ("TAS licence S-123-456", "S-123-456"),
+        ("Driver licence 1234\u{200b}5678", "1234\u{200b}5678"),
+    ] {
+        let found = licence::find(text);
+        assert_eq!(found.len(), 1, "{text:?}: {found:?}");
+        assert_eq!(&text[found[0].start..found[0].end], want, "{text:?}");
+    }
+    // Common date and expiry shapes near "licence" must not false-positive.
+    for benign in [
+        "Driver licence expires 12-05-2029",
+        "Driver licence issued 2029-05-12",
+        "Driver licence expiry 05-2029",
+        "Driver licence expiry 05/2029",
+        "Driver licence expires 12/05/2029",
+        "Driver licence valid 05 2029",
+    ] {
+        let found = licence::find(benign);
+        assert!(found.is_empty(), "{benign:?}: {found:?}");
+    }
+    // Same licence spaced and contiguous counts once and stays fully masked.
+    let report = scan(
+        "Driver licence 1234 5678 (copy: 12345678)",
+        &DlpProfile::default(),
+    );
+    assert_eq!(report.counts.get(&DlpKind::DriverLicence), Some(&1));
+    assert_eq!(report.samples[0].redacted, "*** *** **");
+}
+
+#[test]
 fn overlapping_matches_keep_the_most_confident() {
     // 123456782 is a valid TFN; near "licence" it is also licence-shaped.
     let found = find_all("licence 123456782 TFN");

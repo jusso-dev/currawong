@@ -323,7 +323,7 @@ fn is_separator(ch: char) -> bool {
 }
 
 /// Zero-width, bidi and other invisible format characters.
-fn ignorable(ch: char) -> bool {
+pub(crate) fn ignorable(ch: char) -> bool {
     matches!(
         ch,
         '\u{ad}'

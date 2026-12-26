@@ -3,7 +3,7 @@
 use base64::Engine;
 use currawong_core::config::ExtractLimits;
 use currawong_parser::parse::{parse_bytes, parse_request};
-use currawong_parser::text::{body_text, document_text, DlpText, Document};
+use currawong_parser::text::{body_text, document_text, DlpText, Document, MAX_TEXT_BYTES};
 use currawong_parser::ParseRequest;
 use std::io::{Cursor, Write};
 use std::time::Instant;
@@ -246,4 +246,78 @@ fn debug_output_hides_text() {
         incomplete: false,
     };
     assert!(!format!("{text:?}").contains("123456782"));
+}
+
+#[test]
+fn duplicate_subjects_are_all_extracted_for_dlp() {
+    let raw = b"From: a@example.test\r\nTo: b@example.test\r\nSubject: innocent\r\nSubject: =?utf-8?b?VEZOIDEyMyA0NTYgNzgy?=\r\n\r\nhello\r\n";
+    let dlp = body_text(raw);
+    assert!(dlp.text.contains("innocent"), "{:?}", dlp.text);
+    assert!(dlp.text.contains("TFN 123 456 782"), "{:?}", dlp.text);
+}
+
+#[test]
+fn unparseable_raw_fallback_is_bounded_and_marked_incomplete() {
+    let raw = vec![b'A'; MAX_TEXT_BYTES + 64 * 1024];
+    let dlp = body_text(&raw);
+    assert!(dlp.incomplete);
+    assert!(dlp.text.len() <= MAX_TEXT_BYTES, "len={}", dlp.text.len());
+}
+
+#[test]
+fn docx_prioritises_document_xml_and_never_exceeds_text_budget() {
+    let padding = "x".repeat(MAX_TEXT_BYTES + 4096);
+    let doc = zip(&[
+        (
+            "word/comments.xml",
+            &format!(r#"<w:comments {W}><w:p><w:r><w:t>{padding}</w:t></w:r></w:p></w:comments>"#),
+        ),
+        (
+            "word/document.xml",
+            &format!(
+                r#"<?xml version="1.0"?><w:document {W}><w:body><w:p><w:r><w:t>TFN 123 456 782</w:t></w:r></w:p></w:body></w:document>"#
+            ),
+        ),
+    ]);
+    let extracted = text_of(document_text(&doc, true));
+    assert!(extracted.text.contains("TFN 123 456 782"));
+    assert!(extracted.incomplete);
+    assert!(extracted.text.len() <= MAX_TEXT_BYTES);
+}
+
+#[test]
+fn huge_html_with_entities_still_flags_incomplete_when_truncated() {
+    // "&amp;" shrinks from 5 bytes to 1 byte when decoded, so an exact budget
+    // hit inside strip_markup must still propagate `incomplete = true`.
+    let body = format!(
+        "<p>{}</p><p>TFN 123 456 782</p>",
+        "&amp;".repeat(MAX_TEXT_BYTES / 5 + 20)
+    );
+    let raw = format!(
+        "From: a@example.test\r\nTo: b@example.test\r\nSubject: big\r\nContent-Type: text/html\r\n\r\n{body}\r\n"
+    );
+    let dlp = body_text(raw.as_bytes());
+    assert!(dlp.incomplete);
+    assert!(dlp.text.len() <= MAX_TEXT_BYTES);
+}
+
+#[test]
+fn many_xlsx_cells_never_exceed_text_budget() {
+    let mut rows = String::from(
+        r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+    );
+    let cell_text = "x".repeat(256);
+    for i in 1..=6000 {
+        rows.push_str(&format!(
+            r#"<row r="{i}"><c r="A{i}" t="inlineStr"><is><t>{cell_text}</t></is></c></row>"#
+        ));
+    }
+    rows.push_str("</sheetData></worksheet>");
+    let extracted = text_of(document_text(&xlsx(&rows), true));
+    assert!(extracted.incomplete);
+    assert!(
+        extracted.text.len() <= MAX_TEXT_BYTES,
+        "len={}",
+        extracted.text.len()
+    );
 }
