@@ -32,9 +32,7 @@ pub fn parse_pspf(value: &str) -> Option<Classification> {
             value
                 .trim()
                 .trim_start_matches("X-Protective-Marking:")
-                .trim()
-                .replace(": ", ":")
-                .as_str(),
+                .trim(),
         ),
     }
 }

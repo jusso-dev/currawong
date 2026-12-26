@@ -356,20 +356,22 @@ impl Classification {
         }
     }
 
-    /// Case-insensitive. Accepts `OFFICIAL:Sensitive`, `OFFICIAL Sensitive`,
-    /// `OFFICIAL-Sensitive`, `TOP-SECRET` and `TOP SECRET`.
+    /// Case-insensitive. Accepts `OFFICIAL:Sensitive`, `OFFICIAL: Sensitive`,
+    /// `OFFICIAL Sensitive`, `OFFICIAL-Sensitive`, `TOP-SECRET` and `TOP SECRET`.
     pub fn parse(value: &str) -> Option<Self> {
-        let canonical: String = value
-            .trim()
-            .chars()
-            .map(|c| {
-                if matches!(c, ' ' | '-' | '_') {
-                    ':'
-                } else {
-                    c.to_ascii_uppercase()
+        let mut canonical = String::with_capacity(value.len());
+        let mut prev_sep = false;
+        for c in value.trim().chars() {
+            if matches!(c, ':' | ' ' | '-' | '_' | '\t') {
+                if !prev_sep {
+                    canonical.push(':');
+                    prev_sep = true;
                 }
-            })
-            .collect();
+            } else {
+                canonical.push(c.to_ascii_uppercase());
+                prev_sep = false;
+            }
+        }
         Some(match canonical.as_str() {
             "UNOFFICIAL" => Self::Unofficial,
             "OFFICIAL" => Self::Official,
@@ -385,8 +387,8 @@ impl Classification {
 /// What the gateway found in a message's protective markings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkingReport {
-    /// The effective classification: the header's when it is valid,
-    /// otherwise the subject's.
+    /// The effective classification: the highest level found in any header
+    /// or subject marking.
     pub classification: Option<Classification>,
     pub header: Option<Classification>,
     pub subject: Option<Classification>,

@@ -20,9 +20,9 @@ X-Protective-Marking: VER=<version>, NS=<namespace>, SEC=<classification>,
 `CAVEAT` and `ACCESS` may repeat. `EXPIRES` and `DOWNTO` go together, and
 `DOWNTO` must be lower than `SEC`. Classifications are `UNOFFICIAL`,
 `OFFICIAL`, `OFFICIAL:Sensitive`, `PROTECTED`, `SECRET` and `TOP-SECRET`
-(case-insensitive; `OFFICIAL Sensitive` and `OFFICIAL-Sensitive` are
-accepted). Information management markers are `Legal-Privilege`,
-`Legislative-Secrecy` and `Personal-Privacy`.
+(case-insensitive; `OFFICIAL: Sensitive`, `OFFICIAL Sensitive` and
+`OFFICIAL-Sensitive` are accepted). Information management markers are
+`Legal-Privilege`, `Legislative-Secrecy` and `Personal-Privacy`.
 
 The subject form is `[SEC=<classification>(, CAVEAT=...)*(, ACCESS=...)*]`;
 the last one in the subject is used.
@@ -37,12 +37,14 @@ not reflected yet (see `docs/VALIDATION.md`).
   every `[SEC=...]` subject marking (including any second Subject header and
   the `SEC=` level a broken marking claims), so a lower marking elsewhere can
   never lower enforcement.
-- A header section larger than 256 KiB is not inspected and is flagged
-  `pspf.invalid`, so padding cannot hide a marking.
+- A header section larger than 256 KiB is flagged `pspf.invalid`, while any
+  markings within the first 256 KiB are still read so padding cannot hide or
+  downgrade a marking.
 - `pspf.invalid`: a marking is present but breaks the syntax above, or there
   is more than one `X-Protective-Marking` header.
-- `pspf.mismatch`: header and subject both carry a marking and disagree on the
-  classification or the `ACCESS` markers.
+- `pspf.mismatch`: header and subject (or multiple markings) disagree on the
+  classification, caveats or `ACCESS` markers (independent of `ACCESS` or
+  `CAVEAT` order).
 - `pspf.missing`: no marking at all.
 - `pspf.caveat`, `pspf.caveat.<caveat>` (lower case, for example
   `pspf.caveat.sh:cabinet`) and `pspf.access.<marker>` (for example
@@ -62,7 +64,8 @@ not reflected yet (see `docs/VALIDATION.md`).
 | `pspf-required` | Outbound mail with no marking is quarantined in `pspf`. |
 | `pspf-default-marking` | Disabled by default. The alternative to `pspf-required`: adds `SEC=OFFICIAL` to unmarked outbound mail. |
 
-Enforcing TLS for PROTECTED mail needs the `require_tls` action from #35.
+To require verified TLS (or DANE) for PROTECTED mail, add `require_tls` (or
+`require_dane`) to the matching policy's actions.
 
 ## Strictness
 

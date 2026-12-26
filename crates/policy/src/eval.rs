@@ -360,7 +360,13 @@ fn holds(
             signals.counts.get(name).copied().unwrap_or(0) >= *at_least
         }
         Condition::Marking(marking) => match &signals.marking {
-            Some(found) => found.eq_ignore_ascii_case(marking),
+            Some(found) => match (
+                currawong_core::Classification::parse(found),
+                currawong_core::Classification::parse(marking),
+            ) {
+                (Some(a), Some(b)) => a == b,
+                _ => found.eq_ignore_ascii_case(marking),
+            },
             None => marking.eq_ignore_ascii_case("none"),
         },
         Condition::MarkingAtLeast(level) => {

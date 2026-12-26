@@ -15,8 +15,8 @@
 #
 # PROTECTED may only go to government domains. Add more allowed domains as
 # extra `not` conditions, for example `{ not = { recipient = "*@partner.example" } }`.
-# Requiring TLS for PROTECTED mail needs the require_tls action (#35);
-# until then, keep outbound TLS required for these domains in delivery config.
+# To enforce verified TLS (or DANE) for PROTECTED mail, add a policy with the
+# `require_tls` (or `require_dane`) action.
 
 [[policy]]
 id = "pspf-secret"

@@ -1184,6 +1184,24 @@ fn pspf_marking_conditions_and_not_are_validated() {
     assert!(Signals::from_report(&unmarked)
         .flags
         .contains("pspf.missing"));
+
+    // Exact marking condition matches equivalent PSPF spellings such as
+    // `OFFICIAL: Sensitive` and `OFFICIAL:Sensitive`.
+    let sensitive_policy = PolicySet::from_toml(
+        "[[policy]]\nid = \"hold-sensitive\"\nconditions = [{ marking = \"OFFICIAL: Sensitive\" }]\nactions = [{ quarantine = \"pspf\" }]\n",
+    )
+    .unwrap();
+    let sensitive_signals =
+        Signals::from_report(&marked(currawong_core::Classification::OfficialSensitive));
+    assert_eq!(
+        evaluate(
+            &sensitive_signals,
+            &ctx("a@agency.gov.au"),
+            &sensitive_policy
+        )
+        .verdict,
+        quarantine("hold-sensitive")
+    );
 }
 
 #[test]

@@ -73,7 +73,19 @@ pub fn office_detect(data: &[u8]) {
 }
 
 pub fn pspf_parse(data: &[u8]) {
-    let _ = currawong_dlp::parse_pspf(&text(data));
+    let slice = cap(data, 64 * 1024);
+    let s = String::from_utf8_lossy(slice);
+    let _ = currawong_dlp::parse_pspf(&s);
+    let _ = currawong_dlp::pspf::parse_header(&s);
+    let _ = currawong_dlp::pspf::parse_subject_all(&s);
+    let report = currawong_dlp::pspf::inspect(slice);
+    // Invariant: effective classification is never lower than header or subject.
+    if let Some(header) = report.header {
+        assert!(report.classification >= Some(header));
+    }
+    if let Some(subject) = report.subject {
+        assert!(report.classification >= Some(subject));
+    }
 }
 
 pub fn dlp_scan(data: &[u8]) {

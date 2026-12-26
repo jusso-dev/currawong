@@ -11,7 +11,7 @@
 //! Subject syntax: `[SEC=<classification>(, CAVEAT=...)*(, ACCESS=...)*]`,
 //! normally at the end of the subject.
 use currawong_core::{Classification, MarkingReport};
-use mail_parser::MessageParser;
+use mail_parser::{HeaderForm, MessageParser};
 
 /// Longer header or subject markings are refused rather than parsed.
 const MAX_MARKING_LEN: usize = 2048;
@@ -148,14 +148,37 @@ pub fn parse_subject_all(subject: &str) -> Vec<Result<ProtectiveMarking, PspfErr
     found
 }
 
-/// The `SEC=` level in a marking that failed to parse, so a broken marking
-/// still counts at the level it claims.
+/// The highest `SEC=` level in a marking that failed to parse, so a broken
+/// marking still counts at the highest level it claims.
 fn salvage_sec(value: &str) -> Option<Classification> {
     let upper = value.to_ascii_uppercase();
-    let at = upper.find("SEC=")? + 4;
-    let tail = &value[at..];
-    let end = tail.find([',', ']']).unwrap_or(tail.len());
-    Classification::parse(&tail[..end])
+    let mut from = 0;
+    let mut highest: Option<Classification> = None;
+    while let Some(pos) = upper[from..].find("SEC=") {
+        let at = from + pos + 4;
+        let tail = &value[at..];
+        let end = tail.find([',', ']']).unwrap_or(tail.len());
+        if let Some(level) = Classification::parse(&tail[..end]) {
+            highest = Some(highest.map_or(level, |cur| cur.max(level)));
+        }
+        from = at;
+    }
+    highest
+}
+
+/// Compare two markings on classification, sorted caveats and sorted access
+/// markers so field order never causes a false mismatch.
+fn markings_differ(a: &ProtectiveMarking, b: &ProtectiveMarking) -> bool {
+    if a.sec != b.sec {
+        return true;
+    }
+    let norm = |items: &[String]| {
+        let mut out = items.to_vec();
+        out.sort();
+        out.dedup();
+        out
+    };
+    norm(&a.caveats) != norm(&b.caveats) || norm(&a.access) != norm(&b.access)
 }
 
 /// Read both markings from a raw message and compare them. The effective
@@ -169,9 +192,8 @@ pub fn inspect(raw: &[u8]) -> MarkingReport {
         report
             .errors
             .push("header section too large to inspect".into());
-        return report;
     }
-    let head = &raw[..end.unwrap_or(raw.len())];
+    let head = &raw[..end.unwrap_or(raw.len().min(MAX_HEADER_BYTES))];
     // `MAX_HEADER_BYTES` is the limit here, so no field may be left out: it
     // could hold the marking.
     let Some(message) = MessageParser::new()
@@ -193,12 +215,21 @@ pub fn inspect(raw: &[u8]) -> MarkingReport {
         })
         .map(|field| unfold(&String::from_utf8_lossy(field.raw_value())))
         .collect();
-    let mut header_marking = None;
+    let mut header_markings: Vec<ProtectiveMarking> = Vec::new();
+    let mut header_marking: Option<ProtectiveMarking> = None;
     for value in &headers {
         match parse_header(value) {
             Ok(marking) => {
                 levels.push(marking.sec);
-                header_marking.get_or_insert(marking);
+                if let Some(first) = header_markings.first() {
+                    if markings_differ(first, &marking) {
+                        report.mismatch = true;
+                    }
+                }
+                if header_marking.as_ref().is_none_or(|m| marking.sec > m.sec) {
+                    header_marking = Some(marking.clone());
+                }
+                header_markings.push(marking);
             }
             Err(e) => {
                 report.invalid = true;
@@ -213,34 +244,51 @@ pub fn inspect(raw: &[u8]) -> MarkingReport {
             .errors
             .push("header: more than one X-Protective-Marking".into());
     }
-    // Every Subject header, raw, plus the decoded one, so encoded words and
-    // a second Subject header are both seen.
-    let mut subjects: Vec<String> = message
+    // Every Subject header, both raw and RFC 2047 decoded, deduplicated so
+    // encoded words in a second Subject header are seen without duplicating
+    // errors for a single Subject.
+    let mut subject_fields = 0usize;
+    let mut subjects: Vec<String> = Vec::new();
+    let mut push_subject = |value: String| {
+        if !value.is_empty() && !subjects.contains(&value) {
+            subjects.push(value);
+        }
+    };
+    for field in message
         .headers()
         .iter()
         .filter(|field| field.raw_name().eq_ignore_ascii_case("Subject"))
-        .map(|field| unfold(&String::from_utf8_lossy(field.raw_value())))
-        .collect();
-    if subjects.len() > 1 {
+    {
+        subject_fields += 1;
+        push_subject(unfold(&String::from_utf8_lossy(field.raw_value())));
+        if let Some(decoded) = field.parse_as(HeaderForm::Text).value().as_text() {
+            push_subject(unfold(decoded));
+        }
+    }
+    if subject_fields > 1 {
         report.invalid = true;
         report.errors.push("more than one Subject header".into());
     }
+    if let Some(decoded) = message.subject() {
+        push_subject(unfold(decoded));
+    }
+    let mut subject_markings: Vec<ProtectiveMarking> = Vec::new();
     let mut subject_marking: Option<ProtectiveMarking> = None;
-    subjects.extend(message.subject().map(str::to_string));
     for subject in &subjects {
         for found in parse_subject_all(subject) {
             match found {
                 Ok(marking) => {
                     levels.push(marking.sec);
-                    if let Some(first) = &subject_marking {
-                        if first.sec != marking.sec || first.access != marking.access {
+                    if let Some(first) = subject_markings.first() {
+                        if markings_differ(first, &marking) {
                             report.mismatch = true;
                         }
                     }
                     // Keep the highest subject marking.
                     if subject_marking.as_ref().is_none_or(|m| marking.sec > m.sec) {
-                        subject_marking = Some(marking);
+                        subject_marking = Some(marking.clone());
                     }
+                    subject_markings.push(marking);
                 }
                 Err(e) => {
                     report.invalid = true;
@@ -253,16 +301,12 @@ pub fn inspect(raw: &[u8]) -> MarkingReport {
     report.header = header_marking.as_ref().map(|m| m.sec);
     report.subject = subject_marking.as_ref().map(|m| m.sec);
     if let (Some(h), Some(s)) = (&header_marking, &subject_marking) {
-        let mut hc = h.caveats.clone();
-        let mut sc = s.caveats.clone();
-        hc.sort();
-        sc.sort();
-        report.mismatch |= h.sec != s.sec || h.access != s.access || hc != sc;
+        report.mismatch |= markings_differ(h, s);
     }
     report.classification = levels.into_iter().max();
     let mut caveats: Vec<String> = Vec::new();
     let mut access: Vec<String> = Vec::new();
-    for marking in header_marking.iter().chain(subject_marking.iter()) {
+    for marking in header_markings.iter().chain(subject_markings.iter()) {
         caveats.extend(marking.caveats.iter().cloned());
         access.extend(marking.access.iter().cloned());
     }
@@ -613,5 +657,78 @@ X-Protective-Marking: VER=2018.6, NS=gov.au, SEC=PROTECTED\r\nSubject: hi\r\n\r\
         // "Update [SEC=PROTECTED]" as a base64 encoded word.
         let raw = b"Subject: =?UTF-8?B?VXBkYXRlIFtTRUM9UFJPVEVDVEVEXQ==?=\r\n\r\n";
         assert_eq!(inspect(raw).classification, Some(Classification::Protected));
+    }
+
+    #[test]
+    fn pspf_spaced_official_sensitive_and_access_order_are_handled_accurately() {
+        let header = parse_header(
+            "VER=2024.1, NS=gov.au, SEC=OFFICIAL: Sensitive, ACCESS=Personal-Privacy, ACCESS=Legal-Privilege",
+        )
+        .unwrap();
+        assert_eq!(header.sec, Classification::OfficialSensitive);
+
+        // Differing ACCESS order between header and subject is not a mismatch.
+        let raw = b"X-Protective-Marking: VER=2024.1, NS=gov.au, SEC=OFFICIAL: Sensitive, ACCESS=Personal-Privacy, ACCESS=Legal-Privilege\r\n\
+Subject: Brief [SEC=OFFICIAL:Sensitive, ACCESS=Legal-Privilege, ACCESS=Personal-Privacy]\r\n\r\nbody\r\n";
+        let report = inspect(raw);
+        assert!(!report.invalid, "{report:?}");
+        assert!(!report.mismatch, "{report:?}");
+        assert_eq!(
+            report.classification,
+            Some(Classification::OfficialSensitive)
+        );
+        assert_eq!(
+            report.access,
+            vec![
+                "Legal-Privilege".to_string(),
+                "Personal-Privacy".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn pspf_duplicate_headers_second_encoded_subject_and_multi_sec_salvage_keep_highest() {
+        // Second header is higher and carries a caveat and access marker.
+        let raw = b"X-Protective-Marking: VER=2024.1, NS=gov.au, SEC=OFFICIAL\r\n\
+X-Protective-Marking: VER=2024.1, NS=gov.au, SEC=PROTECTED, CAVEAT=SH:CABINET, ACCESS=Legal-Privilege\r\n\
+Subject: Brief [SEC=OFFICIAL]\r\n\r\n";
+        let report = inspect(raw);
+        assert!(report.invalid);
+        assert!(report.mismatch);
+        assert_eq!(report.header, Some(Classification::Protected));
+        assert_eq!(report.classification, Some(Classification::Protected));
+        assert_eq!(report.caveats, vec!["SH:CABINET"]);
+        assert_eq!(report.access, vec!["Legal-Privilege"]);
+
+        // Second Subject header is RFC 2047 encoded ("Brief [SEC=SECRET]").
+        let raw = b"Subject: Brief [SEC=OFFICIAL]\r\n\
+Subject: =?UTF-8?B?QnJpZWYgW1NFQz1TRUNSRVRd?=\r\n\r\n";
+        let report = inspect(raw);
+        assert!(report.invalid);
+        assert!(report.mismatch);
+        assert_eq!(report.subject, Some(Classification::Secret));
+        assert_eq!(report.classification, Some(Classification::Secret));
+
+        // Broken header repeating SEC= salvages the highest classification.
+        let raw = b"X-Protective-Marking: VER=2018.6, NS=gov.au, SEC=OFFICIAL, SEC=PROTECTED\r\nSubject: hi\r\n\r\n";
+        let report = inspect(raw);
+        assert!(report.invalid);
+        assert_eq!(report.classification, Some(Classification::Protected));
+
+        // Single malformed subject produces one error, not duplicates.
+        let raw = b"Subject: Bad [SEC=WHATEVER]\r\n\r\n";
+        let report = inspect(raw);
+        assert!(report.invalid);
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+
+        // Padding after a SECRET header past 256 KiB still sees SECRET and flags invalid.
+        let mut padded = b"X-Protective-Marking: VER=2024.1, NS=gov.au, SEC=SECRET\r\n".to_vec();
+        for i in 0..4000 {
+            padded.extend_from_slice(format!("X-Pad-{i}: {}\r\n", "x".repeat(70)).as_bytes());
+        }
+        padded.extend_from_slice(b"Subject: hi\r\n\r\nbody");
+        let report = inspect(&padded);
+        assert!(report.invalid, "{report:?}");
+        assert_eq!(report.classification, Some(Classification::Secret));
     }
 }
