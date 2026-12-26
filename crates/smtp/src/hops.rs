@@ -66,8 +66,11 @@ impl HopCounter {
 }
 
 /// The host in the `by` clause of a `Received` value, lower case.
+/// Parenthesised RFC 5322 comments are ignored so a comment like
+/// `(handled by proxy)` in the `from` clause cannot hide the real `by` host.
 pub fn received_by(value: &str) -> Option<String> {
-    let mut tokens = value.split_ascii_whitespace();
+    let cleaned = strip_comments(value);
+    let mut tokens = cleaned.split_ascii_whitespace();
     // The word after `from` is whatever the client said in EHLO.
     if tokens.clone().next()?.eq_ignore_ascii_case("from") {
         tokens.nth(1);
@@ -79,14 +82,19 @@ pub fn received_by(value: &str) -> Option<String> {
 /// The address the host that wrote this `Received` value took the message
 /// from, and the name the client gave. Only as good as the host that wrote it.
 pub fn received_from(value: &str) -> Option<(IpAddr, String)> {
-    let mut tokens = value.split_ascii_whitespace();
-    if !tokens.next()?.eq_ignore_ascii_case("from") {
+    let trimmed = value.trim_start();
+    let (head, rest) = split_first_word(trimmed)?;
+    if !head.eq_ignore_ascii_case("from") {
         return None;
     }
-    let helo = tokens.next()?.to_string();
-    let clause: Vec<&str> = tokens
-        .take_while(|token| !token.eq_ignore_ascii_case("by"))
-        .collect();
+    let (helo, rest) = split_first_word(rest)?;
+    // Stop at the first top-level (non-comment) `by` keyword so a comment
+    // mentioning "by" before the IP address does not cut off the `from` clause.
+    let before_by = match find_top_level_by(rest) {
+        Some(pos) => &rest[..pos],
+        None => rest,
+    };
+    let clause: Vec<&str> = before_by.split_ascii_whitespace().collect();
     // `(rdns [address])`, `([address])` and Exchange's `(address)`. A bracketed
     // address is preferred: the reverse name before it is the client's choice.
     let parse = |token: &str| {
@@ -102,7 +110,90 @@ pub fn received_from(value: &str) -> Option<(IpAddr, String)> {
         .filter(|token| token.contains('['))
         .find_map(|token| parse(token));
     let ip = bracketed.or_else(|| clause.iter().find_map(|token| parse(token)))?;
-    Some((ip.to_canonical(), helo))
+    Some((ip.to_canonical(), helo.to_string()))
+}
+
+/// Replace RFC 5322 `( ... )` comments (including nested comments and
+/// backslash-escaped characters) with spaces.
+fn strip_comments(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut depth = 0usize;
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if depth > 0 {
+            match c {
+                '\\' => {
+                    let _ = chars.next();
+                }
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        out.push(' ');
+                    }
+                }
+                _ => {}
+            }
+        } else if c == '(' {
+            depth = 1;
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn split_first_word(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim_start();
+    if s.is_empty() {
+        return None;
+    }
+    match s.find(|c: char| c.is_ascii_whitespace()) {
+        Some(pos) => Some((&s[..pos], &s[pos..])),
+        None => Some((s, "")),
+    }
+}
+
+/// Byte offset of the first standalone `by` keyword outside `(...)` comments.
+fn find_top_level_by(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        if depth > 0 {
+            match bytes[i] {
+                b'\\' => i = (i + 2).min(bytes.len()),
+                b'(' => {
+                    depth += 1;
+                    i += 1;
+                }
+                b')' => {
+                    depth -= 1;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'(' => {
+                depth = 1;
+                i += 1;
+            }
+            b if b.is_ascii_whitespace() => i += 1,
+            _ => {
+                let start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'(' {
+                    i += 1;
+                }
+                if s[start..i].eq_ignore_ascii_case("by") {
+                    return Some(start);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn normalise(host: &str) -> String {
@@ -155,6 +246,8 @@ mod tests {
             "received : from a by GW.currawong.EXAMPLE. with ESMTP\r\n",
             "Received: from a ([192.0.2.1])\r\n\tby gw.currawong.example;\r\n\tdate\r\n",
             "Received: by gw.currawong.example with ESMTP; date\r\n",
+            "Received: from mail.outside.test (handled by proxy [192.0.2.1]) by gw.currawong.example with ESMTP\r\n",
+            "Received: from mail.outside.test (nested (by decoy) [192.0.2.1]) by (relay) gw.currawong.example with ESMTP\r\n",
         ] {
             assert_eq!(count(&[field]).own(), 1, "{field}");
         }
@@ -180,6 +273,10 @@ mod tests {
             ),
             (
                 "from x (1.2.3.4 [198.51.100.7]) by mx.test (Postfix)",
+                Some("198.51.100.7"),
+            ),
+            (
+                "from x (handled by proxy [198.51.100.7]) by mx.test (10.0.0.1)",
                 Some("198.51.100.7"),
             ),
             (

@@ -1,8 +1,9 @@
 //! Panic-free entry points used by cargo-fuzz and the `cargo test` stand-in.
 use crate::{
     auth_sasl::{self, SaslOutcome},
-    command::parse_command,
+    command::{parse_command, valid_helo},
     data::{unstuff, LineDecision},
+    hops::{received_by, received_from, HopCounter},
 };
 
 const MAX_LINE: usize = 1000;
@@ -18,25 +19,35 @@ pub fn command(data: &[u8]) {
         .position(|b| *b == b'\n')
         .unwrap_or(data.len())
         .min(4096);
-    let _ = parse_command(&data[..end]);
+    let slice = &data[..end];
+    let _ = parse_command(slice);
+    if let Ok(text) = std::str::from_utf8(slice) {
+        let _ = valid_helo(text);
+    }
 }
 
 /// The DATA phase as the session reads it: CRLF framing with the line limit
 /// (a bare LF ends it), then `unstuff`, including the drain after a size
-/// overflow.
+/// overflow, plus `Received` hop-counting and address parsing.
 pub fn data(data: &[u8]) {
     let mut rest = cap(data);
     let mut out = Vec::new();
     let mut too_large = false;
+    let mut hops = HopCounter::new("gw.currawong.example");
     while let Some(pos) = rest.iter().position(|b| *b == b'\n') {
         let Some(line) = rest[..pos].strip_suffix(b"\r") else {
             return;
         };
         rest = &rest[pos + 1..];
         match unstuff(line, out.len(), MAX_LINE, MAX_BYTES) {
-            Ok(None) => return,
+            Ok(None) => break,
             Ok(Some(_)) | Err(LineDecision::TooLarge) if too_large => {}
             Ok(Some(chunk)) => {
+                hops.field(chunk);
+                if let Ok(text) = std::str::from_utf8(chunk) {
+                    let _ = received_by(text);
+                    let _ = received_from(text);
+                }
                 out.extend_from_slice(chunk);
                 out.extend_from_slice(b"\r\n");
             }
@@ -44,6 +55,7 @@ pub fn data(data: &[u8]) {
             Err(_) => return,
         }
     }
+    let _ = hops.looping();
 }
 
 /// AUTH: the first line is `MECHANISM [initial-response]`, later lines are

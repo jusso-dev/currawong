@@ -40,6 +40,14 @@ pub const JOURNAL_PIPELINE: &str = "journal";
 
 /// Failed AUTH attempts allowed on one connection before it is closed.
 const MAX_AUTH_FAILURES: u32 = 3;
+/// Consecutive syntax or bare-LF errors before a session is closed.
+const MAX_COMMAND_ERRORS: u32 = 20;
+/// Maximum bytes kept in memory for a single `Authentication-Results` header
+/// field before it is treated as oversized/untrusted and dropped.
+const MAX_AUTH_RESULTS_BYTES: usize = 64 * 1024;
+/// Maximum bytes kept in memory for a single `Received` header field for hop
+/// counting (larger than `HopCounter`'s own 4096-byte value cap).
+const MAX_RECEIVED_BUFFER: usize = 4096 + 64;
 
 pub struct SessionContext {
     pub cfg: Arc<currawong_core::Config>,
@@ -136,6 +144,7 @@ struct Session<'a> {
     sasl: SaslState,
     sasl_done: bool,
     auth_failures: u32,
+    command_errors: u32,
     tls_info: Option<(String, String)>,
     helo: String,
     tx: Transaction,
@@ -166,6 +175,7 @@ pub async fn run_session(
         sasl: SaslState::Idle,
         sasl_done: false,
         auth_failures: 0,
+        command_errors: 0,
         tls_info,
         helo: String::new(),
         tx: empty_tx(),
@@ -239,6 +249,9 @@ impl Session<'_> {
                 Ok(Line::Crlf(line)) => line,
                 Ok(Line::BareLf(_)) => {
                     conn.reply("500 5.5.2 lines must end with CRLF").await?;
+                    if self.record_command_error(conn).await? == Flow::Close {
+                        return Ok(Flow::Close);
+                    }
                     continue;
                 }
                 Ok(Line::TooLong) => {
@@ -250,6 +263,15 @@ impl Session<'_> {
                 Err(err) => return timed_out(conn, err).await,
             };
             if self.sasl != SaslState::Idle {
+                if line.iter().any(|&b| b < 0x20 || b == 0x7f) {
+                    self.sasl = SaslState::Idle;
+                    conn.reply("501 5.5.2 control characters are not permitted")
+                        .await?;
+                    if self.record_command_error(conn).await? == Flow::Close {
+                        return Ok(Flow::Close);
+                    }
+                    continue;
+                }
                 let text = String::from_utf8_lossy(&line);
                 let (next_state, outcome) =
                     auth_sasl::next(std::mem::take(&mut self.sasl), text.trim());
@@ -266,12 +288,24 @@ impl Session<'_> {
         }
     }
 
+    async fn record_command_error(&mut self, conn: &mut Conn) -> io::Result<Flow> {
+        self.command_errors += 1;
+        if self.command_errors >= MAX_COMMAND_ERRORS {
+            let _ = conn
+                .reply("421 4.7.0 too many errors, closing connection")
+                .await;
+            return Ok(Flow::Close);
+        }
+        Ok(Flow::Continue)
+    }
+
     async fn command(&mut self, conn: &mut Conn, line: &[u8]) -> io::Result<Flow> {
         let Ok(command) = command::parse_command(line) else {
             conn.reply("500 5.5.2 syntax error or command not recognised")
                 .await?;
-            return Ok(Flow::Continue);
+            return self.record_command_error(conn).await;
         };
+        self.command_errors = 0;
         match command {
             Command::Quit => {
                 conn.reply("221 2.0.0 goodbye").await?;
@@ -312,6 +346,11 @@ impl Session<'_> {
         if arg.is_empty() {
             return conn
                 .reply("501 5.5.4 a domain or address literal is required")
+                .await;
+        }
+        if !command::valid_helo(&arg) {
+            return conn
+                .reply("501 5.5.4 invalid domain or address literal")
                 .await;
         }
         self.helo = arg;
@@ -695,12 +734,13 @@ impl Session<'_> {
         let mut drained = 0usize;
         let mut too_large = false;
         let mut spool_failed = false;
-        // In the header section each field (with its folded lines) is held
-        // until the next one starts, so forged Authentication-Results can be
-        // removed before anything is spooled while memory stays at one field.
+        // Stream header fields with bounded memory: ordinary headers go
+        // straight to the spool, `Received` keeps at most a 4 KiB prefix for
+        // hop counting, and `Authentication-Results` is buffered up to 64 KiB
+        // so forged headers are removed before spooling.
         let authserv_id = &self.ctx.cfg.auth.authserv_id;
         let mut in_header = true;
-        let mut field: Vec<u8> = Vec::new();
+        let mut header_field = HeaderField::None;
         let mut hops = HopCounter::new(&self.ctx.cfg.gateway.hostname);
         loop {
             let Ok(next) = tokio::time::timeout_at(deadline, conn.line()).await else {
@@ -736,15 +776,9 @@ impl Session<'_> {
                     size += chunk.len() + 2;
                     let folded = chunk.first().is_some_and(|b| *b == b' ' || *b == b'\t');
                     let written = if in_header && folded {
-                        field.extend_from_slice(chunk);
-                        field.extend_from_slice(b"\r\n");
-                        Ok(())
+                        header_field.push_folded(chunk, &mut body).await
                     } else if in_header {
-                        let held = std::mem::take(&mut field);
-                        hops.field(&held);
-                        let flushed = body
-                            .write(&currawong_auth::strip_forged(&held, authserv_id))
-                            .await;
+                        let flushed = header_field.flush(&mut hops, &mut body, authserv_id).await;
                         if chunk.is_empty() {
                             in_header = false;
                             match flushed {
@@ -752,9 +786,8 @@ impl Session<'_> {
                                 Err(err) => Err(err),
                             }
                         } else {
-                            field.extend_from_slice(chunk);
-                            field.extend_from_slice(b"\r\n");
-                            flushed
+                            let started = header_field.start(chunk, &mut body).await;
+                            flushed.and(started)
                         }
                     } else {
                         match body.write(chunk).await {
@@ -783,21 +816,20 @@ impl Session<'_> {
             conn.reply("552 5.3.4 message size exceeds limit").await?;
             return Ok(Flow::Continue);
         }
-        hops.field(&field);
+        // Flush any trailing header field (a header-only message with no blank
+        // line) before checking hops.
+        if !spool_failed {
+            if let Err(err) = header_field.flush(&mut hops, &mut body, authserv_id).await {
+                tracing::error!(%err, "spool write failed");
+                spool_failed = true;
+            }
+        } else {
+            header_field.count_hops_only(&mut hops);
+        }
         if hops.looping() {
             self.report_loop(&tx, &hops);
             conn.reply("554 5.4.6 Routing loop detected").await?;
             return Ok(Flow::Continue);
-        }
-        // The last field of a message with no blank line is still held.
-        if !field.is_empty() {
-            if let Err(err) = body
-                .write(&currawong_auth::strip_forged(&field, authserv_id))
-                .await
-            {
-                tracing::error!(%err, "spool write failed");
-                spool_failed = true;
-            }
         }
         if spool_failed {
             conn.reply("451 4.3.0 spool unavailable").await?;
@@ -897,26 +929,154 @@ async fn timed_out(conn: &mut Conn, err: io::Error) -> io::Result<Flow> {
 
 /// RFC 1870 SIZE, RFC 6152 BODY, RFC 6531 SMTPUTF8 and RFC 4954 AUTH.
 fn mail_param_error(params: &[(String, String)], max_bytes: u64) -> Option<&'static str> {
+    let mut seen: Vec<&str> = Vec::with_capacity(params.len());
     for (key, value) in params {
+        if seen.contains(&key.as_str()) {
+            return Some("501 5.5.4 duplicate MAIL parameter");
+        }
+        seen.push(key.as_str());
         match key.as_str() {
-            "SIZE" => match value.parse::<u64>() {
-                Ok(size) if size > max_bytes => {
-                    return Some("552 5.3.4 message size exceeds limit")
+            "SIZE" => {
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Some("501 5.5.4 invalid SIZE value");
                 }
-                Ok(_) => {}
-                Err(_) => return Some("501 5.5.4 invalid SIZE value"),
-            },
+                match value.parse::<u64>() {
+                    Ok(size) if size > max_bytes => {
+                        return Some("552 5.3.4 message size exceeds limit")
+                    }
+                    Ok(_) => {}
+                    Err(_) => return Some("501 5.5.4 invalid SIZE value"),
+                }
+            }
             "BODY" => {
                 if !value.eq_ignore_ascii_case("7BIT") && !value.eq_ignore_ascii_case("8BITMIME") {
                     return Some("501 5.5.4 invalid BODY value");
                 }
             }
             "SMTPUTF8" if value.is_empty() => {}
-            "AUTH" => {}
+            "SMTPUTF8" => return Some("501 5.5.4 SMTPUTF8 takes no value"),
+            "AUTH" if !value.is_empty() => {}
+            "AUTH" => return Some("501 5.5.4 invalid AUTH value"),
             _ => return Some("555 5.5.4 unsupported MAIL parameter"),
         }
     }
     None
+}
+
+/// Bounded streaming state for one RFC 5322 header field during `DATA`.
+enum HeaderField {
+    None,
+    PassThrough,
+    Received(Vec<u8>),
+    AuthResults(Vec<u8>),
+    DropAuthResults,
+}
+
+impl HeaderField {
+    async fn start(
+        &mut self,
+        chunk: &[u8],
+        body: &mut currawong_spool::PendingBody,
+    ) -> currawong_spool::Result<()> {
+        let name = chunk
+            .iter()
+            .position(|&b| b == b':')
+            .map(|colon| chunk[..colon].trim_ascii_end());
+        if name.is_some_and(|n| n.eq_ignore_ascii_case(b"authentication-results")) {
+            let mut buf = Vec::with_capacity(chunk.len() + 2);
+            buf.extend_from_slice(chunk);
+            buf.extend_from_slice(b"\r\n");
+            *self = if buf.len() <= MAX_AUTH_RESULTS_BYTES {
+                Self::AuthResults(buf)
+            } else {
+                Self::DropAuthResults
+            };
+            return Ok(());
+        }
+        if name.is_some_and(|n| n.eq_ignore_ascii_case(b"received")) {
+            let mut buf = Vec::with_capacity((chunk.len() + 2).min(MAX_RECEIVED_BUFFER));
+            append_capped(&mut buf, chunk, MAX_RECEIVED_BUFFER);
+            append_capped(&mut buf, b"\r\n", MAX_RECEIVED_BUFFER);
+            *self = Self::Received(buf);
+            write_line(body, chunk).await
+        } else {
+            *self = Self::PassThrough;
+            write_line(body, chunk).await
+        }
+    }
+
+    async fn push_folded(
+        &mut self,
+        chunk: &[u8],
+        body: &mut currawong_spool::PendingBody,
+    ) -> currawong_spool::Result<()> {
+        match self {
+            Self::None | Self::PassThrough => {
+                *self = Self::PassThrough;
+                write_line(body, chunk).await
+            }
+            Self::Received(buf) => {
+                append_capped(buf, chunk, MAX_RECEIVED_BUFFER);
+                append_capped(buf, b"\r\n", MAX_RECEIVED_BUFFER);
+                write_line(body, chunk).await
+            }
+            Self::AuthResults(buf) => {
+                if buf.len().saturating_add(chunk.len() + 2) <= MAX_AUTH_RESULTS_BYTES {
+                    buf.extend_from_slice(chunk);
+                    buf.extend_from_slice(b"\r\n");
+                } else {
+                    tracing::warn!("dropping oversized Authentication-Results header");
+                    *self = Self::DropAuthResults;
+                }
+                Ok(())
+            }
+            Self::DropAuthResults => Ok(()),
+        }
+    }
+
+    async fn flush(
+        &mut self,
+        hops: &mut HopCounter,
+        body: &mut currawong_spool::PendingBody,
+        authserv_id: &str,
+    ) -> currawong_spool::Result<()> {
+        match std::mem::replace(self, Self::None) {
+            Self::None | Self::PassThrough | Self::DropAuthResults => Ok(()),
+            Self::Received(buf) => {
+                hops.field(&buf);
+                Ok(())
+            }
+            Self::AuthResults(buf) => {
+                let cleaned = currawong_auth::strip_forged(&buf, authserv_id);
+                if cleaned.is_empty() {
+                    Ok(())
+                } else {
+                    body.write(&cleaned).await
+                }
+            }
+        }
+    }
+
+    fn count_hops_only(&mut self, hops: &mut HopCounter) {
+        if let Self::Received(buf) = std::mem::replace(self, Self::None) {
+            hops.field(&buf);
+        }
+    }
+}
+
+fn append_capped(buf: &mut Vec<u8>, bytes: &[u8], cap: usize) {
+    let room = cap.saturating_sub(buf.len());
+    if room > 0 {
+        buf.extend_from_slice(&bytes[..bytes.len().min(room)]);
+    }
+}
+
+async fn write_line(
+    body: &mut currawong_spool::PendingBody,
+    chunk: &[u8],
+) -> currawong_spool::Result<()> {
+    body.write(chunk).await?;
+    body.write(b"\r\n").await
 }
 
 fn check_reply(result: &CheckResult) -> Option<String> {

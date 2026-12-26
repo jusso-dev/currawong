@@ -1855,3 +1855,75 @@ async fn data_strips_folded_forged_authentication_results_while_streaming() {
         )
     );
 }
+
+#[tokio::test]
+async fn session_rejects_invalid_helo_duplicate_mail_params_and_error_floods() {
+    let h = harness().await;
+    let (mut c, _, _) = start(h.ctx(ListenerRole::Inbound), peer([203, 0, 113, 97])).await;
+    for bad in [
+        "EHLO two words",
+        "EHLO (unclosed",
+        "EHLO a;b",
+        "EHLO [not-an-ip]",
+        &format!("EHLO {}", "a".repeat(256)),
+    ] {
+        assert_eq!(code(&c.cmd(bad).await), "501", "{bad}");
+    }
+    assert_eq!(code(&c.cmd("EHLO [192.0.2.1]").await), "250");
+    assert_eq!(code(&c.cmd("EHLO [IPv6:2001:db8::1]").await), "250");
+    for bad_mail in [
+        "MAIL FROM:<a@x.test> SIZE=10 SIZE=20",
+        "MAIL FROM:<a@x.test> SIZE=+100",
+        "MAIL FROM:<a@x.test> SMTPUTF8=yes",
+        "MAIL FROM:<a@x.test> AUTH",
+    ] {
+        assert_eq!(code(&c.cmd(bad_mail).await), "501", "{bad_mail}");
+    }
+    assert_eq!(
+        code(&c.cmd("MAIL FROM:<a@x.test> AUTH=<> SIZE=10 SMTPUTF8").await),
+        "250"
+    );
+    assert_eq!(code(&c.cmd("RSET").await), "250");
+
+    // Consecutive syntax errors disconnect the client instead of pinning a slot.
+    for _ in 0..20 {
+        assert_eq!(code(&c.cmd("NO_SUCH_VERB").await), "500");
+    }
+    let closed_reply = c.reply().await;
+    assert!(closed_reply.starts_with("421 4.7.0"), "{closed_reply}");
+    assert!(c.closed().await);
+}
+
+#[tokio::test]
+async fn data_streams_large_folded_headers_and_drops_oversized_auth_results() {
+    let h = harness().await;
+    let (mut c, _, _) = start(h.ctx(ListenerRole::Inbound), peer([203, 0, 113, 98])).await;
+    begin_transaction(&mut c).await;
+    // Oversized (>64 KiB) Authentication-Results header must be dropped without OOM.
+    c.send(b"Authentication-Results: other.example;\r\n").await;
+    let fold = format!(" {}\r\n", "a".repeat(900));
+    for _ in 0..80 {
+        c.send(fold.as_bytes()).await;
+    }
+    // Ordinary large folded header (>100 KiB) streams cleanly into the spool.
+    c.send(b"X-Large: start\r\n").await;
+    for _ in 0..120 {
+        c.send(fold.as_bytes()).await;
+    }
+    c.send(b"Authentication-Results: kept.example; spf=pass\r\nSubject: big\r\n\r\nbody\r\n.\r\n")
+        .await;
+    assert!(c.reply().await.starts_with("250 2.0.0"));
+    let stored = h.incoming().await;
+    let body = h.spool.read_body(&stored[0].id).await.unwrap();
+    let text = String::from_utf8(body).unwrap();
+    assert!(
+        !text.contains("other.example"),
+        "oversized AR should be dropped"
+    );
+    assert!(
+        text.contains("X-Large: start"),
+        "ordinary folded header kept"
+    );
+    assert!(text.contains("kept.example; spf=pass"), "normal AR kept");
+    assert!(text.ends_with("Subject: big\r\n\r\nbody\r\n"));
+}

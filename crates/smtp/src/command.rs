@@ -151,13 +151,48 @@ fn parse_path(rest: &str, keyword: &str) -> Result<(String, Vec<(String, String)
 fn parse_params(src: &str) -> Result<Vec<(String, String)>, ReplyCode> {
     let mut out = Vec::new();
     for token in src.split_whitespace() {
-        let (key, value) = token.split_once('=').unwrap_or((token, ""));
+        let (key, value) = match token.split_once('=') {
+            Some((key, value)) => {
+                // RFC 5321 section 4.1.2: an `=` must be followed by a non-empty value.
+                if value.is_empty() {
+                    return Err(ReplyCode);
+                }
+                (key, value)
+            }
+            None => (token, ""),
+        };
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err(ReplyCode);
         }
         out.push((key.to_ascii_uppercase(), value.to_string()));
     }
     Ok(out)
+}
+
+/// Validate a domain or address literal given to EHLO/HELO. Rejects spaces,
+/// control characters and header-breaking punctuation so `Received:` headers
+/// built from `helo` stay well-formed.
+pub fn valid_helo(arg: &str) -> bool {
+    if arg.is_empty() || arg.len() > MAX_DOMAIN {
+        return false;
+    }
+    if arg.chars().any(|c| {
+        c.is_control() || c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | ';' | '\\' | '"')
+    }) {
+        return false;
+    }
+    if let Some(literal) = arg.strip_prefix('[') {
+        let Some(literal) = literal.strip_suffix(']') else {
+            return false;
+        };
+        return match literal.get(..5) {
+            Some(tag) if tag.eq_ignore_ascii_case("IPv6:") => {
+                literal[5..].parse::<std::net::Ipv6Addr>().is_ok()
+            }
+            _ => literal.parse::<std::net::Ipv4Addr>().is_ok(),
+        };
+    }
+    !arg.contains('[') && !arg.contains(']')
 }
 
 /// `local-part@domain` with RFC 5321 lengths, returned with any trailing
@@ -327,6 +362,8 @@ mod tests {
             b"RCPT TO:junk<a@b.test>",
             b"MAIL FROM:junk <a@b.test>",
             b"MAIL FROM:<a@b.test>SIZE=1",
+            b"MAIL FROM:<a@b.test> SIZE=",
+            b"MAIL FROM:<a@b.test> SMTPUTF8=",
             b"RCPT TO:<a@b.test> X\x01=1",
             b"RCPT TO:<@relay.test:a@b.test>",
             b"RCPT TO:<nobody>",
