@@ -18,4 +18,6 @@ jobs:
       # The Exchange Online connector script, against stand-in cmdlets.
       - run: pwsh -NoProfile -File scripts/m365/test-connectors.ps1
       - run: cargo install cargo-deny --locked
-      - run: cargo deny check
+      # The advisory list comes from GitHub, which a runner cannot always reach.
+      - run: for _ in 1 2 3; do cargo deny fetch && break; sleep 20; done
+      - run: cargo deny --offline check
