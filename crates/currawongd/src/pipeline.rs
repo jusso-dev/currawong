@@ -234,16 +234,17 @@ impl Pipeline {
     /// are never delivered. Returns the cleaned bytes.
     pub async fn strip_spooled(
         &self,
-        raw: &[u8],
+        raw: Vec<u8>,
         body_path: Option<&Path>,
     ) -> Result<Vec<u8>, String> {
-        let cleaned = strip_forged(raw, self.auth.authserv_id());
-        if cleaned.len() != raw.len() {
-            if let Some(path) = body_path {
-                rewrite_body(path, &cleaned)
-                    .await
-                    .map_err(|err| format!("could not strip forged headers: {err}"))?;
-            }
+        let cleaned = match strip_forged(&raw, self.auth.authserv_id()) {
+            Cow::Owned(cleaned) => cleaned,
+            Cow::Borrowed(_) => return Ok(raw),
+        };
+        if let Some(path) = body_path {
+            rewrite_body(path, &cleaned)
+                .await
+                .map_err(|err| format!("could not strip forged headers: {err}"))?;
         }
         Ok(cleaned)
     }

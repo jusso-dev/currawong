@@ -289,7 +289,7 @@ async fn classify_one(
         }
         _ => raw,
     };
-    let raw = pipeline.strip_spooled(&raw, body_path.as_deref()).await?;
+    let raw = pipeline.strip_spooled(raw, body_path.as_deref()).await?;
     let (raw, relayed) = pipeline
         .take_stamps(&env, raw, body_path.as_deref())
         .await?;

@@ -33,6 +33,7 @@ use currawong_spool::{Envelope, Spool};
 use currawong_store::{recipients::normalise, MessageQuery, Scope, Sealer, State};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::path::Path;
 use time::OffsetDateTime;
 
@@ -144,11 +145,12 @@ fn split(raw: &[u8]) -> (Vec<Field<'_>>, &[u8]) {
     (fields, b"")
 }
 
-/// The message without its stamps, and their values.
-fn take(raw: &[u8]) -> (Vec<u8>, Vec<String>) {
+/// The message without its stamps, and their values. Copied only when it has
+/// any.
+fn take(raw: &[u8]) -> (Cow<'_, [u8]>, Vec<String>) {
     let (fields, body) = split(raw);
     if !fields.iter().any(|field| field.is(HEADER)) {
-        return (raw.to_vec(), Vec::new());
+        return (Cow::Borrowed(raw), Vec::new());
     }
     let mut out = Vec::with_capacity(raw.len());
     let mut stamps = Vec::new();
@@ -163,7 +165,7 @@ fn take(raw: &[u8]) -> (Vec<u8>, Vec<String>) {
     let header_len: usize = fields.iter().map(|field| field.0.len()).sum();
     out.extend_from_slice(&raw[header_len..raw.len() - body.len()]);
     out.extend_from_slice(body);
-    (out, stamps)
+    (Cow::Owned(out), stamps)
 }
 
 fn mac(
@@ -241,10 +243,12 @@ impl Pipeline {
         raw: Vec<u8>,
         body_path: Option<&Path>,
     ) -> Result<(Vec<u8>, Option<Relayed>), String> {
-        let (clean, stamps) = take(&raw);
-        if stamps.is_empty() {
-            return Ok((raw, None));
-        }
+        let (clean, stamps) = match take(&raw) {
+            (Cow::Owned(clean), stamps) => (clean, stamps),
+            (Cow::Borrowed(_), _) => return Ok((raw, None)),
+        };
+        // Not needed again, and it may be large.
+        drop(raw);
         if let Some(path) = body_path {
             rewrite_body(path, &clean)
                 .await
@@ -470,15 +474,20 @@ mod tests {
         let (clean, stamps) = take(raw);
         assert_eq!(stamps, ["one", "two three"]);
         assert_eq!(
-            clean,
+            clean.as_ref(),
             b"Subject: hi\r\nX-Currawong-Scanner: kept\r\n\r\nX-Currawong-Scan: body\r\n"
         );
         for whole in [
             &b"X-Currawong-Scan: only\r\n"[..],
             b"X-Currawong-Scan: only",
         ] {
-            assert_eq!(take(whole), (Vec::new(), vec!["only".to_string()]));
+            assert_eq!(
+                take(whole),
+                (Cow::Owned(Vec::new()), vec!["only".to_string()])
+            );
         }
-        assert_eq!(take(b"").0, b"");
+        for none in [&b""[..], b"Subject: hi\r\n\r\nX-Currawong-Scan: body\r\n"] {
+            assert!(matches!(take(none).0, Cow::Borrowed(same) if same == none));
+        }
     }
 }

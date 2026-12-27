@@ -2,9 +2,13 @@
 //! (RFC 8601 section 5). The authserv-id is read with a small CFWS-aware
 //! tokeniser so comments, odd whitespace and a trailing dot do not hide a
 //! forgery.
-pub fn strip_forged(raw: &[u8], authserv_id: &str) -> Vec<u8> {
+use std::borrow::Cow;
+
+/// `raw` without the headers that claim `authserv_id`. Copied only when there
+/// is one to remove.
+pub fn strip_forged<'a>(raw: &'a [u8], authserv_id: &str) -> Cow<'a, [u8]> {
     let id = normalise(authserv_id.as_bytes());
-    let mut out = Vec::with_capacity(raw.len());
+    let mut cleaned: Option<Vec<u8>> = None;
     let mut index = 0;
     while index < raw.len() {
         let line_end = next_line(raw, index);
@@ -18,13 +22,25 @@ pub fn strip_forged(raw: &[u8], authserv_id: &str) -> Vec<u8> {
             end = next_line(raw, end);
         }
         let field = &raw[index..end];
-        if !claims_id(field, &id) {
-            out.extend_from_slice(field);
+        if claims_id(field, &id) {
+            // Everything before the first one is kept.
+            cleaned.get_or_insert_with(|| {
+                let mut kept = Vec::with_capacity(raw.len());
+                kept.extend_from_slice(&raw[..index]);
+                kept
+            });
+        } else if let Some(kept) = &mut cleaned {
+            kept.extend_from_slice(field);
         }
         index = end;
     }
-    out.extend_from_slice(&raw[index..]);
-    out
+    match cleaned {
+        Some(mut kept) => {
+            kept.extend_from_slice(&raw[index..]);
+            Cow::Owned(kept)
+        }
+        None => Cow::Borrowed(raw),
+    }
 }
 
 fn next_line(raw: &[u8], start: usize) -> usize {
@@ -115,20 +131,20 @@ fn normalise(id: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_forged;
+    use super::{strip_forged, Cow};
 
     const ID: &str = "currawong.example.test";
 
     fn stripped(headers: &str) -> String {
         let raw = format!("From: a@example.test\r\n{headers}Subject: hi\r\n\r\nbody\r\n");
-        String::from_utf8(strip_forged(raw.as_bytes(), ID)).unwrap()
+        String::from_utf8(strip_forged(raw.as_bytes(), ID).into_owned()).unwrap()
     }
 
     #[test]
     fn removes_our_authserv_id_including_folded_headers() {
         let raw = b"From: a@example.test\r\nAuthentication-Results: currawong.example.test;\r\n\tdkim=pass\r\nAuthentication-Results: other.example;\r\n\tspf=pass\r\nSubject: hi\r\n\r\nbody\r\n";
         let stripped = strip_forged(raw, ID);
-        let text = String::from_utf8(stripped).unwrap();
+        let text = String::from_utf8(stripped.into_owned()).unwrap();
         assert!(!text.to_ascii_lowercase().contains("dkim=pass"));
         assert!(text.contains("other.example"));
         assert!(text.contains("body"));
@@ -199,9 +215,33 @@ mod tests {
     }
 
     #[test]
+    fn a_message_with_nothing_to_remove_is_not_copied() {
+        for raw in [
+            &b"From: a@example.test\r\nAuthentication-Results: other.example; spf=pass\r\n\r\nbody"
+                [..],
+            b"Subject: no body",
+            b"\r\nbody",
+            b"",
+        ] {
+            assert!(matches!(strip_forged(raw, ID), Cow::Borrowed(same) if same == raw));
+        }
+    }
+
+    #[test]
+    fn every_forged_header_is_removed_wherever_it_is() {
+        let forged = "Authentication-Results: currawong.example.test; dkim=pass\r\n";
+        let raw = format!("{forged}From: a@example.test\r\n{forged}{forged}To: b@example.test\r\n{forged}\r\n{forged}");
+        assert_eq!(
+            String::from_utf8(strip_forged(raw.as_bytes(), ID).into_owned()).unwrap(),
+            format!("From: a@example.test\r\nTo: b@example.test\r\n\r\n{forged}")
+        );
+        assert_eq!(strip_forged(forged.as_bytes(), ID).as_ref(), b"");
+    }
+
+    #[test]
     fn bare_lf_headers_are_handled() {
         let raw = b"From: a@example.test\nAuthentication-Results: currawong.example.test; dkim=pass\nSubject: hi\n\nbody\n";
-        let out = String::from_utf8(strip_forged(raw, ID)).unwrap();
+        let out = String::from_utf8(strip_forged(raw, ID).into_owned()).unwrap();
         assert_eq!(out, "From: a@example.test\nSubject: hi\n\nbody\n");
     }
 }
