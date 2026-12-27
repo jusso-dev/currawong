@@ -364,6 +364,28 @@ async fn session_body_streams_to_the_spool_before_the_final_dot() {
 }
 
 #[tokio::test]
+async fn a_recipient_named_twice_gets_one_copy() {
+    let h = harness().await;
+    let (mut c, _, _) = start(h.ctx(ListenerRole::Inbound), peer([203, 0, 113, 16])).await;
+    c.cmd("EHLO client.test").await;
+    assert_eq!(code(&c.cmd("MAIL FROM:<a@x.test>").await), "250");
+    for rcpt in [
+        "b@example.test",
+        "c@example.test",
+        "b@EXAMPLE.test",
+        "B@example.test",
+    ] {
+        let reply = c.cmd(&format!("RCPT TO:<{rcpt}>")).await;
+        assert_eq!(reply, "250 2.1.5 OK\r\n", "{rcpt}");
+    }
+    assert_eq!(code(&c.cmd("DATA").await), "354");
+    assert!(c.cmd("Subject: x\r\n\r\nhi\r\n.").await.starts_with("250"));
+    // Another server may tell `B` from `b`, so that is not ours to merge.
+    let expected = ["b@example.test", "c@example.test", "B@example.test"];
+    assert_eq!(h.incoming().await[0].rcpt_to, expected);
+}
+
+#[tokio::test]
 async fn session_state_machine_and_parameter_errors() {
     let h = harness().await;
     let (mut c, _, _) = start(h.ctx(ListenerRole::Inbound), peer([203, 0, 113, 16])).await;

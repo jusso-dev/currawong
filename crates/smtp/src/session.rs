@@ -589,6 +589,16 @@ impl Session<'_> {
             conn.reply(JOURNAL_ALONE).await?;
             return Ok(Flow::Continue);
         }
+        // Named twice, delivered once. It was checked the first time.
+        if self
+            .tx
+            .rcpts
+            .iter()
+            .any(|rcpt| same_mailbox(rcpt, &address))
+        {
+            conn.reply("250 2.1.5 OK").await?;
+            return Ok(Flow::Continue);
+        }
         let domain = command::domain_of(&address).unwrap_or("");
         let local = self.ctx.cfg.live().accepts(domain);
         if !local {
@@ -1083,6 +1093,17 @@ fn check_reply(result: &CheckResult) -> Option<String> {
     match result {
         CheckResult::Pass | CheckResult::Score(_) => None,
         CheckResult::TempFail(line) | CheckResult::Reject(line) => Some(line.clone()),
+    }
+}
+
+/// The same address. Only the domain ignores case: what the local part means is
+/// for the server that has the mailbox (RFC 5321 section 2.4).
+fn same_mailbox(a: &str, b: &str) -> bool {
+    match (a.rsplit_once('@'), b.rsplit_once('@')) {
+        (Some((a, a_domain)), Some((b, b_domain))) => {
+            a == b && a_domain.eq_ignore_ascii_case(b_domain)
+        }
+        _ => a == b,
     }
 }
 
