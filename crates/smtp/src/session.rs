@@ -6,7 +6,7 @@ use crate::{
     data::{unstuff, LineDecision},
     hops::HopCounter,
     line::{read_line, Line},
-    relay::{AuthContext, Login, Relay},
+    relay::{AuthContext, Login, Relay, Senders},
     tls::{tls_labels, TlsManager},
 };
 use currawong_core::{
@@ -162,7 +162,7 @@ pub async fn run_session(
     let trusted = ctx.relay.tenant_for_ip(ip).map(|tenant| AuthContext {
         tenant_id: tenant.id.clone(),
         principal: "trusted-ip".into(),
-        senders: None,
+        senders: Senders::Network,
     });
     let mut session = Session {
         ctx: &ctx,
@@ -521,7 +521,7 @@ impl Session<'_> {
                 .is_some_and(|domain| self.ctx.relay.owns_domain(&context.tenant_id, domain));
             foreign = !owned
                 && !address.is_empty()
-                && context.senders.is_none()
+                && context.senders == Senders::Network
                 && self.ctx.cfg.relays_foreign_senders(&context.tenant_id);
             if !owned && !address.is_empty() && !foreign {
                 conn.reply("550 5.7.1 sender domain is not owned by this tenant")
@@ -529,9 +529,9 @@ impl Session<'_> {
                 metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
                 return Ok(Flow::Continue);
             }
-            // An SMTP AUTH login sends only as its own address or a listed alias,
-            // so one user cannot borrow another user's identity and policies.
-            if let Some(senders) = &context.senders {
+            // A person's or device's login sends only as its own address or a
+            // listed alias, so it cannot borrow another's identity and policies.
+            if let Senders::Listed(senders) = &context.senders {
                 if !senders.contains(&address.to_ascii_lowercase()) {
                     conn.reply("553 5.7.1 sender address is not authorised for this login")
                         .await?;
@@ -876,7 +876,7 @@ impl Session<'_> {
             authenticated_as: self
                 .auth
                 .as_ref()
-                .filter(|item| item.senders.is_some())
+                .filter(|item| item.senders != Senders::Network)
                 .map(|item| item.principal.clone()),
             mail_from: tx.mail_from,
             rcpt_to: tx.rcpts,

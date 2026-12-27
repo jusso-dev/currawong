@@ -54,6 +54,9 @@ enum Command {
     /// Manage admin accounts and check the audit log.
     #[command(subcommand)]
     Admin(currawongd::admin::AdminCommand),
+    /// Manage the logins that servers and devices send mail out with.
+    #[command(subcommand)]
+    SmtpLogin(currawongd::smtp_login::SmtpLoginCommand),
     /// Check Exchange servers, and read their certificates.
     #[command(subcommand)]
     Exchange(currawongd::exchange::ExchangeCommand),
@@ -97,7 +100,10 @@ async fn main() {
             Command::Dkim(_) => {
                 HandOver::prepare(&dkim.database, &[&dkim.database, &dkim.kek_path])
             }
-            _ => HandOver::prepare(&state.database, &[&state.database, &state.key_path]),
+            _ => HandOver::prepare(
+                &state.database,
+                &[&state.database, &state.key_path, &cfg.relay.database],
+            ),
         };
         let result = match command {
             Command::Dkim(command) => match AuthChecker::new(&cfg.auth.authserv_id) {
@@ -105,6 +111,7 @@ async fn main() {
                 Err(err) => Err(err),
             },
             Command::Admin(command) => currawongd::admin::run(&cfg, command),
+            Command::SmtpLogin(command) => currawongd::smtp_login::run(&cfg, command),
             Command::Exchange(command) => match HickoryDns::system() {
                 Ok(dns) => currawongd::exchange::run(&cfg, command, Arc::new(dns)).await,
                 Err(err) => Err(err.to_string()),

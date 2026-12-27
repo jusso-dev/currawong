@@ -2,7 +2,8 @@
 //! Sessions run over `tokio::io::duplex`; listener tests bind 127.0.0.1:0.
 use currawong_core::{
     config::{
-        ChecksConfig, Config, DnsblListing, DnsblZone, ListenerMode, ListenerRole, TenantConfig,
+        ChecksConfig, Config, DnsblListing, DnsblZone, ListenerMode, ListenerRole, Overlay,
+        TenantConfig,
     },
     Direction,
 };
@@ -10,7 +11,7 @@ use currawong_smtp::{
     checks::{CheckStack, ConnCtx, GreylistCheck, MailCtx, VerdictSignal},
     dns::MapDns,
     limits::ConnectionLimits,
-    relay::Relay,
+    relay::{Relay, RelayLogin, Senders},
     run_session,
     server::{Accept, SmtpServer},
     session::SessionContext,
@@ -1698,6 +1699,45 @@ async fn submission_login_may_only_send_as_its_own_address_or_alias() {
     assert!(stored
         .iter()
         .any(|env| env.mail_from == "ceo@acme.test" && env.authenticated_as.is_none()));
+}
+
+/// A mail server's login sends for everyone in its tenant, bounces included,
+/// and for nobody else.
+#[tokio::test]
+async fn submission_login_of_a_mail_server_sends_for_its_whole_tenant() {
+    let t = tenants().await;
+    let login = RelayLogin {
+        tenant_id: "acme".into(),
+        username: "exchange".into(),
+        senders: Senders::Domains,
+    };
+    assert!(t.relay.add_login(&login, "tr0ub4dor").unwrap());
+    let mut tls = t.tls([203, 0, 113, 86]).await;
+    let auth = format!("AUTH PLAIN {}", base64_plain("exchange", "tr0ub4dor"));
+    assert_eq!(code(&tls.cmd(&auth).await), "235");
+    assert_eq!(code(&tls.cmd("MAIL FROM:<boss@globex.test>").await), "550");
+    for sender in ["", "ada@acme.test", "ceo@acme.test"] {
+        let mail = format!("MAIL FROM:<{sender}>");
+        assert_eq!(code(&tls.cmd(&mail).await), "250", "{sender}");
+        assert_eq!(code(&tls.cmd("RCPT TO:<x@outside.test>").await), "250");
+        assert_eq!(code(&tls.cmd("DATA").await), "354");
+        let done = tls.cmd("Subject: s\r\n\r\ns\r\n.").await;
+        assert!(done.starts_with("250"), "{done}");
+    }
+    let stored = t.h.incoming().await;
+    assert_eq!(stored.len(), 3);
+    for env in stored {
+        assert_eq!(env.authenticated_as.as_deref(), Some("exchange"));
+        assert_eq!(env.tenant_id.as_deref(), Some("acme"));
+        assert_eq!(env.direction, Direction::Outbound);
+    }
+    // A suspended tenant sends nothing, bounces included.
+    t.h.cfg.overlay.set(Overlay {
+        suspended: vec!["acme".into()],
+        ..Overlay::default()
+    });
+    assert_eq!(code(&tls.cmd("MAIL FROM:<>").await), "250");
+    assert_eq!(code(&tls.cmd("RCPT TO:<x@outside.test>").await), "550");
 }
 
 // ------------------------------------------------------------ round two

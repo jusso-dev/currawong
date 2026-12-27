@@ -46,11 +46,32 @@ pub enum Login {
 pub struct AuthContext {
     pub tenant_id: String,
     pub principal: String,
-    /// MAIL FROM addresses this SMTP AUTH login may use, lower case. `None`
-    /// for a trusted network, which may send as any address in the tenant's
-    /// domains.
-    pub senders: Option<Vec<String>>,
+    pub senders: Senders,
 }
+
+/// The MAIL FROM addresses a connection may use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Senders {
+    /// A trusted network: any address in the tenant's domains, and others
+    /// where `Config::relays_foreign_senders` says so.
+    Network,
+    /// The SMTP AUTH login of a mail server: any address in the tenant's
+    /// domains, and the null sender for its bounces.
+    Domains,
+    /// Any other SMTP AUTH login: only these, in lower case.
+    Listed(Vec<String>),
+}
+
+/// An SMTP AUTH login as an operator sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayLogin {
+    pub tenant_id: String,
+    pub username: String,
+    pub senders: Senders,
+}
+
+/// Stored in place of an address for [`Senders::Domains`].
+const ANY_SENDER: &str = "*";
 
 #[derive(Debug, Clone)]
 pub struct Tenant {
@@ -212,11 +233,7 @@ impl Relay {
         username: &str,
         password: &str,
     ) -> Result<(), String> {
-        let salt = SaltString::generate(&mut OsRng);
-        let hash = Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
-            .map_err(|err| err.to_string())?
-            .to_string();
+        let hash = hash_password(password)?;
         let id = format!("{tenant_id}:{username}");
         self.with_conn(|conn| {
             conn.execute(
@@ -242,25 +259,124 @@ impl Relay {
         })
     }
 
-    /// The login itself when it is an address, plus listed aliases.
-    fn sender_addresses(&self, username: &str) -> Result<Vec<String>, String> {
-        let mut out = Vec::new();
-        if username.contains('@') {
-            out.push(username.to_ascii_lowercase());
-        }
-        self.with_conn(|conn| {
-            let mut stmt = conn
-                .prepare("SELECT address FROM relay_addresses WHERE username = ?1")
-                .map_err(|err| err.to_string())?;
-            let rows = stmt
-                .query_map(params![username], |row| row.get::<_, String>(0))
-                .map_err(|err| err.to_string())?;
-            for row in rows {
-                out.push(row.map_err(|err| err.to_string())?);
+    /// Create a login. False when there is one of that name already, in any
+    /// tenant and any spelling: failures are counted without regard to case.
+    pub fn add_login(&self, login: &RelayLogin, password: &str) -> Result<bool, String> {
+        let hash = hash_password(password)?;
+        let addresses = match &login.senders {
+            Senders::Listed(addresses) => addresses.clone(),
+            _ => vec![ANY_SENDER.into()],
+        };
+        self.write(|conn| {
+            let RelayLogin {
+                tenant_id,
+                username,
+                ..
+            } = login;
+            let added = conn.execute(
+                "INSERT INTO relay_credentials (id, tenant_id, username, argon2_hash)
+                 SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS
+                     (SELECT 1 FROM relay_credentials WHERE lower(username) = lower(?3))",
+                params![format!("{tenant_id}:{username}"), tenant_id, username, hash],
+            )?;
+            if added == 0 {
+                return Ok(false);
+            }
+            // Left by a login that was removed by hand.
+            conn.execute(
+                "DELETE FROM relay_addresses WHERE username = ?1",
+                params![username],
+            )?;
+            for address in &addresses {
+                conn.execute(
+                    "INSERT OR IGNORE INTO relay_addresses (username, address) VALUES (?1, ?2)",
+                    params![username, address.to_ascii_lowercase()],
+                )?;
+            }
+            Ok(true)
+        })
+    }
+
+    pub fn set_password(&self, username: &str, password: &str) -> Result<(), String> {
+        let hash = hash_password(password)?;
+        self.write(|conn| {
+            conn.execute(
+                "UPDATE relay_credentials SET argon2_hash = ?2 WHERE username = ?1",
+                params![username, hash],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn remove_login(&self, username: &str) -> Result<(), String> {
+        self.write(|conn| {
+            for table in ["relay_credentials", "relay_addresses"] {
+                conn.execute(
+                    &format!("DELETE FROM {table} WHERE username = ?1"),
+                    params![username],
+                )?;
             }
             Ok(())
+        })
+    }
+
+    /// Every login, by tenant and then name.
+    pub fn logins(&self) -> Result<Vec<RelayLogin>, String> {
+        let found: Vec<(String, String)> = self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT tenant_id, username FROM relay_credentials ORDER BY tenant_id, username",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect()
         })?;
-        Ok(out)
+        found
+            .into_iter()
+            .map(|(tenant_id, username)| self.described(tenant_id, username))
+            .collect()
+    }
+
+    /// A login by name, without regard to case.
+    pub fn find_login(&self, username: &str) -> Result<Option<RelayLogin>, String> {
+        if self.conn.is_none() {
+            return Ok(None);
+        }
+        let found = self.read(|conn| {
+            conn.query_row(
+                "SELECT tenant_id, username FROM relay_credentials WHERE lower(username) = lower(?1)",
+                params![username],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+        })?;
+        found
+            .map(|(tenant_id, username)| self.described(tenant_id, username))
+            .transpose()
+    }
+
+    fn described(&self, tenant_id: String, username: String) -> Result<RelayLogin, String> {
+        Ok(RelayLogin {
+            senders: self.senders_of(&username)?,
+            tenant_id,
+            username,
+        })
+    }
+
+    /// The login itself when it is an address, plus what was listed for it.
+    fn senders_of(&self, username: &str) -> Result<Senders, String> {
+        let listed: Vec<String> = self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT address FROM relay_addresses WHERE username = ?1 ORDER BY address",
+            )?;
+            let rows = stmt.query_map(params![username], |row| row.get(0))?;
+            rows.collect()
+        })?;
+        if listed.iter().any(|address| address == ANY_SENDER) {
+            return Ok(Senders::Domains);
+        }
+        let own = username.to_ascii_lowercase();
+        let mut all: Vec<String> = own.contains('@').then(|| own.clone()).into_iter().collect();
+        all.extend(listed.into_iter().filter(|address| *address != own));
+        Ok(Senders::Listed(all))
     }
 
     /// Check a username and password. This is blocking (SQLite and Argon2),
@@ -296,7 +412,7 @@ impl Relay {
             Some(tenant_id) if verified => Some(AuthContext {
                 tenant_id,
                 principal: username.to_string(),
-                senders: Some(self.sender_addresses(username)?),
+                senders: self.senders_of(username)?,
             }),
             _ => None,
         })
@@ -360,30 +476,16 @@ impl Relay {
             .map_err(|err| err.to_string())
             .and_then(|result| result);
         match found {
-            Ok(Some((tenant, username))) => {
-                tracing::warn!(%ip, %tenant, %username, "too many failed SMTP logins, username locked out");
-                export::emit(locked(ip, Some((&tenant, username))));
+            Ok(Some(login)) => {
+                tracing::warn!(
+                    %ip, tenant = %login.tenant_id, username = %login.username,
+                    "too many failed SMTP logins, username locked out"
+                );
+                export::emit(locked(ip, Some((&login.tenant_id, login.username.clone()))));
             }
             Ok(None) => {}
             Err(err) => tracing::warn!(%err, "could not look up a locked SMTP login"),
         }
-    }
-
-    /// The tenant and stored spelling of a login. Failures are counted without
-    /// regard to case, so this finds it the same way.
-    fn find_login(&self, username: &str) -> Result<Option<(String, String)>, String> {
-        if self.conn.is_none() {
-            return Ok(None);
-        }
-        self.with_conn(|conn| {
-            conn.query_row(
-                "SELECT tenant_id, username FROM relay_credentials WHERE lower(username) = lower(?1)",
-                params![username],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|err| err.to_string())
-        })
     }
 
     /// Argon2 verifications run so far, including dummy ones.
@@ -430,6 +532,22 @@ impl Relay {
             .retain(|_, entry| entry.1.elapsed() < FAILURE_WINDOW);
     }
 
+    fn read<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
+        self.with_conn(|conn| f(conn).map_err(|err| err.to_string()))
+    }
+
+    /// Run `f` in a transaction.
+    fn write<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
+        self.with_conn(|conn| {
+            let done = conn.unchecked_transaction().and_then(|tx| {
+                let out = f(&tx)?;
+                tx.commit()?;
+                Ok(out)
+            });
+            done.map_err(|err| err.to_string())
+        })
+    }
+
     fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
         let conn = self
             .conn
@@ -472,6 +590,14 @@ fn ip_key(ip: IpAddr) -> String {
 
 fn user_key(username: &str) -> String {
     format!("user:{}", username.to_ascii_lowercase())
+}
+
+fn hash_password(password: &str) -> Result<String, String> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|err| err.to_string())
 }
 
 /// A valid hash of a random password, so unknown users cost one Argon2 verify.

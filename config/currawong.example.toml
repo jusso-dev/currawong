@@ -293,8 +293,10 @@ reputation_reject_score = 100.0
 reputation_half_life_secs = 86400
 dnsbl = []
 
-# relay.database: argon2 SMTP AUTH credentials. A login may send only as
-# its own address (when the username is an address) or a listed alias.
+# relay.database: argon2 SMTP AUTH credentials, made with
+# `currawongd smtp-login add`. A login may send only as its own address (when
+# the username is an address) or a listed alias, unless it was made with
+# --any-sender. See docs/smtp-logins.md.
 # relay.tenants: trusted CIDRs and the domains that tenant may send as. Do not
 # list Exchange Online's address ranges: every Microsoft 365 customer uses them.
 # relay.tenants.mode: "enforce" (default) or "monitor". In monitor mode

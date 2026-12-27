@@ -191,6 +191,26 @@ jobs:
             echo "::error::currawongd does not stay up with a DKIM key (restarts: $restarts)"
             exit 1
           fi
+      # The service has the database open while root changes it.
+      - name: An SMTP login made by root works at once
+        run: |
+          login() { docker exec deb12 currawongd --config /etc/currawong/currawong.toml smtp-login "$@"; }
+          sign_in() {
+            docker exec deb12 curl -sS --cacert /etc/currawong/cert.pem --resolve "$name:465:127.0.0.1" \
+              --user "scanner@example.test:$1" -X NOOP "smtps://$name:465"
+          }
+          # The package made its certificate for this name.
+          name=$(docker exec deb12 sh -c 'hostname -f 2>/dev/null || hostname')
+          password=$(login add --tenant example --username scanner@example.test | sed -n 's/^password: //p')
+          [ -n "$password" ] || { echo "::error::no password was printed"; exit 1; }
+          echo "::add-mask::$password"
+          sign_in "$password" || { echo "::error::the login does not work"; exit 1; }
+          login remove --username scanner@example.test
+          if sign_in "$password"; then echo "::error::the login works after it was removed"; exit 1; fi
+          perms=$(docker exec deb12 stat -c '%U:%G %a' /var/lib/currawong/relay.sqlite)
+          [ "$perms" = "currawong:currawong 600" ] || { echo "::error::relay.sqlite is '$perms'"; exit 1; }
+          docker exec deb12 journalctl -u currawongd --no-pager | grep -q "SMTP login failed" \
+            || { echo "::error::the failed login is not in the log"; exit 1; }
       # Digests and the portal make their own keys on the first start, under
       # a unit that can write to the spool and the state directory only.
       - name: Quarantine digests and the message portal start when switched on

@@ -70,8 +70,16 @@ Currawong. Mail from any other address that is not for an accepted domain is
 refused as relaying.
 
 If the tenant prefers SMTP AUTH (the Send connector authenticates on 587),
-create a relay credential for it instead of listing the addresses, and tick
-"SMTP AUTH" in the wizard.
+create a login for it instead of listing the addresses, and tick "Exchange
+signs in to send outbound mail" in the wizard:
+
+```bash
+sudo -u currawong currawongd --config /etc/currawong/currawong.toml \
+  smtp-login add --tenant agency --username exchange --any-sender
+```
+
+The Send connector script asks for that name and password. See
+[smtp-logins.md](../smtp-logins.md).
 
 `mailbox_platform = "m365"` and `"google_workspace"` are accepted as labels
 only; those routes still deliver to their `next_hop` like a plain smart host.
