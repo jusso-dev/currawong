@@ -125,21 +125,25 @@ jobs:
           kubectl port-forward pod/ci-currawong-0 2525:25 &
           sleep 3
           # In two halves, or scanners take this file for the thing itself.
-          file=$(printf '%s%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' | base64)
+          file=$(printf '%s%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' | base64 -w0)
           printf '%s\r\n' 'From: <sender@ci.invalid>' 'To: <user@example.test>' 'Subject: test file' \
             'MIME-Version: 1.0' 'Content-Type: multipart/mixed; boundary=b' '' '--b' '' 'See the file.' \
             '--b' 'Content-Type: application/octet-stream; name=report.dat' \
             'Content-Disposition: attachment; filename=report.dat' \
             'Content-Transfer-Encoding: base64' '' "$file" '--b--' > test.eml
+          fail() {
+            kubectl logs ci-currawong-0 -c currawongd --tail=100
+            kubectl logs ci-currawong-0 -c clamd --tail=20
+            echo "::error::$1"
+            exit 1
+          }
           curl -sS --url smtp://127.0.0.1:2525 --mail-from sender@ci.invalid \
-            --mail-rcpt user@example.test --upload-file test.eml
+            --mail-rcpt user@example.test --upload-file test.eml || fail "the message was not taken"
           for _ in $(seq 1 60); do
             kubectl logs ci-currawong-0 -c currawongd | grep '"quarantined"' | grep '"reason":"malware' && exit 0
             sleep 1
           done
-          kubectl logs ci-currawong-0 -c currawongd --tail=100
-          echo "::error::ClamAV did not find the test file"
-          exit 1
+          fail "ClamAV did not find the test file"
 
   deb:
     runs-on: ubuntu-latest
