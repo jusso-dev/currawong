@@ -480,6 +480,12 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     // Classification, delivery and TLS-RPT each run on their own loop, so a
     // slow or failing one cannot hold up the others.
     let pipeline = Arc::new(tokio::sync::Mutex::new((pipeline, quarantine)));
+    background.push(tokio::spawn(handle_arrivals(
+        Arc::clone(&spool),
+        Arc::clone(&pipeline),
+        Arc::clone(&deliverer),
+        shutdown.clone(),
+    )));
     let spool_loop = Arc::clone(&spool);
     background.push(every("pipeline", poll, shutdown.clone(), move || {
         let pipeline = Arc::clone(&pipeline);
@@ -683,6 +689,37 @@ async fn spawn_quarantine(
         },
     ));
     Ok(())
+}
+
+/// Scan and deliver mail as it comes in. The passes over the whole spool do the
+/// retries, and what is left from before a restart.
+async fn handle_arrivals(
+    spool: Arc<Spool>,
+    pipeline: Arc<tokio::sync::Mutex<(Pipeline, currawong_quarantine::QuarantineStore)>>,
+    deliverer: Arc<Deliverer<HickoryDns>>,
+    shutdown: CancellationToken,
+) {
+    loop {
+        let ids = tokio::select! {
+            _ = shutdown.cancelled() => return,
+            ids = spool.arrived() => ids,
+        };
+        let (spool, pipeline, deliverer) = (
+            Arc::clone(&spool),
+            Arc::clone(&pipeline),
+            Arc::clone(&deliverer),
+        );
+        // A task of its own, so that a panic does not end the loop.
+        let pass = tokio::spawn(async move {
+            let guard = pipeline.lock().await;
+            let (pipeline, quarantine) = &*guard;
+            let deliver = |id| deliverer.start_now(id);
+            currawongd::classify_new(&spool, pipeline, quarantine, ids, deliver).await;
+        });
+        if let Err(err) = pass.await {
+            tracing::error!(%err, "new mail not handled, will retry");
+        }
+    }
 }
 
 /// Run `pass` every `period` until shutdown. Each pass is its own task, so

@@ -934,6 +934,27 @@ impl<D: DnsLookup> Deliverer<D> {
         Ok(())
     }
 
+    /// Start on one message that has just been scanned, without a look at the
+    /// rest of the spool. When many are waiting already it waits with them, for
+    /// [`Self::start_due`].
+    pub async fn start_now(self: &Arc<Self>, id: MessageId)
+    where
+        D: 'static,
+    {
+        let Ok(env) = self.spool.load(&id).await else {
+            return;
+        };
+        let queued = matches!(env.state, SpoolState::Incoming | SpoolState::Deferred);
+        if queued
+            && is_due(&env, self.clock.now())
+            && self.in_flight.len() < MAX_WAITING
+            && self.in_flight.insert(id.to_string())
+        {
+            let (this, tenant) = (Arc::clone(self), self.turn_of(&env));
+            tokio::spawn(async move { this.take_turn(id, tenant).await });
+        }
+    }
+
     /// As [`Self::start_due`], and wait for all of them.
     pub async fn poll_due(&self) -> Result<(), String> {
         let turns = self.due().await?.into_iter();

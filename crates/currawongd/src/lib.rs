@@ -42,7 +42,7 @@ pub use periodic::{
 pub use pipeline::{worker_binary, worker_pool, Pipeline};
 pub use recall::Recall;
 pub use sandbox::{attach_sandbox, detonator};
-pub use scheduler::{classify_pending, pending_scan, ready_to_deliver};
+pub use scheduler::{classify_new, classify_pending, pending_scan, ready_to_deliver};
 pub use state::{purge_messages, DirectoryVerifier, LogDeliveries};
 
 use currawong_admin::routes::click::{ClickLimits, ClickLog, ClickState, OwnerOf};

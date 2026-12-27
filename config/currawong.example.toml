@@ -234,7 +234,8 @@ next_hop = "127.0.0.1:2526"
 # the tenant's own domains only. See docs/integrations/exchange-hybrid.md.
 # exchange_online = "agency-example.mail.protection.outlook.com"
 
-# delivery.poll_secs: how often deferred mail is retried.
+# delivery.poll_secs: how often the spool is looked over for mail to retry. New
+# mail is scanned and delivered as it comes in.
 # delivery.max_age_days: then a DSN, never to the null sender.
 # delivery.max_concurrent: messages delivered at once.
 # delivery.max_per_tenant: of those, the most for one tenant, so that one mail server that

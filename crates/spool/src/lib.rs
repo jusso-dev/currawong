@@ -171,9 +171,21 @@ impl Drop for PendingBody {
     }
 }
 
+/// Ids that nobody waits for are not kept past this many. A pass over the
+/// whole spool finds their messages.
+const MAX_ARRIVED: usize = 10_000;
+
+/// Messages committed since [`Spool::arrived`] last answered.
+#[derive(Debug, Default)]
+struct Arrived {
+    ids: std::sync::Mutex<Vec<MessageId>>,
+    wake: tokio::sync::Notify,
+}
+
 #[derive(Debug, Clone)]
 pub struct Spool {
     root: PathBuf,
+    arrived: std::sync::Arc<Arrived>,
     /// fsyncs made while committing new messages; lets tests check that the
     /// SMTP layer only replies 250 after them.
     syncs: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -200,6 +212,7 @@ impl Spool {
         }
         Ok(Self {
             root,
+            arrived: Default::default(),
             syncs: Default::default(),
             #[cfg(test)]
             crash_after: None,
@@ -276,7 +289,30 @@ impl Spool {
             return Err(err);
         }
         pending.armed = false;
+        {
+            let mut ids = self.arrived.ids.lock().unwrap_or_else(|e| e.into_inner());
+            if ids.len() < MAX_ARRIVED {
+                ids.push(env.id.clone());
+            }
+        }
+        self.arrived.wake.notify_one();
         Ok(env.id)
+    }
+
+    /// Wait for new messages, whoever commits them, and return their ids. For
+    /// one caller: an id is given out once. It only saves waiting for the next
+    /// pass over the spool. After a restart, that pass is what finds the mail.
+    pub async fn arrived(&self) -> Vec<MessageId> {
+        loop {
+            let ids = {
+                let mut ids = self.arrived.ids.lock().unwrap_or_else(|e| e.into_inner());
+                std::mem::take(&mut *ids)
+            };
+            if !ids.is_empty() {
+                return ids;
+            }
+            self.arrived.wake.notified().await;
+        }
     }
 
     async fn commit_files(

@@ -114,25 +114,59 @@ pub async fn classify_pending(
     let (released, due): (Vec<_>, Vec<_>) = due.partition(is_release);
     let parallel = pipeline.cfg.scanner.worker_pool_size.max(1);
     futures::stream::iter(due)
-        .for_each_concurrent(parallel, |env| async move {
-            let id = env.id.clone();
-            let result = if journal::is_journal(&env) {
-                journal::process(spool, pipeline, env).await
-            } else {
-                classify_one(spool, pipeline, quarantine, env).await
-            };
-            if let Err(err) = result {
-                tracing::error!(%id, %err, "classification failed");
+        .for_each_concurrent(parallel, |env| handle(spool, pipeline, quarantine, env))
+        .await;
+    for env in released {
+        handle(spool, pipeline, quarantine, env).await;
+    }
+    Ok(())
+}
+
+/// Messages that have just come in, by id, so that they do not wait for the
+/// next [`classify_pending`]. That one still finds what fails here. `done` gets
+/// each id as soon as its message is through, whatever became of it.
+pub async fn classify_new<F: std::future::Future<Output = ()>>(
+    spool: &Spool,
+    pipeline: &Pipeline,
+    quarantine: &QuarantineStore,
+    ids: Vec<MessageId>,
+    done: impl Fn(MessageId) -> F,
+) {
+    let parallel = pipeline.cfg.scanner.worker_pool_size.max(1);
+    futures::stream::iter(ids)
+        .for_each_concurrent(parallel, |id| {
+            let done = &done;
+            async move {
+                // Gone already when a pass over the whole spool came first.
+                if let Ok(env) = spool.load(&id).await {
+                    let waiting =
+                        pending_scan(&env) || is_release(&env) || journal::is_journal(&env);
+                    if env.state == SpoolState::Incoming && waiting {
+                        handle(spool, pipeline, quarantine, env).await;
+                    }
+                }
+                done(id).await;
             }
         })
         .await;
-    for env in released {
-        let id = env.id.clone();
+}
+
+async fn handle(spool: &Spool, pipeline: &Pipeline, quarantine: &QuarantineStore, env: Envelope) {
+    let id = env.id.clone();
+    if is_release(&env) {
         if let Err(err) = deliver_released(spool, pipeline, quarantine, env).await {
             tracing::error!(%id, %err, "released message not queued for delivery, will retry");
         }
+        return;
     }
-    Ok(())
+    let result = if journal::is_journal(&env) {
+        journal::process(spool, pipeline, env).await
+    } else {
+        classify_one(spool, pipeline, quarantine, env).await
+    };
+    if let Err(err) = result {
+        tracing::error!(%id, %err, "classification failed");
+    }
 }
 
 fn is_release(env: &Envelope) -> bool {
