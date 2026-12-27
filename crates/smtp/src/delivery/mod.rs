@@ -129,6 +129,11 @@ pub struct Deliverer<D: DnsLookup> {
     pub http: Option<reqwest::Client>,
     /// One semaphore per recipient domain (`delivery.max_per_destination`).
     destinations: dashmap::DashMap<String, Arc<Semaphore>>,
+    /// Messages that no server of a domain took, by domain. The next message
+    /// that gets there shows that it is back.
+    stranded: dashmap::DashMap<String, Vec<MessageId>>,
+    /// Stranded messages whose domain answers again.
+    freed: std::sync::Mutex<Vec<MessageId>>,
     /// Being delivered, or waiting for a turn.
     in_flight: dashmap::DashSet<String>,
     /// One semaphore per tenant (`delivery.max_per_tenant`).
@@ -205,6 +210,8 @@ impl<D: DnsLookup> Deliverer<D> {
             tlsrpt,
             http,
             destinations: dashmap::DashMap::new(),
+            stranded: dashmap::DashMap::new(),
+            freed: Default::default(),
             in_flight: dashmap::DashSet::new(),
             tenants: dashmap::DashMap::new(),
             slots,
@@ -341,13 +348,16 @@ impl<D: DnsLookup> Deliverer<D> {
                 let attempt = self.deliver_domain(&env, &message, &domain, online, &rcpts);
                 let results = match tokio::time::timeout_at(deadline, attempt).await {
                     Ok(results) => results,
-                    Err(_) => rcpts
-                        .iter()
-                        .map(|rcpt| {
-                            let detail = "4.4.2 delivery attempt ran out of time".to_string();
-                            (rcpt.clone(), DeliveryOutcome::TempFail(detail))
-                        })
-                        .collect(),
+                    Err(_) => {
+                        self.strand(&domain, &env.id);
+                        rcpts
+                            .iter()
+                            .map(|rcpt| {
+                                let detail = "4.4.2 delivery attempt ran out of time".to_string();
+                                (rcpt.clone(), DeliveryOutcome::TempFail(detail))
+                            })
+                            .collect()
+                    }
                 };
                 for (rcpt, result) in results {
                     match result {
@@ -655,6 +665,17 @@ impl<D: DnsLookup> Deliverer<D> {
                 self.exchange_hosts.record(&hop.to_string(), false);
             }
         }
+        if settled
+            .iter()
+            .any(|(_, outcome)| *outcome == DeliveryOutcome::Delivered)
+        {
+            self.free(domain);
+        }
+        // A recipient that the server put off is that recipient's affair.
+        let no_server = remaining.iter().any(|rcpt| !deferred.contains_key(rcpt));
+        if no_server && !(all_permanent && last.permanent) {
+            self.strand(domain, &env.id);
+        }
         for rcpt in remaining {
             let outcome = match deferred.remove(&rcpt) {
                 Some(detail) => DeliveryOutcome::TempFail(detail),
@@ -666,6 +687,24 @@ impl<D: DnsLookup> Deliverer<D> {
             settled.push((rcpt, outcome));
         }
         settled
+    }
+
+    /// Note that no server of `domain` took the message.
+    fn strand(&self, domain: &str, id: &MessageId) {
+        let mut ids = self.stranded.entry(domain.to_string()).or_default();
+        if ids.len() < MAX_STRANDED && !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+
+    /// A server of `domain` took a message, so the others need not wait for
+    /// their next try, which can be an hour away.
+    fn free(&self, domain: &str) {
+        if let Some((_, ids)) = self.stranded.remove(domain) {
+            tracing::info!(%domain, messages = ids.len(), "destination is back, trying the mail that waits for it");
+            let mut freed = self.freed.lock().unwrap_or_else(|e| e.into_inner());
+            freed.extend(ids);
+        }
     }
 
     /// DANE when the MX and address answers are DNSSEC-secure and usable
@@ -928,9 +967,9 @@ impl<D: DnsLookup> Deliverer<D> {
         D: 'static,
     {
         for (id, tenant) in self.due().await? {
-            let this = Arc::clone(self);
-            tokio::spawn(async move { this.take_turn(id, tenant).await });
+            self.spawn_turn(id, tenant);
         }
+        self.start_freed().await;
         Ok(())
     }
 
@@ -950,8 +989,41 @@ impl<D: DnsLookup> Deliverer<D> {
             && self.in_flight.len() < MAX_WAITING
             && self.in_flight.insert(id.to_string())
         {
-            let (this, tenant) = (Arc::clone(self), self.turn_of(&env));
-            tokio::spawn(async move { this.take_turn(id, tenant).await });
+            self.spawn_turn(id, self.turn_of(&env));
+        }
+    }
+
+    fn spawn_turn(self: &Arc<Self>, id: MessageId, tenant: Option<String>)
+    where
+        D: 'static,
+    {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            this.take_turn(id, tenant).await;
+            this.start_freed().await;
+        });
+    }
+
+    /// Start on the messages whose destination is back, before their time.
+    async fn start_freed(self: &Arc<Self>)
+    where
+        D: 'static,
+    {
+        let freed = {
+            let mut freed = self.freed.lock().unwrap_or_else(|e| e.into_inner());
+            // What there is no room for goes with a later turn or pass.
+            let room = MAX_WAITING.saturating_sub(self.in_flight.len());
+            let rest = freed.len().min(room);
+            freed.drain(..rest).collect::<Vec<_>>()
+        };
+        for id in freed {
+            let Ok(env) = self.spool.load(&id).await else {
+                continue;
+            };
+            let waits = env.state == SpoolState::Deferred && env.pipeline == "deliver";
+            if waits && self.in_flight.insert(id.to_string()) {
+                self.spawn_turn(id, self.turn_of(&env));
+            }
         }
     }
 
@@ -1061,6 +1133,10 @@ fn sts_policy(domain: &str, policy: &mta_sts::Policy) -> PolicyDetails {
 /// Messages of one tenant that wait for a turn at once. The rest stay in the
 /// spool for a later pass.
 const MAX_WAITING: usize = 1000;
+
+/// Messages remembered for one domain that does not answer. The rest wait for
+/// their time.
+const MAX_STRANDED: usize = 10_000;
 
 /// Takes the message off the list however its attempt ends.
 struct InFlight<'a>(&'a dashmap::DashSet<String>, String);

@@ -998,3 +998,68 @@ async fn a_silent_mail_server_holds_up_only_its_own_tenant() {
     assert!(silent.hits.load(Ordering::SeqCst) <= 2);
     assert_eq!(healthy.hits.load(Ordering::SeqCst), 15);
 }
+
+/// Exchange comes back after patching. New mail shows that it does, and the
+/// mail that waited goes with it, not an hour later. A full mailbox is no
+/// reason to try again.
+#[tokio::test]
+async fn waiting_mail_follows_once_a_server_is_back() {
+    let mut h = harness().await;
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap();
+    drop(free);
+    route(&mut h.cfg, "agency.test", addr);
+    let deliverer = Deliverer::new(
+        Arc::clone(&h.spool),
+        Arc::new(h.cfg.clone()),
+        Arc::new(MapDns::new()),
+    );
+    let deliverer = Arc::new(deliverer);
+    let state = async |env: &Envelope| h.spool.load(&env.id).await.unwrap();
+    let until = async |env: &Envelope, state_wanted: SpoolState, attempts: u32| {
+        for _ in 0..600 {
+            let now = state(env).await;
+            if now.state == state_wanted && now.attempts >= attempts {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{:?}", state(env).await);
+    };
+    let mut waiting = Vec::new();
+    for name in ["a@agency.test", "b@agency.test", "full@agency.test"] {
+        waiting.push(queue(&h.spool, envelope("x@outside.test", &[name])).await);
+    }
+    deliverer.start_due().await.unwrap();
+    for env in &waiting {
+        until(env, SpoolState::Deferred, 1).await;
+        let next = state(env).await.next_attempt_at.unwrap();
+        assert!(next > time::OffsetDateTime::now_utc() + time::Duration::minutes(4));
+    }
+
+    let mut back = sink_at(
+        &addr.to_string(),
+        Script::rcpt(|rcpt| match rcpt {
+            "full@agency.test" => b"452 4.2.2 mailbox full\r\n".to_vec(),
+            _ => b"250 2.1.5 ok\r\n".to_vec(),
+        }),
+    )
+    .await;
+    let first = queue(&h.spool, envelope("x@outside.test", &["new@agency.test"])).await;
+    deliverer.start_now(first.id.clone()).await;
+    for env in [&first, &waiting[0], &waiting[1]] {
+        until(env, SpoolState::Done, 0).await;
+    }
+    until(&waiting[2], SpoolState::Deferred, 2).await;
+    // The server answers for that one, so another delivery does not wake it.
+    let second = queue(&h.spool, envelope("x@outside.test", &["new@agency.test"])).await;
+    deliverer.start_now(second.id.clone()).await;
+    until(&second, SpoolState::Done, 0).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(state(&waiting[2]).await.attempts, 2);
+    let mut tried = 0;
+    while let Ok(session) = back.sessions.try_recv() {
+        tried += session.commands.iter().any(|line| line.contains("full@")) as usize;
+    }
+    assert_eq!(tried, 1);
+}

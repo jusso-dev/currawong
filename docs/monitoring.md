@@ -54,7 +54,7 @@ Mail that is refused during the SMTP session is not in the message log, because 
 sudo -u currawong currawongd --config /etc/currawong/currawong.toml queue list
 ```
 
-Once the cause is fixed, `queue retry` tries it all again now, and not when its next try is due, which can be an hour away. `--domain example.com.au` takes only mail for that domain, and `--id` only one message. Both commands work while the gateway runs.
+Mail that waits for a mail server that was down goes by itself once that server takes another message. Otherwise, once the cause is fixed, `queue retry` tries it all again now, and not when its next try is due, which can be an hour away. `--domain example.com.au` takes only mail for that domain, and `--id` only one message. Both commands work while the gateway runs.
 
 ## Alerts
 
