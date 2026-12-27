@@ -1,4 +1,5 @@
 //! Shared types for Currawong: identifiers, verdicts, configuration and reports.
+pub mod clock;
 pub mod config;
 pub mod content;
 pub mod csv;

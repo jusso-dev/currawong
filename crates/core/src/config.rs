@@ -1064,6 +1064,8 @@ pub struct QuarantineConfig {
     /// Digest sender. Empty means `quarantine@<gateway.hostname>`.
     pub digest_from: String,
     pub digest_interval_hours: u64,
+    /// When the interval is one or more whole days: at this hour in Sydney.
+    pub digest_hour: u8,
     /// Serve the digest-link and release endpoints on this address. Put a
     /// TLS proxy in front of it.
     pub listen: Option<String>,
@@ -1096,6 +1098,7 @@ impl Default for QuarantineConfig {
             digests: false,
             digest_from: String::new(),
             digest_interval_hours: 24,
+            digest_hour: 7,
             listen: None,
             blob_store: BlobStoreConfig::default(),
         }
@@ -1992,6 +1995,9 @@ impl Config {
         }
         if q.link_ttl_hours == 0 || q.digest_interval_hours == 0 {
             return bad("link_ttl_hours and digest_interval_hours must be at least 1".into());
+        }
+        if q.digest_hour > 23 {
+            return bad("digest_hour must be 0 to 23".into());
         }
         if let Some(queue) = q
             .user_release_queues

@@ -1051,6 +1051,18 @@ impl QuarantineStore {
         Ok(items)
     }
 
+    /// When this internal sender was last told of held mail, in Unix seconds.
+    pub(crate) fn last_notice(&self, sender: &str) -> Result<Option<i64>, QuarantineError> {
+        self.conn()?
+            .query_row(
+                "SELECT MAX(digested_at) FROM quarantine
+                 WHERE sender = ?1 AND direction <> 'inbound'",
+                [sender],
+                |row| row.get(0),
+            )
+            .map_err(db)
+    }
+
     pub(crate) fn mark_digested(&self, ids: &[String], now: i64) -> Result<(), QuarantineError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(db)?;

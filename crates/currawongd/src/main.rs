@@ -688,12 +688,16 @@ async fn spawn_quarantine(
                 digests.clone(),
             );
             async move {
-                loop {
+                // Every five minutes, so that digests go at their hour and
+                // notices soon, and once an hour the purge.
+                for round in (0..12).cycle() {
                     let now = time::OffsetDateTime::now_utc();
-                    match store.purge(now).await {
-                        Ok(0) => {}
-                        Ok(count) => tracing::info!(count, "expired quarantine items purged"),
-                        Err(err) => tracing::error!(%err, "quarantine purge failed"),
+                    if round == 0 {
+                        match store.purge(now).await {
+                            Ok(0) => {}
+                            Ok(count) => tracing::info!(count, "expired quarantine items purged"),
+                            Err(err) => tracing::error!(%err, "quarantine purge failed"),
+                        }
                     }
                     if let (Some(settings), Some(links)) = (&digests, &links) {
                         if let Err(err) =
@@ -702,7 +706,7 @@ async fn spawn_quarantine(
                             tracing::error!(%err, "quarantine digests failed");
                         }
                     }
-                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                    tokio::time::sleep(Duration::from_secs(300)).await;
                 }
             }
         },

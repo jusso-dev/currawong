@@ -1136,3 +1136,38 @@ async fn digests_and_link_pages_carry_the_tenants_brand() {
     let (_, page) = send(&app, bad).await;
     assert!(page.contains("Currawong") && !page.contains("Banksia"));
 }
+
+/// Somebody waits for an answer to mail that never left. They hear of it soon,
+/// not with the next morning's digests, and not for each message.
+#[tokio::test]
+async fn a_sender_hears_soon_of_held_mail_and_once_an_hour() {
+    let s = setup().await;
+    // Not over seven in the morning, when digests go.
+    let start = time::macros::datetime!(2026-12-28 10:00 +11);
+    let send = async |at: OffsetDateTime| {
+        send_digests(&s.store, &s.spool, &s.links, &settings(), at)
+            .await
+            .unwrap()
+    };
+    // The digests of the day are out.
+    assert_eq!(send(start).await, 0);
+    for n in 0..3 {
+        let mut out = hold(&numbered(n), "dlp", Some("t1"));
+        out.direction = Direction::Outbound;
+        out.sender = "staff@example.test".into();
+        out.recipients = vec!["partner@outside.test".into()];
+        let at = start + Duration::minutes(5 * n as i64);
+        s.store.hold(&out, RAW, at).await.unwrap();
+        s.store
+            .hold(&hold(&numbered(n + 10), "spam", Some("t1")), RAW, at)
+            .await
+            .unwrap();
+        // The first at once, the others together an hour later.
+        assert_eq!(send(at).await, usize::from(n == 0), "{n}");
+    }
+    assert_eq!(send(start + Duration::minutes(59)).await, 0);
+    assert_eq!(send(start + Duration::minutes(61)).await, 1);
+    let sent = s.spool.list(SpoolState::Incoming).await.unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|env| env.rcpt_to == ["staff@example.test"]));
+}

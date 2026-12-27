@@ -2,6 +2,7 @@
 //! the spool, with signed release and delete links.
 use crate::{derived_id, Item, Link, LinkAction, LinkSigner, QuarantineError, QuarantineStore};
 use askama::Template;
+use currawong_core::clock::sydney_offset;
 use currawong_core::{config::Config, Direction, MessageId};
 use currawong_spool::{Envelope, Spool, SpoolError, SpoolState};
 use currawong_store::Branding;
@@ -26,6 +27,8 @@ pub struct DigestSettings {
     pub base_url: String,
     pub link_ttl_hours: u64,
     pub interval_hours: u64,
+    /// The hour in Sydney for an interval of whole days.
+    pub hour: u8,
     pub hostname: String,
 }
 
@@ -41,6 +44,7 @@ impl DigestSettings {
             base_url: q.link_base_url.trim_end_matches('/').to_string(),
             link_ttl_hours: q.link_ttl_hours,
             interval_hours: q.digest_interval_hours,
+            hour: q.digest_hour,
             hostname: cfg.gateway.hostname.clone(),
         }
     }
@@ -78,11 +82,46 @@ struct DigestText<'a> {
     more: usize,
 }
 
-/// At most once per `interval_hours`: one digest per recipient of held
-/// inbound mail in user queues, with release and delete links, and one
-/// notice per internal sender of held outbound mail, without links (the
-/// external recipient must never be able to release what was held from
-/// them; an administrator decides). Ids derive from the items, so a retry
+/// The latest `hour` o'clock in Sydney before `now`.
+fn last_at_hour(now: OffsetDateTime, hour: u8) -> OffsetDateTime {
+    let local = now.to_offset(sydney_offset(now));
+    let time = time::Time::from_hms(hour, 0, 0).unwrap_or(time::Time::MIDNIGHT);
+    let today = local.replace_time(time);
+    if today <= local {
+        today
+    } else {
+        today - time::Duration::days(1)
+    }
+}
+
+/// Whether it is time for the digests, the last of which went at `last`. The
+/// first ones go at once.
+fn is_time(last: Option<i64>, now: OffsetDateTime, settings: &DigestSettings) -> bool {
+    let Some(last) = last else {
+        return true;
+    };
+    let hours = settings.interval_hours;
+    if !hours.is_multiple_of(24) {
+        let interval = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
+        return now.unix_timestamp().saturating_sub(last) >= interval;
+    }
+    // Every so many mornings. The last digests may have gone later in the day
+    // than this, when the gateway was off.
+    let spare = i64::try_from((hours / 24 - 1).saturating_mul(86_400)).unwrap_or(i64::MAX);
+    last_at_hour(now, settings.hour)
+        .unix_timestamp()
+        .saturating_sub(last)
+        > spare
+}
+
+/// Somebody whose mail is held hears no more often than this, in seconds.
+const NOTICE_EVERY: i64 = 3600;
+
+/// Meant to be called every few minutes. When it is time for them: one digest
+/// per recipient of held inbound mail in user queues, with release and delete
+/// links. At any time: one notice per internal sender of held outbound mail,
+/// without links (the external recipient must never be able to release what was
+/// held from them; an administrator decides). Ids derive from the items, so a retry
 /// after a crash finds the message instead of queueing a second one. Each
 /// message lists at most [`MAX_ENTRIES`]; the rest wait for the next run.
 /// Outbound holds from the null sender get no notice. A group that fails is
@@ -96,11 +135,8 @@ pub async fn send_digests(
     now: OffsetDateTime,
 ) -> Result<usize, QuarantineError> {
     let at = now.unix_timestamp();
-    let interval = i64::try_from(settings.interval_hours.saturating_mul(3600)).unwrap_or(i64::MAX);
     let last = store.meta(LAST_DIGEST)?.and_then(|v| v.parse::<i64>().ok());
-    if last.is_some_and(|last| at.saturating_sub(last) < interval) {
-        return Ok(0);
-    }
+    let digests = is_time(last, now, settings);
     let mut groups: BTreeMap<(Option<String>, bool, String), Vec<Item>> = BTreeMap::new();
     for item in store.undigested(at)? {
         let key = match item.direction {
@@ -110,7 +146,7 @@ pub async fn send_digests(
                 continue;
             }
             Direction::Outbound => (item.tenant_id.clone(), true, item.sender.clone()),
-            Direction::Inbound if store.user_queue(&item.queue) => {
+            Direction::Inbound if digests && store.user_queue(&item.queue) => {
                 (item.tenant_id.clone(), false, item.recipient.clone())
             }
             Direction::Inbound => continue,
@@ -119,6 +155,10 @@ pub async fn send_digests(
     }
     let mut sent = 0;
     for ((tenant_id, outbound, recipient), mut items) in groups {
+        let told = |last: Option<i64>| last.is_some_and(|last| at - last < NOTICE_EVERY);
+        if outbound && told(store.last_notice(&recipient)?) {
+            continue;
+        }
         let more = items.len().saturating_sub(MAX_ENTRIES);
         items.truncate(MAX_ENTRIES);
         let group = Group {
@@ -138,7 +178,9 @@ pub async fn send_digests(
             }
         }
     }
-    store.set_meta(LAST_DIGEST, &at.to_string())?;
+    if digests {
+        store.set_meta(LAST_DIGEST, &at.to_string())?;
+    }
     Ok(sent)
 }
 
@@ -300,4 +342,37 @@ fn received(at: i64) -> String {
         .ok()
         .and_then(|when| when.format(&format).ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digests_go_in_the_morning_whenever_the_gateway_started() {
+        use time::macros::datetime;
+        let mut settings = DigestSettings::from_config(&Config::default());
+        let due = |settings: &DigestSettings, last: OffsetDateTime, now: OffsetDateTime| {
+            is_time(Some(last.unix_timestamp()), now, settings)
+        };
+        // Started in the middle of the night, in summer.
+        let first = datetime!(2026-12-28 03:10 +11);
+        assert!(is_time(None, first, &settings));
+        assert!(!due(&settings, first, datetime!(2026-12-28 06:59 +11)));
+        let morning = datetime!(2026-12-28 07:01 +11);
+        assert!(due(&settings, first, morning));
+        assert!(!due(&settings, morning, datetime!(2026-12-29 06:59 +11)));
+        assert!(due(&settings, morning, datetime!(2026-12-29 07:00 +11)));
+        // By the clock in winter too, and late when the gateway was off.
+        let winter = datetime!(2026-07-01 07:00 +10);
+        assert!(!due(&settings, winter, datetime!(2026-07-02 06:59 +10)));
+        assert!(due(&settings, winter, datetime!(2026-07-02 11:30 +10)));
+        settings.interval_hours = 48;
+        assert!(!due(&settings, morning, datetime!(2026-12-29 09:00 +11)));
+        assert!(due(&settings, morning, datetime!(2026-12-30 07:00 +11)));
+        // Less than a day counts from the last one.
+        settings.interval_hours = 4;
+        assert!(!due(&settings, morning, datetime!(2026-12-28 11:00 +11)));
+        assert!(due(&settings, morning, datetime!(2026-12-28 11:01 +11)));
+    }
 }
