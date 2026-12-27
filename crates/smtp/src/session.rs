@@ -342,7 +342,16 @@ impl Session<'_> {
     }
 
     async fn command(&mut self, conn: &mut Conn, line: &[u8]) -> io::Result<Flow> {
-        let Ok(command) = command::parse_command(line) else {
+        // A tenant's own printers and scripts are worth some patience, and
+        // strangers are not.
+        let parsed = command::parse_command(line).or_else(|err| {
+            let fixed = self
+                .trusted
+                .as_ref()
+                .and_then(|_| command::with_brackets(line));
+            fixed.map_or(Err(err), |line| command::parse_command(line.as_bytes()))
+        });
+        let Ok(command) = parsed else {
             conn.reply("500 5.5.2 syntax error or command not recognised")
                 .await?;
             return self.record_command_error(conn).await;
@@ -384,7 +393,19 @@ impl Session<'_> {
         Ok(Flow::Continue)
     }
 
-    async fn greeting(&mut self, conn: &mut Conn, arg: String, extended: bool) -> io::Result<()> {
+    async fn greeting(
+        &mut self,
+        conn: &mut Conn,
+        mut arg: String,
+        extended: bool,
+    ) -> io::Result<()> {
+        // `EHLO MY PRINTER`. The address says who it is.
+        if self.trusted.is_some() && !command::valid_helo(&arg) {
+            arg = match self.ip {
+                IpAddr::V4(ip) => format!("[{ip}]"),
+                IpAddr::V6(ip) => format!("[IPv6:{ip}]"),
+            };
+        }
         if arg.is_empty() {
             return conn
                 .reply("501 5.5.4 a domain or address literal is required")

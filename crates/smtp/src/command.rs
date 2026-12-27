@@ -93,6 +93,23 @@ pub fn parse_command(line: &[u8]) -> Result<Command, ReplyCode> {
     }
 }
 
+/// `MAIL FROM:a@b.example` as it should be written, with `<` and `>` around the
+/// address. Old scanners and scripts leave them out. `None` for any other line.
+pub fn with_brackets(line: &[u8]) -> Option<String> {
+    let line = std::str::from_utf8(line).ok()?.trim();
+    let colon = line.find(':')?;
+    let (head, rest) = line.split_at(colon + 1);
+    let known = ["MAIL FROM:", "RCPT TO:"];
+    if !known.iter().any(|verb| head.eq_ignore_ascii_case(verb)) {
+        return None;
+    }
+    let (address, params) = split_verb(rest.trim_start());
+    if address.is_empty() || address.contains(['<', '>']) {
+        return None;
+    }
+    Some(format!("{head}<{address}> {}", params.unwrap_or_default()))
+}
+
 fn split_verb(line: &str) -> (&str, Option<&str>) {
     match line.split_once(char::is_whitespace) {
         Some((verb, rest)) => (verb, Some(rest.trim())),
@@ -300,6 +317,30 @@ mod tests {
         assert!(parse_command("MAIL FROM:<j\u{f6}rg@b\u{fc}cher.test>".as_bytes()).is_ok());
         assert!(parse_command(b"MAIL FROM:<\"odd,local\"@example.test>").is_ok());
         assert!(parse_command(b"RCPT TO:<a@[192.0.2.1]>").is_ok());
+    }
+
+    #[test]
+    fn brackets_are_put_around_a_bare_address_only() {
+        let fixed = |line: &str| with_brackets(line.as_bytes());
+        let mail = fixed("mail from: a@b.test SIZE=5").unwrap();
+        assert_eq!(mail, "mail from:<a@b.test> SIZE=5");
+        assert!(parse_command(mail.as_bytes()).is_ok());
+        assert_eq!(
+            fixed("RCPT TO:a@b.test").unwrap().trim(),
+            "RCPT TO:<a@b.test>"
+        );
+        for line in [
+            "RCPT TO:",
+            "RCPT TO:<a@b.test",
+            "EHLO a:b",
+            "NOOP",
+            "MAIL FROM a@b.test",
+        ] {
+            assert_eq!(fixed(line), None, "{line}");
+        }
+        // It still has to be an address.
+        let bad = fixed("RCPT TO:nobody").unwrap();
+        assert!(parse_command(bad.as_bytes()).is_err());
     }
 
     fn path(line: &str) -> Option<String> {

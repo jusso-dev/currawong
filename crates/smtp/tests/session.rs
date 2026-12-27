@@ -1516,6 +1516,34 @@ async fn submission_trusted_cidr_relays_out_and_is_marked_outbound() {
     }
 }
 
+/// Printers and scanners of a tenant speak SMTP as they learnt it long ago.
+#[tokio::test]
+async fn old_devices_in_a_trusted_network_are_understood() {
+    let t = tenants().await;
+    let mut c = t.plain([10, 1, 2, 3]).await;
+    for command in [
+        "EHLO MY PRINTER",
+        "MAIL FROM:scan@acme.test SIZE=10",
+        "RCPT TO: x@outside.test",
+    ] {
+        assert_eq!(code(&c.cmd(command).await), "250", "{command}");
+    }
+    assert_eq!(code(&c.cmd("DATA").await), "354");
+    let sent = c.cmd("Subject: scan\r\n\r\nx\r\n.").await;
+    assert_eq!(code(&sent), "250", "{sent}");
+    let env = &t.h.incoming().await[0];
+    assert_eq!(env.mail_from, "scan@acme.test");
+    assert_eq!(env.helo, "[10.1.2.3]");
+
+    let mut stranger = t.h.ctx(ListenerRole::Inbound);
+    stranger.relay = Arc::clone(&t.relay);
+    let (mut c, _, _) = start_with(Arc::new(stranger), peer([203, 0, 113, 9]), 1 << 20, None);
+    assert_eq!(code(&c.reply().await), "220");
+    assert_eq!(code(&c.cmd("EHLO MY PRINTER").await), "501");
+    assert_eq!(code(&c.cmd("EHLO printer").await), "250");
+    assert_eq!(code(&c.cmd("MAIL FROM:a@outside.test").await), "500");
+}
+
 #[tokio::test]
 async fn submission_spoofing_another_tenants_domain_is_refused() {
     let t = tenants().await;

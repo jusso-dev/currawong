@@ -2,7 +2,7 @@
 
 Mail servers, devices and applications can send mail out through Currawong in two ways:
 
-- From an address in the tenant's `trusted_cidrs`, with no password.
+- From an address in the tenant's `trusted_cidrs`, with no password. Old devices are welcome there: a greeting such as `EHLO MY PRINTER` and addresses without `<` and `>` are accepted, which they are not from anywhere else.
 - With a user name and password (SMTP AUTH), on a listener with `role = "submission"`. That is port 587 with STARTTLS, or 465 with TLS from the start. A password is never accepted without TLS.
 
 This page covers the second. With the admin UI on, the easiest way is **Users**, then **SMTP logins**. Administrators of a tenant or an MSP can manage the logins of their own tenants there. The commands below do the same without the UI. They work while the gateway runs, and count at once. Run them as the user the gateway runs as.
