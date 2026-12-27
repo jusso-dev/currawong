@@ -13,7 +13,7 @@ use currawong_core::{
     config::{LimitsConfig, ListenerRole},
     telemetry::{
         MESSAGES_ACCEPTED_TOTAL, MESSAGES_REJECTED_TOTAL, ROUTING_LOOPS_TOTAL,
-        SMTP_CONNECTIONS_TOTAL,
+        SMTP_CONNECTIONS_TOTAL, SMTP_LOGINS_TOTAL,
     },
     Direction,
 };
@@ -401,6 +401,7 @@ impl Session<'_> {
             }
             Phase::Greeted if self.sasl_done => Some("503 5.5.1 already authenticated"),
             Phase::Greeted if self.ctx.relay.auth_locked(self.ip) => {
+                count_login("locked");
                 Some("454 4.7.0 too many failed authentication attempts, try again later")
             }
             Phase::Greeted => None,
@@ -430,17 +431,20 @@ impl Session<'_> {
             SaslOutcome::Done { username, password } => {
                 match self.ctx.relay.login(self.ip, username, password).await {
                     Login::Accepted(context) => {
+                        count_login("accepted");
                         self.auth = Some(context);
                         self.sasl_done = true;
                         conn.reply("235 2.7.0 authentication succeeded").await?;
                         Ok(Flow::Continue)
                     }
                     Login::Rejected => {
+                        self.note_rejected();
                         conn.reply("535 5.7.8 authentication failed").await?;
                         // `login` has already counted the source and username.
                         self.connection_failure(conn).await
                     }
                     Login::Locked => {
+                        count_login("locked");
                         conn.reply(
                             "454 4.7.0 too many failed authentication attempts, try again later",
                         )
@@ -449,6 +453,7 @@ impl Session<'_> {
                     }
                     Login::Unavailable(err) => {
                         tracing::warn!(%err, "credential store unavailable");
+                        count_login("error");
                         conn.reply("454 4.7.0 authentication temporarily unavailable")
                             .await?;
                         Ok(Flow::Continue)
@@ -458,7 +463,15 @@ impl Session<'_> {
         }
     }
 
+    /// The lock-out stops one address after ten of these, so a client cannot
+    /// fill the log. The username is left out: it may be a mistyped password.
+    fn note_rejected(&self) {
+        count_login("rejected");
+        tracing::info!(ip = %self.ip, "SMTP login failed");
+    }
+
     async fn auth_failed(&mut self, conn: &mut Conn) -> io::Result<Flow> {
+        self.note_rejected();
         self.ctx.relay.record_auth_failure(self.ip);
         self.connection_failure(conn).await
     }
@@ -921,6 +934,10 @@ fn free_bytes(_path: &std::path::Path) -> Option<u64> {
 
 /// A bare CR or LF in DATA ends the session: reading on would let the rest
 /// of the stream be taken as commands (SMTP smuggling).
+fn count_login(result: &'static str) {
+    metrics::counter!(SMTP_LOGINS_TOTAL, "result" => result).increment(1);
+}
+
 async fn refuse_bare_newline(conn: &mut Conn) -> io::Result<Flow> {
     metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
     let _ = conn

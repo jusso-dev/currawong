@@ -169,6 +169,23 @@ fn extension(event: &Event) -> (&'static str, Vec<(&'static str, String)>) {
             ext.push(("reason", detail.clone()));
             "Exchange health changed"
         }
+        EventKind::LoginLocked {
+            scope,
+            remote_ip,
+            username,
+            failures,
+        } => {
+            ext.push(("act", "lock".into()));
+            ext.push(("src", remote_ip.clone()));
+            if let Some(username) = username {
+                ext.push(("duser", username.clone()));
+            }
+            ext.push(("cs3Label", "scope".into()));
+            ext.push(("cs3", scope.clone()));
+            ext.push(("cn1Label", "failures".into()));
+            ext.push(("cn1", failures.to_string()));
+            "Login locked"
+        }
     };
     (name, ext)
 }

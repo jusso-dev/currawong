@@ -89,6 +89,18 @@ pub enum EventKind {
         healthy: bool,
         detail: String,
     },
+    /// An address, or an SMTP login, had too many failed sign-ins and is
+    /// refused for a while.
+    LoginLocked {
+        /// `address` or `username`.
+        scope: String,
+        /// Where the last failed attempt came from.
+        remote_ip: String,
+        /// The login that is locked. Only for `username`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        failures: u32,
+    },
 }
 
 impl Event {
@@ -148,6 +160,7 @@ impl Event {
             EventKind::MessageRemediated { .. } => "message_remediated",
             EventKind::RoutingLoop { .. } => "routing_loop",
             EventKind::ExchangeHealthChanged { .. } => "exchange_health_changed",
+            EventKind::LoginLocked { .. } => "login_locked",
         }
     }
 
@@ -172,6 +185,10 @@ impl Event {
             EventKind::RoutingLoop { .. } => 7,
             EventKind::ExchangeHealthChanged { healthy: false, .. } => 8,
             EventKind::ExchangeHealthChanged { .. } => 3,
+            // Somebody is guessing at a login that exists, and its owner
+            // cannot send either. Guessing from one address is everyday noise.
+            EventKind::LoginLocked { scope, .. } if scope == "username" => 7,
+            EventKind::LoginLocked { .. } => 5,
         }
     }
 
@@ -287,6 +304,16 @@ pub(crate) mod tests {
                     host: "exch01.example.com.au:25".into(),
                     healthy: false,
                     detail: "the certificate expired 3 days ago".into(),
+                },
+            ),
+            mk(
+                "01JA0000000000000000000009",
+                1_792_195_680,
+                EventKind::LoginLocked {
+                    scope: "username".into(),
+                    remote_ip: "192.0.2.66".into(),
+                    username: Some("scanner@example.com.au".into()),
+                    failures: 10,
                 },
             ),
         ]

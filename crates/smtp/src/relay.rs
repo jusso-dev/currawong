@@ -7,6 +7,7 @@ use currawong_core::{
     config::{LiveHandle, TenantConfig},
     secret::private_database,
 };
+use currawong_integrations::export::{self, Event, EventKind};
 use dashmap::DashMap;
 use ipnet::IpNet;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -306,6 +307,7 @@ impl Relay {
     /// failures, and clear both counters on success.
     pub async fn login(self: &Arc<Self>, ip: IpAddr, username: String, password: String) -> Login {
         let user = user_key(&username);
+        let tried = username.clone();
         if self.auth_locked(ip) || self.locked(&user) {
             return Login::Locked;
         }
@@ -328,7 +330,9 @@ impl Relay {
             }
             Ok(None) => {
                 self.record_auth_failure(ip);
-                self.record_failure(user);
+                if self.record_failure(user) {
+                    self.report_locked_username(ip, tried).await;
+                }
                 Login::Rejected
             }
             Err(err) => Login::Unavailable(err),
@@ -341,7 +345,45 @@ impl Relay {
     }
 
     pub fn record_auth_failure(&self, ip: IpAddr) {
-        self.record_failure(ip_key(ip));
+        if self.record_failure(ip_key(ip)) {
+            tracing::warn!(%ip, "too many failed SMTP logins, address locked out");
+            export::emit(locked(ip, None));
+        }
+    }
+
+    /// Say that `username` is locked out, when it is a login. Text that is not
+    /// one could be a password typed in the wrong place, and locks nobody out.
+    async fn report_locked_username(self: &Arc<Self>, ip: IpAddr, username: String) {
+        let relay = Arc::clone(self);
+        let found = tokio::task::spawn_blocking(move || relay.find_login(&username))
+            .await
+            .map_err(|err| err.to_string())
+            .and_then(|result| result);
+        match found {
+            Ok(Some((tenant, username))) => {
+                tracing::warn!(%ip, %tenant, %username, "too many failed SMTP logins, username locked out");
+                export::emit(locked(ip, Some((&tenant, username))));
+            }
+            Ok(None) => {}
+            Err(err) => tracing::warn!(%err, "could not look up a locked SMTP login"),
+        }
+    }
+
+    /// The tenant and stored spelling of a login. Failures are counted without
+    /// regard to case, so this finds it the same way.
+    fn find_login(&self, username: &str) -> Result<Option<(String, String)>, String> {
+        if self.conn.is_none() {
+            return Ok(None);
+        }
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT tenant_id, username FROM relay_credentials WHERE lower(username) = lower(?1)",
+                params![username],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| err.to_string())
+        })
     }
 
     /// Argon2 verifications run so far, including dummy ones.
@@ -360,11 +402,12 @@ impl Relay {
             .is_some_and(|entry| entry.1.elapsed() < FAILURE_WINDOW && entry.0 >= MAX_FAILURES)
     }
 
-    fn record_failure(&self, key: String) {
+    /// Count a failure. True for the one that locks `key` out.
+    fn record_failure(&self, key: String) -> bool {
         if !self.failures.contains_key(&key) && self.failures.len() >= MAX_TRACKED {
             self.sweep();
             if self.failures.len() >= MAX_TRACKED {
-                return;
+                return false;
             }
         }
         let mut entry = self.failures.entry(key).or_insert((0, Instant::now()));
@@ -372,6 +415,7 @@ impl Relay {
             *entry = (0, Instant::now());
         }
         entry.0 = entry.0.saturating_add(1);
+        entry.0 == MAX_FAILURES
     }
 
     fn sweep(&self) {
@@ -394,6 +438,25 @@ impl Relay {
         let conn = conn.lock().map_err(|_| "relay database lock poisoned")?;
         f(&conn)
     }
+}
+
+/// The event for a lock-out: of the login and its tenant, or of the address.
+fn locked(ip: IpAddr, login: Option<(&str, String)>) -> Event {
+    let scope = if login.is_some() {
+        "username"
+    } else {
+        "address"
+    };
+    let (tenant, username) = login.unzip();
+    Event::new(
+        tenant,
+        EventKind::LoginLocked {
+            scope: scope.into(),
+            remote_ip: ip.to_canonical().to_string(),
+            username,
+            failures: MAX_FAILURES,
+        },
+    )
 }
 
 /// IPv4 addresses are counted alone; IPv6 by /64, since one host owns a /64.

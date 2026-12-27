@@ -1592,6 +1592,7 @@ async fn submission_auth_plain_and_login_succeed_over_tls() {
 
 #[tokio::test]
 async fn submission_bad_credentials_fail_and_repeated_failures_close() {
+    currawong_core::telemetry::install_metrics();
     let t = tenants().await;
     let mut tls = t.tls([203, 0, 113, 83]).await;
     assert_eq!(
@@ -1620,6 +1621,15 @@ async fn submission_bad_credentials_fail_and_repeated_failures_close() {
     assert!(last.starts_with("535"), "{last}");
     assert!(tls.reply().await.starts_with("421 4.7.0"));
     assert!(tls.closed().await);
+    // Other tests here count too, so this is a lower bound.
+    let metrics = currawong_core::telemetry::metrics_body();
+    let rejected: u64 = metrics
+        .lines()
+        .find_map(|line| line.strip_prefix(r#"currawong_smtp_logins_total{result="rejected"} "#))
+        .expect("the metric is listed")
+        .parse()
+        .unwrap();
+    assert!(rejected >= 3, "{rejected}");
 }
 
 #[tokio::test]

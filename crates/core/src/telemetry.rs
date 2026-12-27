@@ -17,6 +17,9 @@ pub const MESSAGES_REJECTED_TOTAL: &str = "currawong_messages_rejected_total";
 pub const MESSAGES_VERDICT_TOTAL: &str = "currawong_messages_verdict_total";
 pub const AUTH_RESULTS_TOTAL: &str = "currawong_auth_results_total";
 pub const DELIVERY_OUTCOMES_TOTAL: &str = "currawong_delivery_outcomes_total";
+/// SMTP AUTH attempts by `result`, one of [`LOGIN_RESULTS`].
+pub const SMTP_LOGINS_TOTAL: &str = "currawong_smtp_logins_total";
+pub const LOGIN_RESULTS: [&str; 4] = ["accepted", "rejected", "locked", "error"];
 pub const SPOOL_DEPTH: &str = "currawong_spool_depth";
 pub const SPOOL_OLDEST_AGE: &str = "currawong_spool_oldest_message_age_seconds";
 pub const SPOOL_BAD_FILES: &str = "currawong_spool_bad_files";
@@ -136,6 +139,7 @@ fn describe_metrics() {
         DELIVERY_OUTCOMES_TOTAL,
         "Per-recipient outbound delivery outcomes"
     );
+    metrics::describe_counter!(SMTP_LOGINS_TOTAL, "SMTP AUTH attempts by result");
     metrics::describe_gauge!(SPOOL_DEPTH, "Messages waiting in the spool");
     metrics::describe_gauge!(
         SPOOL_OLDEST_AGE,
@@ -183,6 +187,9 @@ fn describe_metrics() {
         RESIDENCY_REPORT_FAILURES_TOTAL,
     ] {
         metrics::counter!(name).increment(0);
+    }
+    for result in LOGIN_RESULTS {
+        metrics::counter!(SMTP_LOGINS_TOTAL, "result" => result).increment(0);
     }
     metrics::gauge!(SPOOL_DEPTH).increment(0.0);
     metrics::gauge!(SMTP_ACTIVE_CONNECTIONS).increment(0.0);

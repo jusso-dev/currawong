@@ -24,6 +24,7 @@ Every event is a JSON object with these common fields and a `type` tag.
 | `message_remediated` | `message_id`, `mail_from`, `recipient`, `provider` (`m365`, `google_workspace` or `exchange_ews`; `none` when the job failed before one was chosen), `outcome` (`removed`, `not_found` or `failed`), `requested_by`, `reason` (optional) |
 | `routing_loop` | `mail_from`, `rcpt_to` (array), `remote_ip`, `own_hops`, `total_hops` |
 | `exchange_health_changed` | `host` (the server as configured, or `inbound-flow` or `outbound-flow` when a tenant's mail stops), `healthy` (boolean; false also when the certificate expires within 30 or 7 days), `detail` |
+| `login_locked` | `scope` (`address` or `username`), `remote_ip`, `username` (only for `username`), `failures` |
 
 Example:
 
@@ -53,6 +54,7 @@ CEF severity (0 to 10) is the base. Syslog and OCSF severities are derived from 
 | `message_remediated` failed / otherwise | 8 / 5 | 4 / 5 | 4 / 3 |
 | `routing_loop` | 7 | 4 warning | 4 |
 | `exchange_health_changed` unhealthy / healthy | 8 / 3 | 4 / 6 | 4 / 2 |
+| `login_locked` username / address | 7 / 5 | 4 / 5 | 4 / 3 |
 
 ## CEF
 
@@ -81,6 +83,7 @@ Header fields escape `\` and `|`, and line breaks become spaces. Extension value
 | `host` | `dhost` |
 | `requested_by` | `cs5` (`cs5Label=requestedBy`) |
 | `own_hops`, `total_hops` | `cn1` (`cn1Label=ownHops`), `cn2` (`cn2Label=totalHops`) |
+| `username`, `scope`, `failures` | `duser`, `cs3` (`cs3Label=scope`), `cn1` (`cn1Label=failures`), with `act=lock` |
 
 ## Syslog
 
@@ -116,6 +119,7 @@ Wedgetail's ingest API could not be checked for this release (see `docs/VALIDATI
 | `message_remediated` | Email Activity (4009) | 99 Other | removed 5 Deleted, otherwise 0 |
 | `routing_loop` | Email Activity (4009) | 2 Receive | 2 Blocked |
 | `exchange_health_changed` | API Activity (6003) | 99 Other | 0 |
+| `login_locked` | Authentication (3002) | 1 Logon | 2 Blocked |
 
 Common OCSF fields: `category_uid`, `type_uid` (`class_uid * 100 + activity_id`), `time` (milliseconds), `severity_id`, `message` (the event type), `metadata.uid` (event id), `metadata.tenant_uid`, `metadata.product`, `metadata.version`. Email Activity adds `email.uid`, `email.from`, `email.to` and `direction_id` (1 inbound, 2 outbound). The full Currawong event is kept in `unmapped.currawong`, so nothing is lost when a field has no OCSF home.
 
@@ -174,6 +178,7 @@ token_file = "/etc/currawong/wedgetail.token"
 | `message_verdict` | The scheduler, after each verdict is applied (deliver, quarantine hold, reject, discard, defer). Split messages emit one per recipient group. For monitored mail and journal copies, with `monitor`, after the would-be verdict is recorded |
 | `routing_loop` | The SMTP session, when it refuses a message with `554 5.4.6` |
 | `exchange_health_changed` | The Exchange health monitor (`exchange.health`), when a server's state or a tenant's mail flow changes |
+| `login_locked` | The SMTP listener, when ten failed logins within 15 minutes lock an address (an IPv6 /64 counts as one) or a username. Sent once per lock-out. A username that is not a login is not reported, because it may be a password typed in the wrong place |
 | `admin_action` | The admin API and UI, for every change (the action is the one in the audit log, such as `domain.activate`), and the policy store, as `policy.reload` by `policy-store`, when the policy files or database change |
 | `verdict_changed` | `currawong_integrations::remediation`, when a sandbox result (`docs/sandbox.md`) changes the verdict on mail that was passed for delivery, or an administrator removes mail. The message may still be queued, so the event does not prove that anyone received it. `changed_by` is `sandbox` or their address. One per tenant |
 | `message_remediated` | The same, once per recipient when a removal is finished: `removed`, `not_found` or `failed` |

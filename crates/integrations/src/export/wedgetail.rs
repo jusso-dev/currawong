@@ -10,6 +10,7 @@ use std::{path::Path, sync::Arc};
 use url::Url;
 
 pub const OCSF_VERSION: &str = "1.3.0";
+const AUTHENTICATION: u32 = 3002;
 const EMAIL_ACTIVITY: u32 = 4009;
 const EMAIL_URL_ACTIVITY: u32 = 4012;
 const API_ACTIVITY: u32 = 6003;
@@ -157,6 +158,22 @@ pub fn ocsf(event: &Event) -> Value {
                 "status_id": if *healthy { 1 } else { 2 },
             }),
         ),
+        EventKind::LoginLocked {
+            remote_ip,
+            username,
+            ..
+        } => (
+            AUTHENTICATION,
+            1, // Logon
+            2, // Blocked
+            json!({
+                "status_id": 2, // Failure
+                // The class requires a user, and a locked address has none.
+                "user": { "name": username.as_deref().unwrap_or("unknown") },
+                "service": { "name": "smtp" },
+                "src_endpoint": { "ip": remote_ip },
+            }),
+        ),
     };
     let mut out = json!({
         "class_uid": class_uid,
@@ -244,6 +261,7 @@ mod tests {
             let value = ocsf(&event);
             let required: &[&str] = match (value["class_uid"].as_u64(), &event.kind) {
                 (Some(6003), _) => &["/actor", "/api", "/src_endpoint"],
+                (Some(3002), _) => &["/user/name", "/service/name", "/src_endpoint/ip"],
                 (
                     Some(4009),
                     EventKind::MessageRemediated { .. } | EventKind::RoutingLoop { .. },
