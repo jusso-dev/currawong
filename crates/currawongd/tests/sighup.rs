@@ -314,9 +314,11 @@ async fn sigterm_finishes_the_open_transaction_and_reports_draining() {
     assert!(!ready.contains("draining"), "{ready}");
 
     signal(&daemon, libc::SIGTERM);
-    let deadline = Instant::now() + WAIT;
+    // At once, not after the 30 second drain. A longer limit would pass on
+    // macOS, which refuses connections once the backlog is full.
+    let deadline = Instant::now() + Duration::from_secs(5);
     while TcpStream::connect(smtps).await.is_ok() {
-        assert!(Instant::now() < deadline, "listener never closed");
+        assert!(Instant::now() < deadline, "listener still open");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // Still observable while the open transaction holds the process up.

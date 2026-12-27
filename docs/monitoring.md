@@ -45,7 +45,7 @@ Worth an alert:
 
 On SIGTERM or Ctrl-C the gateway:
 
-1. Stops accepting SMTP connections. Idle sessions get a 421, and a transaction in progress has 30 seconds to finish. `/readyz` answers `not ready: draining`, while `/healthz` and `/metrics` carry on until the process ends.
+1. Closes the SMTP listeners, so new connections are refused and senders try the next MX. Idle sessions get a 421, and a transaction in progress has 30 seconds to finish. `/readyz` answers `not ready: draining`, while `/healthz` and `/metrics` carry on until the process ends.
 2. Gives classification, open portal pages and link clicks another 15 seconds.
 3. Sends queued events for up to 10 seconds. The rest are kept for the next start.
 

@@ -97,6 +97,10 @@ impl SmtpServer {
             // Reap finished sessions so the set does not grow for ever.
             while tasks.try_join_next().is_some() {}
         }
+        // Close the socket before the drain. Left open, the kernel would go on
+        // completing connections that nobody greets, and senders would wait
+        // for this process to end instead of trying the next MX.
+        drop(listener);
         let _ =
             tokio::time::timeout(DRAIN, async { while tasks.join_next().await.is_some() {} }).await;
     }
