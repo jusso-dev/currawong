@@ -432,6 +432,49 @@ jobs:
           memory
           sleep 20
           echo "20 seconds later:"; memory
+      - name: A backup made under load restores the gateway on a new install
+        run: |
+          fail() {
+            echo "::error::$1"
+            docker exec deb12 journalctl -u currawongd --no-pager -n 80 || true
+            exit 1
+          }
+          gateway() { docker exec deb12 currawongd "$@"; }
+          held() { docker exec deb12 sh -c 'find /var/spool/currawong/quarantine/blobs -type f | sort'; }
+          gateway smtp-login add --tenant example --username backup@example.test >/dev/null
+          logins=$(gateway smtp-login list)
+          before=$(held)
+          [ -n "$before" ] || fail "nothing is held, so the backup has no mail to keep"
+          ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' deb12)
+          python3 scripts/load-test.py --smtp "$ip:25" --listen 0.0.0.0:2526 --count 1000 --at-once 40 &
+          load=$!
+          sleep 1
+          gateway backup /srv/backup || fail "no backup"
+          wait "$load" || fail "mail went missing during the backup"
+          # A new machine, then docs/packaging.md.
+          docker exec -e DEBIAN_FRONTEND=noninteractive deb12 sh -ec '
+            apt-get purge -y currawong
+            rm -rf /etc/currawong /var/lib/currawong /var/spool/currawong
+            apt-get install -y /debs/currawong_*.deb
+            from=/srv/backup
+            systemctl stop currawongd
+            cp -a $from/config/etc/currawong/. /etc/currawong/
+            cp -a $from/config/var/lib/currawong/. $from/data/var/lib/currawong/. /var/lib/currawong/
+            cp -a $from/data/var/spool/currawong/. /var/spool/currawong/
+            chown -R currawong:currawong /var/lib/currawong /var/spool/currawong
+            chgrp -R currawong /etc/currawong
+            systemctl start currawongd'
+          for _ in $(seq 1 60); do
+            docker exec deb12 curl -fsS http://127.0.0.1:9090/healthz >/dev/null 2>&1 && { healthy=yes; break; }
+            sleep 1
+          done
+          [ "${healthy:-}" = yes ] || fail "the restored gateway does not answer"
+          [ "$(gateway smtp-login list)" = "$logins" ] || fail "the logins are not what they were"
+          [ "$(held)" = "$before" ] || fail "held mail is not what it was"
+          gateway admin verify-audit || fail "the audit log does not verify"
+          docker exec deb12 stat -c '%U:%G %a %n' /etc/currawong/key.pem /var/lib/currawong/state.key
+          python3 scripts/load-test.py --smtp "$ip:25" --listen 0.0.0.0:2526 --count 100 --at-once 10 \
+            || fail "the restored gateway loses mail"
       - name: Unit hardening report (informational)
         run: |
           docker exec deb12 systemd-analyze verify /usr/lib/systemd/system/currawongd.service || true

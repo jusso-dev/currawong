@@ -1847,6 +1847,7 @@ dependencies = [
  "qrcode",
  "rand 0.8.8",
  "rcgen 0.13.2",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",

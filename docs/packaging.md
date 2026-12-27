@@ -136,15 +136,30 @@ helm install currawong deploy/helm/currawong --set-file config=my-currawong.toml
 
 ## Back up
 
-| Directory | What is in it |
+```bash
+sudo currawongd backup /srv/backup/currawong-$(date +%F)
+```
+
+This copies what the configuration names to a new directory that only you can read. The gateway can go on running: each database is copied in one consistent state and checked. If anything cannot be copied the command fails and leaves nothing behind, so a directory with that name is always a whole backup. It does not delete old ones.
+
+| In the backup | What is in it |
 | --- | --- |
-| `/etc/currawong` | The configuration, the certificate and the secret files you made |
-| `/var/lib/currawong` | The databases, the portal's messages and the keys below |
-| `/var/spool/currawong` | Mail on its way and, unless `quarantine.dir` or `quarantine.blob_store` says otherwise, held mail |
+| `config` | The configuration, certificates, keys, and the secret files and rules that the configuration names |
+| `data` | The databases, held mail, the portal's messages and residency reports |
 
-Stop the gateway first, or copy each `*.sqlite` file with `sqlite3 FILE ".backup COPY"`. A plain copy of a database in use can be broken.
+Files are below these at the path they had, such as `config/etc/currawong/currawong.toml`. Not in the backup:
 
-The gateway makes these keys itself. Keep them apart from the databases: whoever has both can read what the keys protect.
+- mail on its way, which would be sent a second time after a restore
+- held mail in an S3 bucket
+- settings given as `CURRAWONG_` environment variables
+
+In a container, mount a directory that user 65532 can write to and run it there. `docker exec` starts it with the container's own settings:
+
+```bash
+docker exec currawong /usr/bin/currawongd backup /backup/currawong-$(date +%F)
+```
+
+The gateway makes these keys itself. They are in `config`. Keep that apart from `data`: whoever has both can read what the keys protect.
 
 | Key | Without it |
 | --- | --- |
@@ -153,4 +168,17 @@ The gateway makes these keys itself. Keep them apart from the databases: whoever
 | `portal.key` | Messages held in the portal cannot be opened, and the gateway does not start while there are any |
 | `quarantine-link.key` | A new one is made. Links in digests that were already sent stop working |
 
-To restore, stop the gateway, put the files back as `currawong:currawong` and start it. Leave the spool out unless you need it: mail that was delivered after the copy was made would be sent again.
+To restore on a new machine, install the same version or a newer one, stop the gateway and copy each directory back:
+
+```bash
+from=/srv/backup/currawong-2026-12-28
+sudo systemctl stop currawongd
+sudo cp -a $from/config/etc/currawong/. /etc/currawong/
+sudo cp -a $from/config/var/lib/currawong/. $from/data/var/lib/currawong/. /var/lib/currawong/
+sudo cp -a $from/data/var/spool/currawong/. /var/spool/currawong/
+sudo chown -R currawong:currawong /var/lib/currawong /var/spool/currawong
+sudo chgrp -R currawong /etc/currawong
+sudo systemctl start currawongd
+```
+
+Leave out a directory that is not there, and add any other that your configuration names. Then run `sudo currawongd admin verify-audit`, which needs the right key and an unchanged log to succeed.

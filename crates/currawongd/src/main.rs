@@ -70,6 +70,12 @@ enum Command {
     /// Check Exchange servers, and read their certificates.
     #[command(subcommand)]
     Exchange(currawongd::exchange::ExchangeCommand),
+    /// Copy the configuration, keys, databases and held mail to a new
+    /// directory. The gateway can go on running.
+    Backup {
+        /// Where to put it. Must not exist yet.
+        dir: PathBuf,
+    },
 }
 
 /// glibc keeps large buffers that were freed for the next ones, and after some
@@ -157,6 +163,7 @@ async fn main() {
             Command::Portal(command) => currawongd::portal::run(&cfg, command),
             Command::Queue(command) => currawongd::queue::run(&cfg, command).await,
             Command::Residency(command) => currawongd::residency::run(command),
+            Command::Backup { dir } => currawongd::backup::run(&cfg, &args.config, &dir),
             Command::Exchange(command) => match HickoryDns::system() {
                 Ok(dns) => currawongd::exchange::run(&cfg, command, Arc::new(dns)).await,
                 Err(err) => Err(err.to_string()),

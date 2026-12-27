@@ -28,6 +28,8 @@ The scan and pipeline tests spawn the real `currawong-parser-worker` binary. `ca
 
 The fake clamd tests cover a reply of `INSTREAM size limit exceeded` sent before the client has finished and followed by a close (fail closed, not defer), a clamd that accepts and never reads (times out, defers), a reply split across reads, and archive members written by the worker being sent as separate streams.
 
+- Backup: `cargo test -p currawongd --test backup` copies a running gateway while mail comes in, deletes its configuration, state and spool, puts the copy back and starts it again: sealed DKIM keys open, the audit log verifies and mail flows. Another test makes a backup fail and finds nothing left behind. The `deb-install` job follows the restore steps in `docs/packaging.md` as root on a purged and newly installed package. A backup of a large quarantine was not timed.
+
 ## Not run, and why
 
 - The live clamd tests of `crates/scan` (`CLAMD_ADDR=... cargo test -p currawong-scan clamav -- --ignored`: EICAR, and a 120 MiB stream that must hit `StreamMaxLength` and fail closed). `deploy/docker-compose.yml` starts `clamav/clamav:stable` on loopback. The `release` workflow does run against real ones: it installs the Helm chart in a kind cluster with `clamav/clamav:stable`, where the EICAR file in a message is quarantined as malware, and it installs Debian 12's `clamav-daemon` beside the package, with a signature of its own, for the size limits.

@@ -230,10 +230,39 @@ impl Gateway {
 
     /// As a power cut would end it, and then started again.
     pub async fn crash(&mut self) {
+        self.stop();
+        self.start_again().await;
+    }
+
+    pub fn stop(&mut self) {
         self.daemon.0.kill().unwrap();
         self.daemon.0.wait().unwrap();
+    }
+
+    pub async fn start_again(&mut self) {
         self.daemon = start(&self.config, &self.dir.path().join("log"));
         self.listening().await;
+    }
+
+    /// Where its configuration, state and spool are.
+    pub fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// What `currawongd` prints for a command. `Err` when it fails.
+    pub fn command(&self, args: &[&str]) -> Result<String, String> {
+        let done = Command::new(env!("CARGO_BIN_EXE_currawongd"))
+            .arg("--config")
+            .arg(&self.config)
+            .args(args)
+            .env_remove("RUST_LOG")
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        match done.status.success() {
+            true => Ok(text(done.stdout)),
+            false => Err(text(done.stderr)),
+        }
     }
 
     /// The files of finished messages.
