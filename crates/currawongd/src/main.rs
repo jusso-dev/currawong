@@ -12,10 +12,10 @@ use currawong_smtp::{
 use currawong_spool::Spool;
 use currawong_store::State;
 use currawongd::{
-    admin::AdminParts, check_config, checks_for, classify_pending, purge_messages,
-    report_signing_key, residency_reports, send_dmarc_reports, spool_depth, start_monitoring,
-    supervise, BimiWorker, DirectoryLocator, DirectoryVerifier, LogDeliveries, Pipeline, Recall,
-    ReportHealth, SpoolMailer, ThreatIntel, BIMI_QUEUE, REPORT_CHECK,
+    admin::AdminParts, check_config, checks_for, classify_pending, handover::HandOver,
+    purge_messages, report_signing_key, residency_reports, send_dmarc_reports, spool_depth,
+    start_monitoring, supervise, BimiWorker, DirectoryLocator, DirectoryVerifier, LogDeliveries,
+    Pipeline, Recall, ReportHealth, SpoolMailer, ThreatIntel, BIMI_QUEUE, REPORT_CHECK,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
@@ -85,6 +85,13 @@ async fn main() {
         return;
     }
     if let Some(command) = args.command {
+        let (dkim, state) = (&cfg.dkim, &cfg.state);
+        let handover = match &command {
+            Command::Dkim(_) => {
+                HandOver::prepare(&dkim.database, &[&dkim.database, &dkim.kek_path])
+            }
+            _ => HandOver::prepare(&state.database, &[&state.database, &state.key_path]),
+        };
         let result = match command {
             Command::Dkim(command) => match AuthChecker::new(&cfg.auth.authserv_id) {
                 Ok(dns) => currawongd::dkim::run(&cfg, command, &dns).await,
@@ -96,12 +103,18 @@ async fn main() {
                 Err(err) => Err(err.to_string()),
             },
         };
-        match result {
-            Ok(out) => print!("{out}"),
-            Err(err) => {
-                eprintln!("currawongd: {err}");
-                std::process::exit(1);
-            }
+        let handed = handover.finish();
+        // Printed whatever became of the files: it may be a password that is
+        // shown once.
+        if let Ok(out) = &result {
+            print!("{out}");
+        }
+        let errors: Vec<String> = [result.err(), handed.err()].into_iter().flatten().collect();
+        for err in &errors {
+            eprintln!("currawongd: {err}");
+        }
+        if !errors.is_empty() {
+            std::process::exit(1);
         }
         return;
     }

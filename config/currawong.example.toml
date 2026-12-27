@@ -325,6 +325,8 @@ mode = "enforce"
 #       currawongd --config ... dkim activate --tenant <id> --domain <d> --selector <s>
 #         (checks DNS serves the record, then signs; retires the previous key, keep it in DNS 7 days)
 #       currawongd --config ... dkim records --tenant <id> --domain <d>  (pending/active/retired)
+#   Run them as root when only root can write to the directory of kek_path. New files are
+#   given to the user that owns the directory of the database.
 # Nothing is signed until the key database exists.
 [dkim]
 database = "/var/lib/currawong/dkim.sqlite"

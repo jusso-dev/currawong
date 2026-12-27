@@ -171,6 +171,26 @@ jobs:
           for port in 25 465 587; do
             grep -q ":$port " listeners.txt || { echo "::error::nothing listening on $port"; exit 1; }
           done
+      # Only root can write to /etc/currawong, so an administrator has to make
+      # the key as root. The gateway must still be able to read it.
+      - name: A DKIM key made by root is one the gateway can use
+        run: |
+          docker exec deb12 currawongd --config /etc/currawong/currawong.toml \
+            dkim generate --tenant ci --domain example.test --selector ci
+          for file in /etc/currawong/dkim.kek /var/lib/currawong/dkim.sqlite; do
+            perms=$(docker exec deb12 stat -c '%U:%G %a' "$file")
+            [ "$perms" = "currawong:currawong 600" ] || { echo "::error::$file is '$perms'"; exit 1; }
+          done
+          docker exec deb12 systemctl restart currawongd
+          # /healthz answers before the keys are read, so a start that fails on
+          # them shows as a restart by systemd (RestartSec=5s).
+          sleep 20
+          restarts=$(docker exec deb12 systemctl show currawongd -p NRestarts --value)
+          if [ "$restarts" != 0 ] || ! docker exec deb12 curl -fsS http://127.0.0.1:9090/healthz >/dev/null; then
+            docker exec deb12 journalctl -u currawongd --no-pager -n 50 || true
+            echo "::error::currawongd does not stay up with a DKIM key (restarts: $restarts)"
+            exit 1
+          fi
       # yara-x runs rules on the Pulley interpreter, so the unit keeps
       # MemoryDenyWriteExecute=yes. A JIT build panics in --check-config here
       # and the unit restart-loops.

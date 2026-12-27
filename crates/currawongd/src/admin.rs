@@ -147,8 +147,8 @@ pub enum AdminCommand {
     VerifyAudit,
 }
 
-/// Run as the user the daemon runs as, so the files stay readable to it.
-/// The daemon may be running.
+/// The daemon may be running. Files that root makes here are handed to the
+/// user it runs as (`handover`).
 pub fn run(cfg: &Config, command: AdminCommand) -> Result<String, String> {
     let state = State::open(&cfg.state).map_err(|err| err.to_string())?;
     let fail = |err: currawong_store::StoreError| err.to_string();

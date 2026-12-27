@@ -6,6 +6,7 @@ mod dmarc;
 mod encrypt;
 pub mod exchange;
 mod feeds;
+pub mod handover;
 mod health;
 mod hybrid;
 mod journal;
