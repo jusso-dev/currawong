@@ -104,9 +104,9 @@ async fn a_pipeline_verdict_reaches_the_syslog_sink() {
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
     seed_txt(auth.cache(), "attacker.test", "v=spf1 -all").unwrap();
     seed_txt(auth.cache(), "_dmarc.example.test", "v=DMARC1; p=reject").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let quarantine = QuarantineStore::open(dir.path().join("held")).unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
 

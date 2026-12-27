@@ -85,7 +85,7 @@ async fn setup(rua: &str) -> Setup {
     )
     .unwrap();
     let store = DmarcEventStore::open(&cfg.auth.dmarc_reports).unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg.clone()), auth).with_dmarc_events(store.clone());
+    let pipeline = Pipeline::new(Arc::new(cfg.clone()), auth).with_dmarc_events(store.clone());
     pipeline
         .evaluate(
             &envelope("01ARZ3NDEKTSV4RRFFQ69G5FAV", Direction::Inbound),
@@ -126,7 +126,7 @@ async fn pass(s: &Setup) -> usize {
 
 #[tokio::test]
 async fn dmarc_report_pipeline_records_inbound_and_spools_daily_report() {
-    let mut s = setup("mailto:agg@example.test,mailto:other@victim.test").await;
+    let s = setup("mailto:agg@example.test,mailto:other@victim.test").await;
     // Our own outbound mail is not reported back to its sender.
     s.pipeline
         .evaluate(
@@ -161,7 +161,7 @@ async fn dmarc_report_pipeline_records_inbound_and_spools_daily_report() {
 
 #[tokio::test]
 async fn dmarc_report_deferred_message_is_counted_once() {
-    let mut s = setup("mailto:agg@example.test").await;
+    let s = setup("mailto:agg@example.test").await;
     // The same message classified again, as after a scan deferral.
     s.pipeline
         .evaluate(
@@ -224,7 +224,7 @@ async fn dmarc_report_dns_error_keeps_rows_and_retries() {
 
 #[tokio::test]
 async fn dmarc_report_one_failing_domain_does_not_hold_up_another() {
-    let mut s = setup("mailto:agg@example.test").await;
+    let s = setup("mailto:agg@example.test").await;
     // A second sending domain whose consent lookup keeps failing.
     seed_txt(
         s.pipeline.auth.cache(),

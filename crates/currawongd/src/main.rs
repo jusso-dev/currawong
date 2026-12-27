@@ -405,7 +405,10 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         ));
     }
     pipeline.reload_policies().await?;
-    tracing::info!(count = pipeline.policies.policies.len(), "policies loaded");
+    tracing::info!(
+        count = pipeline.policies().policies.len(),
+        "policies loaded"
+    );
     if cfg.auth.dmarc_reports.enabled {
         let store = DmarcEventStore::open(&cfg.auth.dmarc_reports)?;
         pipeline = pipeline.with_dmarc_events(store.clone());
@@ -483,20 +486,22 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let poll = Duration::from_secs(cfg.delivery.poll_secs.max(1));
     // Classification, delivery and TLS-RPT each run on their own loop, so a
     // slow or failing one cannot hold up the others.
-    let pipeline = Arc::new(tokio::sync::Mutex::new((pipeline, quarantine)));
+    let (pipeline, quarantine) = (Arc::new(pipeline), Arc::new(quarantine));
     background.push(tokio::spawn(handle_arrivals(
         Arc::clone(&spool),
         Arc::clone(&pipeline),
+        Arc::clone(&quarantine),
         Arc::clone(&deliverer),
         shutdown.clone(),
     )));
     let spool_loop = Arc::clone(&spool);
     background.push(every("pipeline", poll, shutdown.clone(), move || {
-        let pipeline = Arc::clone(&pipeline);
-        let spool = Arc::clone(&spool_loop);
+        let (spool, pipeline, quarantine) = (
+            Arc::clone(&spool_loop),
+            Arc::clone(&pipeline),
+            Arc::clone(&quarantine),
+        );
         async move {
-            let mut guard = pipeline.lock().await;
-            let (pipeline, quarantine) = &mut *guard;
             match pipeline.reload_policies().await {
                 Ok(true) => {
                     tracing::info!("policies reloaded");
@@ -508,7 +513,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
                             currawong_integrations::export::EventKind::AdminAction {
                                 actor: "policy-store".into(),
                                 action: "policy.reload".into(),
-                                target: format!("{} policies", pipeline.policies.policies.len()),
+                                target: format!("{} policies", pipeline.policies().policies.len()),
                             },
                         ),
                     );
@@ -518,7 +523,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
                     tracing::error!(%err, "policy reload failed, keeping the previous policies")
                 }
             }
-            classify_pending(&spool, pipeline, quarantine).await
+            classify_pending(&spool, &pipeline, &quarantine).await
         }
     }));
     let delivery = Arc::clone(&deliverer);
@@ -695,35 +700,44 @@ async fn spawn_quarantine(
     Ok(())
 }
 
-/// Scan and deliver mail as it comes in. The passes over the whole spool do the
-/// retries, and what is left from before a restart.
+/// Scan and deliver mail as it comes in, each message by itself: one that waits
+/// for a slow name server holds up nobody else's. The passes over the whole
+/// spool do the retries, and what is left from before a restart.
 async fn handle_arrivals(
     spool: Arc<Spool>,
-    pipeline: Arc<tokio::sync::Mutex<(Pipeline, currawong_quarantine::QuarantineStore)>>,
+    pipeline: Arc<Pipeline>,
+    quarantine: Arc<currawong_quarantine::QuarantineStore>,
     deliverer: Arc<Deliverer<HickoryDns>>,
     shutdown: CancellationToken,
 ) {
+    let mut tasks = tokio::task::JoinSet::new();
     loop {
         let ids = tokio::select! {
-            _ = shutdown.cancelled() => return,
+            _ = shutdown.cancelled() => break,
+            Some(done) = tasks.join_next() => {
+                if let Err(err) = done {
+                    tracing::error!(%err, "message not handled, will retry");
+                }
+                continue;
+            }
             ids = spool.arrived() => ids,
         };
-        let (spool, pipeline, deliverer) = (
-            Arc::clone(&spool),
-            Arc::clone(&pipeline),
-            Arc::clone(&deliverer),
-        );
-        // A task of its own, so that a panic does not end the loop.
-        let pass = tokio::spawn(async move {
-            let guard = pipeline.lock().await;
-            let (pipeline, quarantine) = &*guard;
-            let deliver = |id| deliverer.start_now(id);
-            currawongd::classify_new(&spool, pipeline, quarantine, ids, deliver).await;
-        });
-        if let Err(err) = pass.await {
-            tracing::error!(%err, "new mail not handled, will retry");
+        for id in ids {
+            let (spool, pipeline, quarantine, deliverer) = (
+                Arc::clone(&spool),
+                Arc::clone(&pipeline),
+                Arc::clone(&quarantine),
+                Arc::clone(&deliverer),
+            );
+            tasks.spawn(async move {
+                currawongd::classify_new(&spool, &pipeline, &quarantine, &id).await;
+                deliverer.start_now(id).await;
+            });
         }
     }
+    // Finish what is in hand. What waits for its turn stays in the spool.
+    pipeline.close();
+    while tasks.join_next().await.is_some() {}
 }
 
 /// Run `pass` every `period` until shutdown. Each pass is its own task, so

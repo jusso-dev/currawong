@@ -237,7 +237,7 @@ impl Pipeline {
                 recipient: rcpt,
             })
             .collect();
-        let mut decision = evaluate_message(report, &contexts, &self.policies);
+        let mut decision = evaluate_message(report, &contexts, &self.policies());
         decision.decisions = decision
             .decisions
             .into_iter()

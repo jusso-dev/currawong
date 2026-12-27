@@ -155,7 +155,7 @@ impl Gateway {
             .accept(env.clone(), Cursor::new(raw.as_bytes().to_vec()))
             .await
             .unwrap();
-        classify_pending(&self.spool, &mut self.pipeline, &self.held)
+        classify_pending(&self.spool, &self.pipeline, &self.held)
             .await
             .unwrap();
         self.pass(&env.id).await
@@ -178,7 +178,7 @@ impl Gateway {
     }
 
     fn hold_everything(&mut self) {
-        self.pipeline.policies = hold("hold-all", Vec::new());
+        self.pipeline.set_policies(hold("hold-all", Vec::new()));
     }
 }
 
@@ -353,7 +353,7 @@ async fn genuine_stamp_does_not_cover_anything_else() {
 #[tokio::test]
 async fn stamp_never_skips_outbound_dlp_or_signing() {
     let mut gw = gateway(|_| {}).await;
-    gw.pipeline.policies = hold(
+    gw.pipeline.set_policies(hold(
         "dlp-out",
         vec![
             Condition::Direction(currawong_policy::Flow::Outbound),
@@ -362,7 +362,7 @@ async fn stamp_never_skips_outbound_dlp_or_signing() {
                 at_least: 1,
             },
         ],
-    );
+    ));
     let keys = KeyStore::open(&gw.cfg.dkim.database, &gw.cfg.dkim.kek_path).unwrap();
     let mut key = generate("agency", "agency.test", "s1", "ed25519").unwrap();
     key.active = true;
@@ -423,7 +423,7 @@ async fn split_copies_are_stamped_for_their_own_recipients() {
         name: "X-Team".into(),
         value: "projects".into(),
     }];
-    gw.pipeline.policies = tag;
+    gw.pipeline.set_policies(tag);
     let first = gw
         .deliver(&["sam@agency.test", "kim@agency.test"], RAW)
         .await;
@@ -474,8 +474,9 @@ async fn only_mail_delivered_to_the_tenant_on_its_merits_is_stamped() {
     }
     // Policy asked for verified TLS, which the next pass would not know.
     let mut gw = gateway(|_| {}).await;
-    gw.pipeline.policies = hold("tls", Vec::new());
-    gw.pipeline.policies.policies.last_mut().unwrap().actions = vec![Action::RequireTls];
+    let mut tls = hold("tls", Vec::new());
+    tls.policies.last_mut().unwrap().actions = vec![Action::RequireTls];
+    gw.pipeline.set_policies(tls);
     let first = gw.deliver(&["sam@agency.test"], RAW).await;
     assert!(first.stamps().is_empty());
     assert!(gw.dir.path().exists());

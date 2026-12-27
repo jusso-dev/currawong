@@ -158,12 +158,12 @@ async fn spam_released_from_a_digest_link_is_delivered_and_audited() {
         .unwrap();
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
     let cfg = Arc::new(cfg);
-    let mut pipeline = Pipeline::new(Arc::clone(&cfg), auth).with_policies(policies);
+    let pipeline = Pipeline::new(Arc::clone(&cfg), auth).with_policies(policies);
     let quarantine = QuarantineStore::open(cfg.quarantine_dir())
         .unwrap()
         .with_config(&cfg.quarantine);
 
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     assert_eq!(quarantine.reason(ID).unwrap(), "spam-test (queue spam)");
@@ -218,7 +218,7 @@ async fn spam_released_from_a_digest_link_is_delivered_and_audited() {
 
     // The release skips policy (which would quarantine it again) and is
     // queued for delivery.
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     let released = spool
@@ -266,11 +266,11 @@ async fn a_release_held_under_require_tls_is_never_sent_in_clear() {
         .await
         .unwrap();
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::clone(&cfg), auth).with_policies(policies);
+    let pipeline = Pipeline::new(Arc::clone(&cfg), auth).with_policies(policies);
     let quarantine = QuarantineStore::open(cfg.quarantine_dir())
         .unwrap()
         .with_config(&cfg.quarantine);
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
 
@@ -290,7 +290,7 @@ async fn a_release_held_under_require_tls_is_never_sent_in_clear() {
         .await
         .unwrap()
         .unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     let env = spool.load(&released).await.unwrap();

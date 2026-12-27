@@ -62,8 +62,8 @@ impl TestGateway {
 
     /// One pass of the daemon's scan pipeline over everything spooled.
     pub async fn run_pipeline(&self) -> Result<(), String> {
-        let mut pipeline = self.pipeline.lock().await;
-        classify_pending(&self.spool, &mut pipeline, &self.quarantine).await
+        let pipeline = self.pipeline.lock().await;
+        classify_pending(&self.spool, &pipeline, &self.quarantine).await
     }
 
     /// The pipeline label of every spooled message: `pending`, `deliver`,

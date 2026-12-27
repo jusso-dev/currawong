@@ -119,9 +119,16 @@ key = "/etc/currawong/key.pem"
 #   to attachments and to files inside archives.
 # scanner.treat_macros_as_active / treat_executables_as_active: file-type policy.
 # scanner.extract.*: archive limits (depth, uncompressed bytes, files, ratio).
+# scanner.worker_pool_size: parser processes. Each uses a processor and up to
+#   worker_memory_mib while it works.
+# scanner.max_concurrent: messages worked on at once. They spend most of that
+#   waiting for DNS and clamd, and take turns with the parser processes. Large
+#   messages count for more, so that memory stays within worker_pool_size times
+#   limits.max_message_bytes.
 [scanner]
 enabled = true
 worker_pool_size = 2
+max_concurrent = 16
 max_jobs_per_worker = 500
 worker_memory_mib = 512
 worker_cpu_secs = 30

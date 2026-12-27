@@ -135,7 +135,7 @@ impl Rig {
     }
 
     async fn classify(&mut self) -> Envelope {
-        classify_pending(&self.spool, &mut self.pipeline, &self.quarantine)
+        classify_pending(&self.spool, &self.pipeline, &self.quarantine)
             .await
             .unwrap();
         self.spool.load(&MessageId(ID.into())).await.unwrap()

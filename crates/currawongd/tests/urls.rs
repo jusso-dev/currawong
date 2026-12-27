@@ -72,7 +72,7 @@ async fn urls_delivered_copy_is_rewritten_sealed_and_blockable_after_delivery() 
     let auth = AuthChecker::offline(ID).unwrap();
     seed_txt(auth.cache(), "example.test", "v=spf1 +all").unwrap();
     let (rewriter, clicks) = url_protection(&cfg).unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth)
+    let pipeline = Pipeline::new(Arc::new(cfg), auth)
         .with_keys(store)
         .with_url_rewriter(rewriter);
 
@@ -86,7 +86,7 @@ async fn urls_delivered_copy_is_rewritten_sealed_and_blockable_after_delivery() 
             .unwrap();
     }
     let quarantine = QuarantineStore::open(dir.path().join("held")).unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
 
@@ -181,7 +181,7 @@ impl Gateway {
             .accept(env.clone(), Cursor::new(raw.to_vec()))
             .await
             .unwrap();
-        classify_pending(&self.spool, &mut self.pipeline, &self.quarantine)
+        classify_pending(&self.spool, &self.pipeline, &self.quarantine)
             .await
             .unwrap();
         let env = self.spool.load(&env.id).await.unwrap();
@@ -351,14 +351,14 @@ async fn urls_deeply_nested_mail_does_not_reach_the_parser() {
 #[tokio::test]
 async fn urls_a_split_copy_left_by_a_crash_is_finished_from_the_plan() {
     use sha2::{Digest, Sha256};
-    let mut gw = gateway(|auth| {
+    let gw = gateway(|auth| {
         seed_txt(auth.cache(), "example.test", "v=spf1 +all").unwrap();
     })
     .await;
-    gw.pipeline.policies = currawong_policy::PolicySet::from_toml(
+    gw.pipeline.set_policies(currawong_policy::PolicySet::from_toml(
         "[[policy]]\nid = \"hold-one\"\nconditions = [{ recipient = \"held@example.test\" }]\nactions = [{ quarantine = \"review\" }]\n",
     )
-    .unwrap();
+    .unwrap());
     let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     let mut env = envelope(id, Direction::Inbound);
     env.rcpt_to = vec!["a@example.test".into(), "held@example.test".into()];
@@ -375,7 +375,7 @@ async fn urls_a_split_copy_left_by_a_crash_is_finished_from_the_plan() {
         .accept(env.clone(), Cursor::new(MESSAGE.to_vec()))
         .await
         .unwrap();
-    classify_pending(&gw.spool, &mut gw.pipeline, &gw.quarantine)
+    classify_pending(&gw.spool, &gw.pipeline, &gw.quarantine)
         .await
         .unwrap();
     assert_eq!(gw.spool.load(&env.id).await.unwrap().pipeline, "pending");
@@ -389,7 +389,7 @@ async fn urls_a_split_copy_left_by_a_crash_is_finished_from_the_plan() {
         .accept(copy, Cursor::new(b"not the original".to_vec()))
         .await
         .unwrap();
-    classify_pending(&gw.spool, &mut gw.pipeline, &gw.quarantine)
+    classify_pending(&gw.spool, &gw.pipeline, &gw.quarantine)
         .await
         .unwrap();
     let copy = gw.spool.load(&MessageId(copy_id.clone())).await.unwrap();

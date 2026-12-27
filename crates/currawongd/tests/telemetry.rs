@@ -75,7 +75,7 @@ async fn evaluation_logs_carry_the_message_id_span_and_scan_time_is_recorded() {
     cfg.scanner.clamd.address.clear();
     cfg.scanner.worker_binary = None;
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let env = envelope("01ARZ3NDEKTSV4RRFFQ69G5FAV");
     pipeline.evaluate(&env, MESSAGE, None).await;
     let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
@@ -176,7 +176,7 @@ async fn evaluation_records_verdict_and_auth_metrics_and_never_logs_bodies_or_id
     cfg.scanner.worker_binary = None;
     cfg.dlp.scan_inbound = true;
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let mut env = envelope("01ARZ3NDEKTSV4RRFFQ69G5FB1");
     env.direction = Direction::Outbound;
     let raw = b"From: staff@example.test\r\n\

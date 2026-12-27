@@ -82,7 +82,7 @@ async fn classify_raw(
         pipeline = pipeline.with_keys(keys);
     }
     let quarantine = QuarantineStore::open(dir.join("held")).unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     let mut all = spool.list(SpoolState::Incoming).await.unwrap();
@@ -103,7 +103,7 @@ async fn mail_from_policy_injection_is_still_quarantined() {
     let auth = AuthChecker::offline(ID).unwrap();
     seed_txt(auth.cache(), "attacker.test", "v=spf1 -all").unwrap();
     seed_txt(auth.cache(), "_dmarc.example.test", "v=DMARC1; p=reject").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(config(dir.path())), auth);
+    let pipeline = Pipeline::new(Arc::new(config(dir.path())), auth);
     let env = envelope("policy.dmarc=none@attacker.test", Direction::Inbound);
     let (report, verdict) = pipeline.evaluate(&env, &message(), None).await;
     assert_eq!(report.auth.unwrap().dmarc_policy, "reject");
@@ -119,7 +119,7 @@ async fn dmarc_temperror_defers() {
     dns.txt("attacker.test", "v=spf1 ?all");
     dns.servfail("_dmarc.example.test");
     let auth = AuthChecker::with_name_server(ID, dns.addr).unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(config(dir.path())), auth);
+    let pipeline = Pipeline::new(Arc::new(config(dir.path())), auth);
     let env = envelope("x@attacker.test", Direction::Inbound);
     let (_, verdict) = pipeline.evaluate(&env, &message(), None).await;
     assert!(matches!(verdict, Verdict::Defer { .. }), "{verdict:?}");
@@ -129,7 +129,7 @@ async fn dmarc_temperror_defers() {
     cfg.scanner.enabled = true;
     cfg.scanner.clamd.address.clear();
     let auth = AuthChecker::with_name_server(ID, dns.addr).unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let (report, verdict) = pipeline.evaluate(&env, &message(), None).await;
     assert!(report.defer, "{report:?}");
     assert!(matches!(verdict, Verdict::Defer { .. }), "{verdict:?}");
@@ -267,7 +267,7 @@ async fn only_modified_inbound_mail_is_arc_sealed() {
     let store = KeyStore::open(&cfg.dkim.database, &cfg.dkim.kek_path).unwrap();
     let sealer = active(GATEWAY_TENANT, ID, "arc1", "rsa");
     store.insert(&sealer).unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), checker()).with_keys(store);
+    let pipeline = Pipeline::new(Arc::new(cfg), checker()).with_keys(store);
     let env = envelope("user@example.test", Direction::Inbound);
     let (mut report, verdict) = pipeline.evaluate(&env, &message(), None).await;
     assert!(matches!(verdict, Verdict::Deliver));

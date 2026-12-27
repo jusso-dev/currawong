@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     sync::mpsc,
     time::timeout,
@@ -64,7 +64,12 @@ async fn mailbox_server() -> (SocketAddr, mpsc::UnboundedReceiver<String>) {
     (addr, rx)
 }
 
-fn write_config(root: &Path, smtp: SocketAddr, mailbox: SocketAddr) -> std::path::PathBuf {
+fn write_config(
+    root: &Path,
+    smtp: SocketAddr,
+    mailbox: SocketAddr,
+    scanner: &str,
+) -> std::path::PathBuf {
     let pair = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     std::fs::write(root.join("cert.pem"), pair.cert.pem()).unwrap();
     std::fs::write(root.join("key.pem"), pair.key_pair.serialize_pem()).unwrap();
@@ -92,7 +97,7 @@ accept = ["example.test"]
 domain = "example.test"
 next_hop = "{mailbox}"
 [scanner]
-enabled = false
+{scanner}
 [residency]
 report_dir = "{root}/state/residency"
 [delivery]
@@ -143,14 +148,20 @@ async fn send(smtp: SocketAddr, subject: &str) {
     }
 }
 
-#[tokio::test]
-async fn new_mail_does_not_wait_for_the_retry_timer() {
+struct Gateway {
+    smtp: SocketAddr,
+    delivered: mpsc::UnboundedReceiver<String>,
+    dir: tempfile::TempDir,
+    _daemon: Daemon,
+}
+
+async fn gateway(scanner: &str) -> Gateway {
     let dir = tempfile::tempdir().unwrap();
-    let (mailbox, mut delivered) = mailbox_server().await;
+    let (mailbox, delivered) = mailbox_server().await;
     let free = StdListener::bind("127.0.0.1:0").unwrap();
     let smtp = free.local_addr().unwrap();
     drop(free);
-    let config = write_config(dir.path(), smtp, mailbox);
+    let config = write_config(dir.path(), smtp, mailbox, scanner);
     let log = std::fs::File::create(dir.path().join("log")).unwrap();
     let daemon = Command::new(env!("CARGO_BIN_EXE_currawongd"))
         .arg("--config")
@@ -161,22 +172,100 @@ async fn new_mail_does_not_wait_for_the_retry_timer() {
         .stderr(log)
         .spawn()
         .unwrap();
-    let _daemon = Daemon(daemon);
-    let logs = || std::fs::read_to_string(dir.path().join("log")).unwrap();
+    let gateway = Gateway {
+        smtp,
+        delivered,
+        dir,
+        _daemon: Daemon(daemon),
+    };
     let started = Instant::now();
     while TcpStream::connect(smtp).await.is_err() {
-        assert!(started.elapsed() < WAIT, "not listening: {}", logs());
+        let log = gateway.log();
+        assert!(started.elapsed() < WAIT, "not listening: {log}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    gateway
+}
+
+impl Gateway {
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("log")).unwrap()
+    }
+
+    /// The next message that reaches the mailbox.
+    async fn next(&mut self) -> String {
+        match timeout(WAIT, self.delivered.recv()).await {
+            Ok(message) => message.unwrap(),
+            Err(_) => panic!("nothing was delivered: {}", self.log()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn new_mail_does_not_wait_for_the_retry_timer() {
+    let mut gateway = gateway("enabled = false").await;
     // The second comes after the pass that every start begins with.
     for subject in ["first", "second", "third"] {
-        send(smtp, subject).await;
-        let message = timeout(WAIT, delivered.recv())
-            .await
-            .unwrap_or_else(|_| panic!("{subject} was not delivered: {}", logs()))
-            .unwrap();
+        send(gateway.smtp, subject).await;
+        let message = gateway.next().await;
         let line = format!("Subject: {subject}\r\n");
         assert!(message.contains(&line), "{message}");
         tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// A clamd that finds nothing, and takes its time over a message with "slow"
+/// in it.
+async fn clamd() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut command = [0u8; 9];
+                stream.read_exact(&mut command).await.unwrap();
+                if &command == b"zVERSION\0" {
+                    let _ = stream.write_all(b"ClamAV 1.4.1\0").await;
+                    return;
+                }
+                // zINSTREAM\0, then chunks with their length, then a zero.
+                let mut text = Vec::new();
+                stream.read_u8().await.unwrap();
+                while let Ok(length @ 1..) = stream.read_u32().await {
+                    let mut chunk = vec![0u8; length as usize];
+                    stream.read_exact(&mut chunk).await.unwrap();
+                    text.extend(chunk);
+                }
+                if text.windows(4).any(|word| word == b"slow") {
+                    tokio::time::sleep(Duration::from_secs(12)).await;
+                }
+                let _ = stream.write_all(b"stream: OK\0").await;
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn mail_that_takes_long_to_scan_holds_up_nobody_elses() {
+    let worker = currawong_scan::pool::worker_binary_from_exe()
+        .expect("parser worker binary: run cargo build -p currawong-parser-worker");
+    let mut gateway = gateway(&format!(
+        "worker_binary = \"{}\"\nclamd = {{ address = \"tcp:{}\", required = true }}",
+        worker.display(),
+        clamd().await
+    ))
+    .await;
+    // Six at once, with two parser workers.
+    for n in 0..6 {
+        send(gateway.smtp, &format!("slow-{n}")).await;
+    }
+    // They have to be in clamd's hands by now, or this would show nothing.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    send(gateway.smtp, "quick").await;
+    let first = gateway.next().await;
+    assert!(first.contains("Subject: quick\r\n"), "{first}");
+    for _ in 0..6 {
+        assert!(gateway.next().await.contains("Subject: slow-"));
     }
 }

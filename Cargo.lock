@@ -1814,6 +1814,7 @@ dependencies = [
 name = "currawongd"
 version = "0.0.1"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "aws-lc-rs",
  "axum",

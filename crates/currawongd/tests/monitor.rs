@@ -255,7 +255,7 @@ impl Gateway {
     }
 
     async fn run(&mut self) {
-        classify_pending(&self.spool, &mut self.pipeline, &self.held)
+        classify_pending(&self.spool, &self.pipeline, &self.held)
             .await
             .unwrap();
     }
@@ -388,7 +388,7 @@ async fn monitored_tenant_gets_its_mail_unchanged_whatever_the_verdict() {
         ),
         (PLAIN, vec![Action::RequireTls], "deliver"),
     ] {
-        gw.pipeline.policies = policy("p", Vec::new(), actions);
+        gw.pipeline.set_policies(policy("p", Vec::new(), actions));
         let env = gw.send(envelope(&["sam@agency.example"]), raw).await;
         assert!(currawongd::ready_to_deliver(&env), "{would_be}: {env:?}");
         assert_eq!(env.rcpt_to, ["sam@agency.example"], "{would_be}");
@@ -429,7 +429,11 @@ async fn enforced_recipients_of_the_same_message_are_still_protected() {
         assert_eq!(env.pipeline, "deliver");
         assert_eq!(rewritten, env.rcpt_to == ["pat@globex.example"], "{env:?}");
     }
-    gw.pipeline.policies = policy("p", Vec::new(), vec![Action::Quarantine("review".into())]);
+    gw.pipeline.set_policies(policy(
+        "p",
+        Vec::new(),
+        vec![Action::Quarantine("review".into())],
+    ));
     let id = gw.send(envelope(&to), PLAIN).await.id;
     let mut outcomes: Vec<_> = gw
         .rows()
@@ -578,7 +582,7 @@ async fn journal_sender_checks_use_the_host_exchange_took_the_mail_from() {
 #[tokio::test]
 async fn journal_direction_follows_the_sender_and_exchanges_own_word() {
     let mut gw = gateway(|_, _| {}).await;
-    gw.pipeline.policies = policy(
+    gw.pipeline.set_policies(policy(
         "dlp-out",
         vec![
             Condition::Direction(currawong_policy::Flow::Outbound),
@@ -588,7 +592,7 @@ async fn journal_direction_follows_the_sender_and_exchanges_own_word() {
             },
         ],
         vec![Action::Quarantine("dlp".into())],
-    );
+    ));
     // The ATO's published sample TFN.
     let original = |extra: &str| {
         format!(

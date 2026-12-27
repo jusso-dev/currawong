@@ -213,6 +213,9 @@ impl AcmeConfig {
 pub struct ScannerConfig {
     pub enabled: bool,
     pub worker_pool_size: usize,
+    /// Messages worked on at once. Most of that is waiting, for DNS and clamd,
+    /// so it is more than the parser workers they take turns with.
+    pub max_concurrent: usize,
     pub max_jobs_per_worker: usize,
     pub worker_memory_mib: u64,
     pub worker_cpu_secs: u64,
@@ -1300,6 +1303,7 @@ impl Default for ScannerConfig {
         Self {
             enabled: true,
             worker_pool_size: 2,
+            max_concurrent: 16,
             max_jobs_per_worker: 500,
             worker_memory_mib: 512,
             worker_cpu_secs: 30,
@@ -1773,6 +1777,11 @@ impl Config {
             if secs == 0 {
                 return Err(ConfigError::Invalid(format!("{name} must be at least 1")));
             }
+        }
+        if self.scanner.max_concurrent == 0 {
+            return Err(ConfigError::Invalid(
+                "scanner.max_concurrent must be at least 1".into(),
+            ));
         }
         if self.delivery.max_concurrent == 0 {
             return Err(ConfigError::Invalid(
@@ -2530,6 +2539,7 @@ mod tests {
             }),
             ("data_timeout_secs", |c| c.limits.data_timeout_secs = 0),
             ("delivery.max_concurrent", |c| c.delivery.max_concurrent = 0),
+            ("scanner.max_concurrent", |c| c.scanner.max_concurrent = 0),
             ("delivery.max_per_destination", |c| {
                 c.delivery.max_per_destination = 0
             }),

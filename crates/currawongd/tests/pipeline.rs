@@ -67,7 +67,7 @@ async fn dmarc_reject_is_quarantined_and_clean_mail_stays_deliverable() {
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
     seed_txt(auth.cache(), "attacker.test", "v=spf1 -all").unwrap();
     seed_txt(auth.cache(), "_dmarc.example.test", "v=DMARC1; p=reject").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let env = envelope("spoof@attacker.test");
     let (_report, verdict) = pipeline.evaluate(&env, &text_message(), None).await;
     assert!(matches!(verdict, Verdict::Quarantine { .. }), "{verdict:?}");
@@ -86,7 +86,7 @@ async fn renamed_executable_is_quarantined_without_clamav() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = scan_config(&dir);
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let mut pe = vec![0u8; 0x80];
     pe[0] = b'M';
     pe[1] = b'Z';
@@ -118,9 +118,9 @@ async fn pending_mail_is_not_marked_deliver_before_the_pipeline() {
     assert!(listed.iter().all(pending_scan));
     assert!(listed.iter().all(|env| !ready_to_deliver(env)));
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let quarantine = QuarantineStore::open(dir.path().join("held")).unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     let listed = spool.list(SpoolState::Incoming).await.unwrap();
@@ -160,7 +160,7 @@ content_endpoints = ["https://mail.s3.us-east-1.amazonaws.com/box"]
 
 async fn verdict_for(cfg: Config, raw: &[u8]) -> (currawong_core::ScanReport, Verdict) {
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     pipeline
         .evaluate(&envelope("a@example.test"), raw, None)
         .await
@@ -193,11 +193,9 @@ async fn repeated_scan_deferrals_end_in_quarantine() {
         .await
         .unwrap();
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let held = QuarantineStore::open(dir.path().join("held")).unwrap();
-    classify_pending(&spool, &mut pipeline, &held)
-        .await
-        .unwrap();
+    classify_pending(&spool, &pipeline, &held).await.unwrap();
     let env = spool.load(&env.id).await.unwrap();
     assert_eq!(env.pipeline, "quarantine", "{env:?}");
     let admin = Principal::platform("root");
@@ -370,7 +368,7 @@ async fn worker_killed_mid_job_quarantines_and_recovers() {
     cfg.scanner.extract.max_uncompressed_bytes = 2 * 1024 * 1024 * 1024;
     cfg.scanner.extract.max_ratio = u32::MAX;
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let env = envelope("a@example.test");
     let (_report, verdict) = pipeline.evaluate(&env, &text_message(), None).await;
     assert!(matches!(verdict, Verdict::Deliver), "{verdict:?}");
@@ -417,7 +415,7 @@ async fn yara_matches_reach_the_report_and_policy() {
     cfg.scanner.yara.rules_dir =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rules/yara");
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     assert!(pipeline.yara.is_some());
 
     let encoded = base64::Engine::encode(
@@ -502,7 +500,7 @@ async fn yara_matches_through_the_isolated_worker() {
     cfg.scanner.yara.rules_dir =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rules/yara");
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     assert!(pipeline.pool.is_some());
 
     let encoded = base64::Engine::encode(
@@ -539,7 +537,7 @@ async fn yara_rules_that_cannot_load_fail_closed() {
     cfg.scanner.worker_binary = Some(worker_binary());
     cfg.scanner.yara.rules_dir = rules;
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     assert!(pipeline.yara.is_none());
     assert!(pipeline.yara_error.is_some());
     let env = envelope("user@example.test");
@@ -564,7 +562,7 @@ async fn classify_puts_spam_and_lookalike_scores_on_the_report() {
     cfg.scanner.clamd.required = false;
     cfg.classify.bayes_database = dir.path().join("bayes.sqlite");
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let raw = b"From: Refunds <refunds@c0mmbank.com.au>\r\nReply-To: pay@examp1e.test\r\nTo: dest@example.test\r\nSubject: WINNER\r\nDate: Wed, 14 Oct 2026 01:00:00 +0000\r\n\r\nAct now at https://rnygov.au/claim\r\n";
     let env = envelope("bounce@c0mmbank.com.au");
     let (report, _verdict) = pipeline.evaluate(&env, raw, None).await;
@@ -621,7 +619,7 @@ async fn classify_uses_the_recipient_tenant_for_bayes_and_protected_domains() {
             });
     }
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let classifier = pipeline.classifier.clone().expect("classifier");
     let bravo = TenantContext::tenant("bravo", &["bravodental.com.au".to_string()]);
     let spam = b"From: promo@casino.example\r\nSubject: casino bonus jackpot\r\n\r\ncasino bonus jackpot cash\r\n";
@@ -732,7 +730,7 @@ async fn default_pack_quarantines_and_tags_on_the_spam_score() {
 #[tokio::test]
 async fn lookalike_and_classify_flags_reach_policy_signals() {
     let dir = tempfile::tempdir().unwrap();
-    let mut pipeline = classify_pipeline(dir.path(), true);
+    let pipeline = classify_pipeline(dir.path(), true);
     let raw = b"From: Refunds <refunds@c0mmbank.com.au>\r\nTo: dest@example.test\r\nSubject: refund\r\n\r\nhello\r\n";
     let (report, _) = pipeline
         .evaluate(&envelope("bounce@c0mmbank.com.au"), raw, None)
@@ -855,7 +853,7 @@ async fn qr_urls_feed_link_analysis_and_smuggling_reaches_policy() {
 async fn deeply_nested_message_is_held_without_crashing_the_classifier() {
     let dir = tempfile::tempdir().unwrap();
     // The scanner is off so only the classifier parses the message here.
-    let mut pipeline = classify_pipeline(dir.path(), false);
+    let pipeline = classify_pipeline(dir.path(), false);
     let mut raw = b"From: a@example.test\r\nTo: dest@example.test\r\nSubject: nest\r\n".to_vec();
     for _ in 0..50_000 {
         raw.extend_from_slice(b"Content-Type: message/rfc822\r\n\r\n");
@@ -921,9 +919,9 @@ async fn one_unreadable_message_does_not_block_the_rest() {
         }
     }
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let quarantine = QuarantineStore::open(dir.path().join("held")).unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     for id in good {
@@ -990,7 +988,7 @@ async fn five_tfns_outbound_are_held_for_review_and_logs_are_redacted() {
     cfg.scanner.worker_binary = Some(worker_binary());
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
     seed_txt(auth.cache(), "example.test", "v=spf1 +all").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let mut env = envelope("payroll@example.test");
     env.direction = Direction::Outbound;
     env.rcpt_to = vec!["agent@external.test".into()];
@@ -1059,7 +1057,7 @@ async fn verdicts_feed_reputation_and_dmarc_pass_skips_greylisting() {
     seed_txt(auth.cache(), "attacker.test", "v=spf1 -all").unwrap();
     seed_txt(auth.cache(), "_dmarc.example.test", "v=DMARC1; p=reject").unwrap();
     seed_txt(auth.cache(), "example.test", "v=spf1 +all").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth).with_checks(Arc::clone(&checks));
+    let pipeline = Pipeline::new(Arc::new(cfg), auth).with_checks(Arc::clone(&checks));
 
     let spoof = envelope("spoof@attacker.test");
     let (_, verdict) = pipeline.evaluate(&spoof, &text_message(), None).await;
@@ -1118,8 +1116,8 @@ async fn outbound_user_policy_matches_only_the_logged_in_user() {
         ..Default::default()
     }];
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
-    pipeline.policies = PolicySet {
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
+    pipeline.set_policies(PolicySet {
         policies: vec![Policy {
             id: "hold-ada".into(),
             tenant_id: Some("t1".into()),
@@ -1133,7 +1131,7 @@ async fn outbound_user_policy_matches_only_the_logged_in_user() {
             actions: vec![Action::Quarantine("held".into())],
         }],
         ..Default::default()
-    };
+    });
     let mut hits = Vec::new();
     for login in [Some("ada@acme.test"), Some("bob@acme.test"), None] {
         let mut env = envelope("ada@acme.test");
@@ -1200,8 +1198,8 @@ async fn pspf_outbound_protected_to_gmail_is_blocked_under_the_government_pack()
     );
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
     seed_txt(auth.cache(), "agency.gov.au", "v=spf1 +all").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg.clone()), auth);
-    pipeline.policies = currawong_policy::load_pack(&cfg.policy).unwrap();
+    let pipeline = Pipeline::new(Arc::new(cfg.clone()), auth);
+    pipeline.set_policies(currawong_policy::load_pack(&cfg.policy).unwrap());
     let protected = "VER=2018.6, NS=gov.au, SEC=PROTECTED, ORIGIN=officer@agency.gov.au";
     let send = |to: &str| {
         let mut env = envelope("officer@agency.gov.au");
@@ -1313,7 +1311,7 @@ async fn bec_inbound_spoof_is_quarantined_and_a_weak_one_marked_through_the_pipe
             ..Default::default()
         });
     let auth = AuthChecker::offline("currawong.example.test").unwrap();
-    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let pipeline = Pipeline::new(Arc::new(cfg), auth);
     let mut env = envelope("someone@gmail.com");
     env.rcpt_to = vec!["finance@acme.test".into()];
 

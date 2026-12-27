@@ -81,91 +81,81 @@ impl Plan {
     }
 }
 
-/// One failing message is logged and skipped; it does not stall the rest.
-/// Up to `scanner.worker_pool_size` messages are classified at once.
+/// Everything in the spool that is due. One failing message is logged and
+/// skipped; it does not stall the rest. Up to `scanner.max_concurrent` messages
+/// are worked on at once.
 pub async fn classify_pending(
     spool: &Spool,
-    pipeline: &mut Pipeline,
+    pipeline: &Pipeline,
     quarantine: &QuarantineStore,
 ) -> Result<(), String> {
-    let pipeline = &*pipeline;
-    let incoming = spool
-        .list(SpoolState::Incoming)
-        .await
-        .map_err(|err| err.to_string())?;
-    let deferred = spool
-        .list(SpoolState::Deferred)
-        .await
-        .map_err(|err| err.to_string())?;
-    let now = OffsetDateTime::now_utc();
-    let due = incoming
-        .into_iter()
-        .filter(|env| pending_scan(env) || is_release(env) || journal::is_journal(env))
-        .chain(
-            deferred
-                .into_iter()
-                .filter(|env| env.pipeline == "scan_defer" || journal::is_journal(env))
-                .filter(|env| env.next_attempt_at.is_none_or(|when| when <= now))
-                .map(|mut env| {
-                    env.state = SpoolState::Deferred;
-                    env
-                }),
-        );
-    let (released, due): (Vec<_>, Vec<_>) = due.partition(is_release);
-    let parallel = pipeline.cfg.scanner.worker_pool_size.max(1);
+    let mut due = Vec::new();
+    for state in [SpoolState::Incoming, SpoolState::Deferred] {
+        let found = spool.list(state).await.map_err(|err| err.to_string())?;
+        let now = OffsetDateTime::now_utc();
+        due.extend(found.into_iter().filter(|env| is_due(env, now)));
+    }
+    let (released, due): (Vec<_>, Vec<_>) = due.into_iter().partition(is_release);
+    let parallel = pipeline.cfg.scanner.max_concurrent.max(1);
     futures::stream::iter(due)
-        .for_each_concurrent(parallel, |env| handle(spool, pipeline, quarantine, env))
+        .for_each_concurrent(parallel, |env| async move {
+            classify_new(spool, pipeline, quarantine, &env.id).await
+        })
         .await;
     for env in released {
-        handle(spool, pipeline, quarantine, env).await;
+        classify_new(spool, pipeline, quarantine, &env.id).await;
     }
     Ok(())
 }
 
-/// Messages that have just come in, by id, so that they do not wait for the
-/// next [`classify_pending`]. That one still finds what fails here. `done` gets
-/// each id as soon as its message is through, whatever became of it.
-pub async fn classify_new<F: std::future::Future<Output = ()>>(
+/// Scan mail that has come in, mail whose scan was put off until now, a
+/// journal report, or a release.
+fn is_due(env: &Envelope, now: OffsetDateTime) -> bool {
+    match env.state {
+        SpoolState::Incoming => pending_scan(env) || is_release(env) || journal::is_journal(env),
+        SpoolState::Deferred => {
+            (env.pipeline == "scan_defer" || journal::is_journal(env))
+                && env.next_attempt_at.is_none_or(|when| when <= now)
+        }
+        _ => false,
+    }
+}
+
+/// Work on one message, once there is room. Nothing happens when it is not due
+/// or somebody has it in hand. What fails here is found again by
+/// [`classify_pending`].
+pub async fn classify_new(
     spool: &Spool,
     pipeline: &Pipeline,
     quarantine: &QuarantineStore,
-    ids: Vec<MessageId>,
-    done: impl Fn(MessageId) -> F,
+    id: &MessageId,
 ) {
-    let parallel = pipeline.cfg.scanner.worker_pool_size.max(1);
-    futures::stream::iter(ids)
-        .for_each_concurrent(parallel, |id| {
-            let done = &done;
-            async move {
-                // Gone already when a pass over the whole spool came first.
-                if let Ok(env) = spool.load(&id).await {
-                    let waiting =
-                        pending_scan(&env) || is_release(&env) || journal::is_journal(&env);
-                    if env.state == SpoolState::Incoming && waiting {
-                        handle(spool, pipeline, quarantine, env).await;
-                    }
-                }
-                done(id).await;
-            }
-        })
-        .await;
-}
-
-async fn handle(spool: &Spool, pipeline: &Pipeline, quarantine: &QuarantineStore, env: Envelope) {
-    let id = env.id.clone();
-    if is_release(&env) {
-        if let Err(err) = deliver_released(spool, pipeline, quarantine, env).await {
-            tracing::error!(%id, %err, "released message not queued for delivery, will retry");
-        }
+    let Some(_claim) = pipeline.claim(id.as_str()) else {
+        return;
+    };
+    // Read only now: whoever had it before may have finished it.
+    let Ok(env) = spool.load(id).await else {
+        return;
+    };
+    if !is_due(&env, OffsetDateTime::now_utc()) {
         return;
     }
-    let result = if journal::is_journal(&env) {
+    let size = match spool_body(spool, &env) {
+        Some(path) => tokio::fs::metadata(path).await.map_or(0, |meta| meta.len()),
+        None => 0,
+    };
+    let Some(_room) = pipeline.room_for(size).await else {
+        return;
+    };
+    let result = if is_release(&env) {
+        deliver_released(spool, pipeline, quarantine, env).await
+    } else if journal::is_journal(&env) {
         journal::process(spool, pipeline, env).await
     } else {
         classify_one(spool, pipeline, quarantine, env).await
     };
     if let Err(err) = result {
-        tracing::error!(%id, %err, "classification failed");
+        tracing::error!(%id, %err, "message not handled, will retry");
     }
 }
 

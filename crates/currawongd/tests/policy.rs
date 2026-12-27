@@ -168,7 +168,7 @@ async fn default_pack_matches_the_corpus_expectations() {
     cfg.spool.dir = dir.path().join("spool");
     cfg.scanner.worker_binary = Some(worker_bin());
     cfg.scanner.clamd.address = fake_clamd(false).await;
-    let mut pipeline = pipeline(cfg, default_pack().clone());
+    let pipeline = pipeline(cfg, default_pack().clone());
     assert!(expected.len() >= 6);
     for (name, entry) in &expected {
         let file = entry["file"].as_str().unwrap();
@@ -206,7 +206,7 @@ async fn required_scanner_hang_up_defers_even_when_a_tenant_allows_everything() 
     cfg.scanner.clamd.address = fake_clamd(true).await;
     cfg.scanner.clamd.required = true;
     let allow = policy("allow", Some("t1"), Scope::Tenant, vec![Action::Deliver]);
-    let mut pipeline = pipeline(cfg, with(vec![allow]));
+    let pipeline = pipeline(cfg, with(vec![allow]));
     let (_, verdict) = pipeline
         .evaluate(&envelope(ID, &["a@example.test"]), RAW, None)
         .await;
@@ -290,7 +290,7 @@ async fn split_copies_are_decided_once_and_never_duplicated() {
         }],
     );
     let rcpts = ["a@example.test", "held@example.test", "b@example.test"];
-    let (spool, mut pipeline, quarantine) = harness(
+    let (spool, pipeline, quarantine) = harness(
         dir.path(),
         config(dir.path()),
         with(vec![hold, tag]),
@@ -298,7 +298,7 @@ async fn split_copies_are_decided_once_and_never_duplicated() {
         RAW,
     )
     .await;
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
 
@@ -328,7 +328,7 @@ async fn split_copies_are_decided_once_and_never_duplicated() {
     replay.pipeline = "pending".into();
     replay.prepend_headers.clear();
     spool.update(&replay).await.unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     assert_eq!(all(&spool).await.len(), 2);
@@ -353,7 +353,7 @@ async fn reject_bounces_only_verified_senders_once_and_discard_is_not_quarantine
         "drop@example.test",
     );
     // Unverified MX sender: no backscatter.
-    let (spool, mut pipeline, quarantine) = harness(
+    let (spool, pipeline, quarantine) = harness(
         dir.path(),
         config(dir.path()),
         with(vec![reject, drop]),
@@ -381,7 +381,7 @@ async fn reject_bounces_only_verified_senders_once_and_discard_is_not_quarantine
         )
         .await
         .unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
 
@@ -414,7 +414,7 @@ async fn reject_bounces_only_verified_senders_once_and_discard_is_not_quarantine
         .transition(&replay.id, SpoolState::Incoming)
         .await
         .unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     assert_eq!(bounces(all(&spool).await).len(), 1);
@@ -448,9 +448,9 @@ async fn redirect_and_bcc_stay_inside_allowed_domains_and_rcpt_status() {
         status: "pending".into(),
         detail: String::new(),
     }];
-    let (spool, mut pipeline, quarantine) =
+    let (spool, pipeline, quarantine) =
         harness(dir.path(), cfg.clone(), with(vec![forward]), env, RAW).await;
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     let env = spool.load(&MessageId(ID.into())).await.unwrap();
@@ -488,7 +488,7 @@ async fn forged_received_headers_do_not_stop_forwarding_and_loops_keep_mandatory
         .repeat(30)
         .into_bytes();
     forged.extend_from_slice(RAW);
-    let (spool, mut pipeline, quarantine) = harness(
+    let (spool, pipeline, quarantine) = harness(
         dir.path(),
         cfg.clone(),
         with(vec![tenant_bcc, journal]),
@@ -508,7 +508,7 @@ async fn forged_received_headers_do_not_stop_forwarding_and_loops_keep_mandatory
         .accept(envelope(looped, &["a@example.test"]), Cursor::new(raw))
         .await
         .unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     let env = spool.load(&MessageId(ID.into())).await.unwrap();
@@ -539,7 +539,7 @@ async fn an_interrupted_split_finishes_its_plan_after_a_policy_change() {
         "held@example.test",
     );
     let rcpts = ["a@example.test", "held@example.test"];
-    let (spool, mut pipeline, quarantine) = harness(
+    let (spool, pipeline, quarantine) = harness(
         dir.path(),
         cfg.clone(),
         with(vec![hold]),
@@ -555,7 +555,7 @@ async fn an_interrupted_split_finishes_its_plan_after_a_policy_change() {
         .join(SpoolState::Incoming.dir_name())
         .join(format!("{copy_id}.eml.tmp"));
     std::fs::create_dir_all(&blocker).unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     let original = spool.load(&MessageId(ID.into())).await.unwrap();
@@ -563,9 +563,9 @@ async fn an_interrupted_split_finishes_its_plan_after_a_policy_change() {
     assert_eq!(original.rcpt_to, rcpts);
 
     // The policy is removed before the retry; the saved plan still applies.
-    pipeline.policies = default_pack().clone();
+    pipeline.set_policies(default_pack().clone());
     std::fs::remove_dir(&blocker).unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     assert_eq!(
@@ -589,15 +589,15 @@ async fn policies_reload_when_the_source_changes() {
     std::fs::write(&pack, "[[policy]]\nid = \"one\"\nactions = [\"deliver\"]\n").unwrap();
     let mut cfg = config(dir.path());
     cfg.policy.pack = Some(pack.clone());
-    let mut pipeline = pipeline(cfg.clone(), PolicySet::default());
+    let pipeline = pipeline(cfg.clone(), PolicySet::default());
     assert_eq!(pipeline.reload_policies().await, Ok(true));
     assert_eq!(pipeline.reload_policies().await, Ok(false));
     std::fs::write(&pack, "[[policy]]\nid = \"two\"\nactions = [\"discard\"]\n").unwrap();
     assert_eq!(pipeline.reload_policies().await, Ok(true));
-    assert_eq!(pipeline.policies.policies[0].id, "two");
+    assert_eq!(pipeline.policies().policies[0].id, "two");
     std::fs::write(&pack, "[[policy]]\nid = \"\"\n").unwrap();
     assert!(pipeline.reload_policies().await.is_err());
-    assert_eq!(pipeline.policies.policies[0].id, "two");
+    assert_eq!(pipeline.policies().policies[0].id, "two");
 
     // With a database, a broken pack does not block reloading the database.
     cfg.policy.database = Some(dir.path().join("policy.db"));
@@ -606,7 +606,7 @@ async fn policies_reload_when_the_source_changes() {
         "[[policy]]\nid = \"seed\"\nactions = [\"deliver\"]\n",
     )
     .unwrap();
-    let mut pipeline = self::pipeline(cfg.clone(), PolicySet::default());
+    let pipeline = self::pipeline(cfg.clone(), PolicySet::default());
     assert_eq!(pipeline.reload_policies().await, Ok(true));
     std::fs::write(&pack, "broken [").unwrap();
     let mut store =
@@ -618,5 +618,5 @@ async fn policies_reload_when_the_source_changes() {
         )
         .unwrap();
     assert_eq!(pipeline.reload_policies().await, Ok(true));
-    assert_eq!(pipeline.policies.policies.len(), 2);
+    assert_eq!(pipeline.policies().policies.len(), 2);
 }

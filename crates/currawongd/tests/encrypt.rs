@@ -118,7 +118,7 @@ impl Harness {
     }
 
     async fn classify(&mut self) {
-        classify_pending(&self.spool, &mut self.pipeline, &self.quarantine)
+        classify_pending(&self.spool, &self.pipeline, &self.quarantine)
             .await
             .unwrap();
     }

@@ -1,4 +1,5 @@
 //! Auth, parse, scan, DLP, classify and the policy decision.
+use arc_swap::ArcSwap;
 use currawong_auth::{
     strip_forged, AuthChecker, DmarcEventStore, KeyStore, StoredKey, GATEWAY_TENANT,
 };
@@ -29,7 +30,13 @@ use currawong_scan::{
 use currawong_smtp::checks::{CheckStack, VerdictSignal};
 use currawong_spool::Envelope;
 use currawong_store::State;
-use std::{borrow::Cow, collections::HashMap, path::Path, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tracing::Instrument;
 
 /// Policy flag: some links in an inbound message were left as they were.
@@ -53,8 +60,13 @@ pub struct Pipeline {
     pub dmarc_events: Option<DmarcEventStore>,
     /// Quarantined mail waiting for a BIMI lookup on the background worker.
     pub bimi_jobs: Option<tokio::sync::mpsc::Sender<crate::dmarc::BimiJob>>,
-    pub policies: PolicySet,
-    policy_stamp: Option<currawong_policy::Stamp>,
+    policies: ArcSwap<PolicySet>,
+    policy_stamp: Mutex<Option<currawong_policy::Stamp>>,
+    /// Room to work on messages: how many, and how much of them in KiB.
+    slots: Semaphore,
+    room: Semaphore,
+    /// Ids being worked on, so that nobody else starts on them.
+    in_hand: Mutex<HashSet<String>>,
     /// Click-time link protection for delivered inbound mail.
     pub url_rewriter: Option<Arc<UrlRewriter>>,
     /// Spam and lookalike scoring. `None` when `classify.enabled` is off or
@@ -73,6 +85,27 @@ pub struct Pipeline {
     pub sandbox: Option<Arc<Detonator>>,
     /// Second opinion on suspected BEC. `None` when `llm.enabled` is off.
     pub llm: Option<Arc<Reviewer>>,
+}
+
+/// Messages in memory at once, in KiB: as many of the largest as there are
+/// parser workers.
+fn room_kib(cfg: &Config) -> u32 {
+    let workers = cfg.scanner.worker_pool_size.max(1) as u64;
+    let kib = cfg.limits.max_message_bytes.div_ceil(1024).max(1);
+    // More than a semaphore takes on a 32-bit machine is more than it has.
+    u32::try_from(kib.saturating_mul(workers))
+        .unwrap_or(u32::MAX)
+        .min(1 << 28)
+}
+
+/// Lets go of the message when dropped.
+pub(crate) struct Claim<'a>(&'a Pipeline, String);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let mut ids = self.0.in_hand.lock().unwrap_or_else(|e| e.into_inner());
+        ids.remove(&self.1);
+    }
 }
 
 impl Pipeline {
@@ -111,6 +144,8 @@ impl Pipeline {
                 }
                 None => (None, None),
             };
+        let slots = cfg.scanner.max_concurrent.max(1);
+        let room = room_kib(&cfg);
         Self {
             cfg,
             auth,
@@ -121,8 +156,11 @@ impl Pipeline {
             keys: None,
             dmarc_events: None,
             bimi_jobs: None,
-            policies: default_pack().clone(),
-            policy_stamp: None,
+            policies: ArcSwap::from_pointee(default_pack().clone()),
+            policy_stamp: Mutex::default(),
+            slots: Semaphore::new(slots),
+            room: Semaphore::new(room as usize),
+            in_hand: Mutex::default(),
             url_rewriter: None,
             checks: None,
             classifier,
@@ -414,16 +452,49 @@ impl Pipeline {
         }
     }
 
-    pub fn with_policies(mut self, policies: PolicySet) -> Self {
-        self.policies = policies;
+    pub fn with_policies(self, policies: PolicySet) -> Self {
+        self.set_policies(policies);
         self
+    }
+
+    /// The policies in use now.
+    pub fn policies(&self) -> Arc<PolicySet> {
+        self.policies.load_full()
+    }
+
+    /// Use other policies, from the next message on.
+    pub fn set_policies(&self, policies: PolicySet) {
+        self.policies.store(Arc::new(policies));
+    }
+
+    /// Take a message in hand. `None` when somebody has it already.
+    pub(crate) fn claim(&self, id: &str) -> Option<Claim<'_>> {
+        let mut ids = self.in_hand.lock().unwrap_or_else(|e| e.into_inner());
+        ids.insert(id.to_string())
+            .then(|| Claim(self, id.to_string()))
+    }
+
+    /// Wait for room to work on a message of this size. `None` once
+    /// [`Self::close`] was called.
+    pub(crate) async fn room_for(&self, bytes: u64) -> Option<[SemaphorePermit<'_>; 2]> {
+        let slot = self.slots.acquire().await.ok()?;
+        let kib = u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX);
+        let kib = kib.clamp(1, room_kib(&self.cfg));
+        Some([slot, self.room.acquire_many(kib).await.ok()?])
+    }
+
+    /// Start on no more messages. Those in hand are finished.
+    pub fn close(&self) {
+        self.slots.close();
+        self.room.close();
     }
 
     /// Load the configured policies again if their source changed. Runs the
     /// file and SQLite reads on a blocking thread. Returns whether they changed.
-    pub async fn reload_policies(&mut self) -> Result<bool, String> {
+    pub async fn reload_policies(&self) -> Result<bool, String> {
         let cfg = self.cfg.policy.clone();
-        let last = self.policy_stamp.clone();
+        let stamp_now = || self.policy_stamp.lock().unwrap_or_else(|e| e.into_inner());
+        let last = stamp_now().clone();
         let loaded = tokio::task::spawn_blocking(move || {
             let stamp = currawong_policy::stamp(&cfg)?;
             if last.as_ref() == Some(&stamp) {
@@ -438,9 +509,9 @@ impl Pipeline {
             return Ok(false);
         };
         // A bad source is reported once, then again only after it changes.
-        self.policy_stamp = Some(stamp);
+        *stamp_now() = Some(stamp);
         let set = set.map_err(|err| err.to_string())?;
-        if set == self.policies {
+        if set == *self.policies() {
             return Ok(false);
         }
         for policy in set.policies.iter().filter(|p| !p.override_floor.is_empty()) {
@@ -453,13 +524,13 @@ impl Pipeline {
         for warning in set.warnings() {
             tracing::warn!(%warning, "policy condition can never be true");
         }
-        self.policies = set;
+        self.set_policies(set);
         Ok(true)
     }
 
     /// One verdict for the whole message. See `assess` for per-recipient decisions.
     pub async fn evaluate(
-        &mut self,
+        &self,
         env: &Envelope,
         raw: &[u8],
         body_path: Option<&Path>,
@@ -707,7 +778,7 @@ impl Pipeline {
                 }
             })
             .collect();
-        let mut decision = evaluate_message(report, &contexts, &self.policies);
+        let mut decision = evaluate_message(report, &contexts, &self.policies());
         decision.decisions = decision
             .decisions
             .into_iter()

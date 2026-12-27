@@ -148,7 +148,7 @@ async fn exchange_relay_is_outbound_dlp_scanned_and_dkim_signed() {
     store.insert(&key).unwrap();
     let auth = AuthChecker::offline(ID).unwrap();
     seed_txt(auth.cache(), "agency.example", "v=spf1 ip4:192.0.2.25 -all").unwrap();
-    let mut pipeline = Pipeline::new(Arc::clone(&cfg), auth).with_keys(store);
+    let pipeline = Pipeline::new(Arc::clone(&cfg), auth).with_keys(store);
 
     // DLP runs on it as outbound mail.
     let body = spool.read_body(&env.id).await.unwrap();
@@ -158,7 +158,7 @@ async fn exchange_relay_is_outbound_dlp_scanned_and_dkim_signed() {
 
     // The classified message carries the tenant's DKIM signature on the wire.
     let quarantine = QuarantineStore::open(dir.path().join("held")).unwrap();
-    classify_pending(&spool, &mut pipeline, &quarantine)
+    classify_pending(&spool, &pipeline, &quarantine)
         .await
         .unwrap();
     let mut all = spool.list(SpoolState::Incoming).await.unwrap();
