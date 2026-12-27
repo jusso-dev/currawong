@@ -18,6 +18,8 @@ pub const MESSAGES_VERDICT_TOTAL: &str = "currawong_messages_verdict_total";
 pub const AUTH_RESULTS_TOTAL: &str = "currawong_auth_results_total";
 pub const DELIVERY_OUTCOMES_TOTAL: &str = "currawong_delivery_outcomes_total";
 pub const SPOOL_DEPTH: &str = "currawong_spool_depth";
+pub const SPOOL_OLDEST_AGE: &str = "currawong_spool_oldest_message_age_seconds";
+pub const SPOOL_BAD_FILES: &str = "currawong_spool_bad_files";
 /// Set when a certificate is loaded, so it is missing on a gateway without TLS.
 pub const TLS_CERT_EXPIRY: &str = "currawong_tls_certificate_expiry_timestamp_seconds";
 pub const SCAN_DURATION_SECONDS: &str = "currawong_scan_duration_seconds";
@@ -133,6 +135,14 @@ fn describe_metrics() {
         "Per-recipient outbound delivery outcomes"
     );
     metrics::describe_gauge!(SPOOL_DEPTH, "Messages waiting in the spool");
+    metrics::describe_gauge!(
+        SPOOL_OLDEST_AGE,
+        "How long the oldest message in the spool has waited, in seconds"
+    );
+    metrics::describe_gauge!(
+        SPOOL_BAD_FILES,
+        "Files that recovery could not repair and set aside in the spool's bad directory"
+    );
     metrics::describe_gauge!(
         TLS_CERT_EXPIRY,
         "When the gateway's own TLS certificate expires, in Unix seconds"

@@ -61,7 +61,7 @@ const STATES: [SpoolState; 4] = [
 ];
 
 /// Entries recovery cannot repair are moved here for an operator to inspect.
-const BAD_DIR: &str = "bad";
+pub const BAD_DIR: &str = "bad";
 
 impl SpoolState {
     pub fn dir_name(self) -> &'static str {

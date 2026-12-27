@@ -13,7 +13,10 @@ use currawong_core::{
     residency::{
         content_endpoints, load_or_create_signing_key, sign_report, ResidencyGuard, SigningKey,
     },
-    telemetry::{ReadinessCheck, RESIDENCY_REPORT_FAILURES_TOTAL, SPOOL_DEPTH},
+    telemetry::{
+        ReadinessCheck, RESIDENCY_REPORT_FAILURES_TOTAL, SPOOL_BAD_FILES, SPOOL_DEPTH,
+        SPOOL_OLDEST_AGE,
+    },
 };
 use currawong_spool::{Spool, SpoolState};
 use serde::{Deserialize, Serialize};
@@ -23,7 +26,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use time::{
     format_description::well_known::Rfc3339, macros::format_description, OffsetDateTime,
@@ -258,29 +261,61 @@ pub async fn residency_reports(
     }
 }
 
-/// Count messages not yet done and publish `currawong_spool_depth`. Counts
-/// `.eml` files in the live state directories; nothing is parsed.
+/// Publish how many messages are not yet done, how long the oldest of them has
+/// waited, and how many files recovery set aside. Reads directory entries of
+/// the live states only; nothing is parsed. Returns the number of messages.
 pub async fn record_spool_depth(spool: &Spool) -> Result<usize, String> {
-    let mut depth = 0;
+    let mut waiting = Files::default();
     for state in [
         SpoolState::Incoming,
         SpoolState::Active,
         SpoolState::Deferred,
     ] {
-        let dir = spool.root().join(state.dir_name());
-        let mut entries = match tokio::fs::read_dir(&dir).await {
+        waiting
+            .add(&spool.root().join(state.dir_name()), ".eml")
+            .await?;
+    }
+    let mut bad = Files::default();
+    bad.add(&spool.root().join(currawong_spool::BAD_DIR), "")
+        .await?;
+    // A clock set back would make an age negative.
+    let age = waiting
+        .oldest
+        .and_then(|at| at.elapsed().ok())
+        .unwrap_or_default();
+    metrics::gauge!(SPOOL_DEPTH).set(waiting.count as f64);
+    metrics::gauge!(SPOOL_OLDEST_AGE).set(age.as_secs_f64().floor());
+    metrics::gauge!(SPOOL_BAD_FILES).set(bad.count as f64);
+    Ok(waiting.count)
+}
+
+#[derive(Default)]
+struct Files {
+    count: usize,
+    /// The earliest time a file's content was written. Moving a message
+    /// between states keeps it.
+    oldest: Option<SystemTime>,
+}
+
+impl Files {
+    async fn add(&mut self, dir: &Path, suffix: &str) -> Result<(), String> {
+        let mut entries = match tokio::fs::read_dir(dir).await {
             Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(format!("{}: {err}", dir.display())),
         };
         while let Some(entry) = entries.next_entry().await.map_err(|err| err.to_string())? {
-            if entry.file_name().to_string_lossy().ends_with(".eml") {
-                depth += 1;
+            if !entry.file_name().to_string_lossy().ends_with(suffix) {
+                continue;
+            }
+            self.count += 1;
+            // Gone again when it was delivered meanwhile.
+            if let Ok(at) = entry.metadata().await.and_then(|meta| meta.modified()) {
+                self.oldest = Some(self.oldest.map_or(at, |oldest| oldest.min(at)));
             }
         }
+        Ok(())
     }
-    metrics::gauge!(SPOOL_DEPTH).set(depth as f64);
-    Ok(depth)
 }
 
 pub async fn spool_depth(spool: Arc<Spool>, every: Duration, shutdown: CancellationToken) {

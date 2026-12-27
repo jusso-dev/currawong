@@ -22,6 +22,8 @@ Metrics never carry an address, a subject or message content. The Exchange and f
 | `currawong_auth_results_total{method,result}` | SPF, DKIM, DMARC and ARC results. DKIM counts each signature, or one `none` when there is no signature |
 | `currawong_scan_duration_seconds` | Time to evaluate one message |
 | `currawong_spool_depth` | Messages waiting in the spool |
+| `currawong_spool_oldest_message_age_seconds` | How long the oldest of them has waited |
+| `currawong_spool_bad_files` | Files that recovery could not repair and put in `<spool.dir>/bad` for you to look at |
 | `currawong_delivery_outcomes_total{outcome}` | Changes in a recipient's delivery status: `delivered`, `temp`, `perm`, `bounced` or `recalled` |
 | `currawong_delivery_tls_fallback_total{reason}` | Clear-text deliveries ([outbound-tls.md](outbound-tls.md)) |
 | `currawong_tls_certificate_expiry_timestamp_seconds` | When the certificate in use expires, in Unix seconds. Missing without TLS |
@@ -41,6 +43,8 @@ Worth an alert:
 
 - `/readyz` answering 503 for more than a few minutes.
 - `currawong_spool_depth` rising for longer than your usual peak.
+- `currawong_spool_oldest_message_age_seconds` above `delivery.max_age_days` in seconds. Mail that cannot be delivered has bounced by then, so something else is holding the message: look for its id in the log.
+- `currawong_spool_bad_files` above 0. An accepted message may be waiting there.
 - A jump in `currawong_auth_results_total{result="temperror"}`, which usually means that DNS is failing. A DMARC `temperror` defers the message.
 - `currawong_tls_certificate_expiry_timestamp_seconds - time() < 14 * 86400`: the certificate expires within 14 days. ACME renews a 90-day certificate with 30 days left, so this also catches a renewal that keeps failing.
 - `currawong_smtp_active_connections` close to `limits.max_connections`. New connections get a 421 at the limit.

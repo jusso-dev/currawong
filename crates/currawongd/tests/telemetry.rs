@@ -105,13 +105,29 @@ async fn spool_depth_gauge_counts_waiting_messages() {
             .await
             .unwrap();
     }
+    // One of them arrived two hours ago and has moved between states since.
+    let old = currawong_core::MessageId("01ARZ3NDEKTSV4RRFFQ69G5FA1".into());
+    let path = dir.path().join(format!("spool/incoming/{old}.eml"));
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(then).unwrap();
+    spool.transition(&old, SpoolState::Deferred).await.unwrap();
+    std::fs::write(dir.path().join("spool/bad/x.json"), b"{").unwrap();
+
     let _ = metrics_body();
     assert_eq!(record_spool_depth(&spool).await.unwrap(), 2);
-    let body = metrics_body();
-    assert!(
-        body.lines().any(|line| line == "currawong_spool_depth 2"),
-        "{body}"
-    );
+    let gauge = |name: &str| -> f64 {
+        let body = metrics_body();
+        let line = body.lines().find_map(|line| line.strip_prefix(name));
+        line.unwrap_or_else(|| panic!("{name} missing:\n{body}"))
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    assert_eq!(gauge("currawong_spool_depth "), 2.0);
+    assert_eq!(gauge("currawong_spool_bad_files "), 1.0);
+    let age = gauge("currawong_spool_oldest_message_age_seconds ");
+    assert!((7200.0..7500.0).contains(&age), "{age}");
 }
 
 #[tokio::test]
