@@ -871,14 +871,14 @@ async fn deeply_nested_message_is_held_without_crashing_the_classifier() {
 }
 
 #[test]
-fn check_config_opens_the_bayes_store_when_its_directory_exists() {
+fn check_config_checks_a_bayes_store_and_never_makes_one() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = currawong_core::config::ClassifyConfig {
         bayes_database: dir.path().join("bayes.sqlite"),
         ..Default::default()
     };
     currawong_classify::check_config(&cfg).unwrap();
-    assert!(cfg.bayes_database.exists());
+    assert!(!cfg.bayes_database.exists());
     // A path that is not a database fails the check.
     std::fs::write(dir.path().join("junk.sqlite"), vec![0xffu8; 4096]).unwrap();
     cfg.bayes_database = dir.path().join("junk.sqlite");
