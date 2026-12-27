@@ -93,6 +93,8 @@ EC2 has no VGA console. Run the wizard on the EC2 serial console (ttyS0), or pre
 
 `deploy/helm/currawong/` deploys a StatefulSet with a spool PVC and a state PVC, a `LoadBalancer` service with `externalTrafficPolicy: Local` (client IPs matter for DNSBL, greylisting and rate limits), and liveness and readiness probes on `/healthz` and `/readyz`. Pods run as 65532 with a read-only root filesystem, no capabilities and the `RuntimeDefault` seccomp profile.
 
+ClamAV runs in the same pod: `clamd`, reachable from inside the pod only, and `freshclam`, which keeps the signatures current from `database.clamav.net`. The pod is ready about a minute after its start, once clamd has loaded them. It needs about 1.5 GiB of memory for that, and twice as much for a moment when new ones arrive. If you have a clamd already, set `clamav.enabled=false` and put its address in `config`; in `au` residency mode it has to be in an allowed network.
+
 ```bash
 kubectl create secret tls currawong-tls --cert=cert.pem --key=key.pem
 helm install currawong deploy/helm/currawong --set-file config=my-currawong.toml

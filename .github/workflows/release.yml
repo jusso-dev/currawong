@@ -78,6 +78,68 @@ jobs:
             exit 1
           fi
           echo "HEALTHCHECK: healthy"
+      - name: Keep the image for helm-install
+        run: docker save currawong:ci | gzip > currawong-image.tgz
+      - uses: actions/upload-artifact@v4
+        with: { name: image, path: currawong-image.tgz, retention-days: 1 }
+
+  # The chart starts as it comes, with ClamAV beside the gateway, and ClamAV
+  # finds something.
+  helm-install:
+    needs: container
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - uses: actions/download-artifact@v4
+        with: { name: image }
+      - name: A cluster with the image in it
+        run: |
+          docker load < currawong-image.tgz
+          kind create cluster --wait 120s
+          kind load docker-image currawong:ci
+      - name: The chart is ready with its own defaults
+        run: |
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj /CN=currawong.example.test -keyout key.pem -out cert.pem
+          kubectl create secret tls currawong-tls --cert=cert.pem --key=key.pem
+          helm install ci deploy/helm/currawong \
+            --set image.repository=currawong --set image.tag=ci
+          if ! kubectl rollout status statefulset/ci-currawong --timeout=12m; then
+            kubectl describe pod ci-currawong-0
+            for c in signatures clamd freshclam currawongd; do
+              echo "--- $c"; kubectl logs ci-currawong-0 -c "$c" --tail=60 || true
+            done
+            echo "::error::the chart does not become ready with its default values"
+            exit 1
+          fi
+      - name: ClamAV finds the test file in a message
+        run: |
+          # No greylisting, so that the first attempt is taken.
+          helm show values deploy/helm/currawong | yq .config > ci.toml
+          printf '\n[checks]\ngreylist_enabled = false\n' >> ci.toml
+          helm upgrade ci deploy/helm/currawong --set-file config=ci.toml \
+            --set image.repository=currawong --set image.tag=ci
+          kubectl rollout status statefulset/ci-currawong --timeout=12m
+          kubectl port-forward pod/ci-currawong-0 2525:25 &
+          sleep 3
+          # In two halves, or scanners take this file for the thing itself.
+          file=$(printf '%s%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' | base64)
+          printf '%s\r\n' 'From: <sender@ci.invalid>' 'To: <user@example.test>' 'Subject: test file' \
+            'MIME-Version: 1.0' 'Content-Type: multipart/mixed; boundary=b' '' '--b' '' 'See the file.' \
+            '--b' 'Content-Type: application/octet-stream; name=report.dat' \
+            'Content-Disposition: attachment; filename=report.dat' \
+            'Content-Transfer-Encoding: base64' '' "$file" '--b--' > test.eml
+          curl -sS --url smtp://127.0.0.1:2525 --mail-from sender@ci.invalid \
+            --mail-rcpt user@example.test --upload-file test.eml
+          for _ in $(seq 1 60); do
+            kubectl logs ci-currawong-0 -c currawongd | grep '"quarantined"' | grep '"reason":"malware' && exit 0
+            sleep 1
+          done
+          kubectl logs ci-currawong-0 -c currawongd --tail=100
+          echo "::error::ClamAV did not find the test file"
+          exit 1
 
   deb:
     runs-on: ubuntu-latest
@@ -375,7 +437,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [container, deb-install, appliance, helm]
+    needs: [container, deb-install, appliance, helm, helm-install]
     runs-on: ubuntu-latest
     permissions:
       contents: write

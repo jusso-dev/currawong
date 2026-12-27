@@ -1,0 +1,28 @@
+{{- if .Values.clamav.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-currawong-clamav
+  labels:
+    app.kubernetes.io/name: currawong
+    app.kubernetes.io/instance: {{ .Release.Name }}
+data:
+  # clamd has no authentication, so it listens inside the pod only.
+  clamd.conf: |
+    TCPSocket 3310
+    TCPAddr 127.0.0.1
+    DatabaseDirectory /signatures
+    TemporaryDirectory /tmp
+    Foreground yes
+    LogTime yes
+    # At least limits.max_message_bytes, or large mail cannot be scanned.
+    StreamMaxLength 120M
+    MaxScanSize 400M
+    MaxFileSize 120M
+  freshclam.conf: |
+    DatabaseDirectory /signatures
+    DatabaseMirror database.clamav.net
+    NotifyClamd /etc/clamav-currawong/clamd.conf
+    Foreground yes
+    Checks 12
+{{- end }}

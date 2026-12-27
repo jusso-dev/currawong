@@ -35,7 +35,41 @@ spec:
         sysctls:
           - name: net.ipv4.ip_unprivileged_port_start
             value: "0"
+      {{- if .Values.clamav.enabled }}
+      initContainers:
+        # The image brings signatures, so clamd starts without a download.
+        - name: signatures
+          image: {{ .Values.clamav.image }}
+          command: ["sh", "-c", "cp /var/lib/clamav/*.c?d /signatures/"]
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: signatures, mountPath: /signatures }
+      {{- end }}
       containers:
+        {{- if .Values.clamav.enabled }}
+        - name: clamd
+          image: {{ .Values.clamav.image }}
+          command: ["clamd", "--config-file=/etc/clamav-currawong/clamd.conf"]
+          securityContext: *locked
+          resources:
+            {{- toYaml .Values.clamav.resources | nindent 12 }}
+          volumeMounts:
+            - { name: clamav-config, mountPath: /etc/clamav-currawong, readOnly: true }
+            - { name: signatures, mountPath: /signatures }
+            - { name: clamav-tmp, mountPath: /tmp }
+        - name: freshclam
+          image: {{ .Values.clamav.image }}
+          command: ["freshclam", "--daemon", "--config-file=/etc/clamav-currawong/freshclam.conf"]
+          securityContext: *locked
+          volumeMounts:
+            - { name: clamav-config, mountPath: /etc/clamav-currawong, readOnly: true }
+            - { name: signatures, mountPath: /signatures }
+            - { name: clamav-tmp, mountPath: /tmp }
+        {{- end }}
         - name: currawongd
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -66,6 +100,15 @@ spec:
             - { name: spool, mountPath: /var/spool/currawong }
             - { name: state, mountPath: /var/lib/currawong }
       volumes:
+        {{- if .Values.clamav.enabled }}
+        - name: clamav-config
+          configMap:
+            name: {{ .Release.Name }}-currawong-clamav
+        - name: signatures
+          emptyDir: {}
+        - name: clamav-tmp
+          emptyDir: {}
+        {{- end }}
         - name: config
           projected:
             sources:

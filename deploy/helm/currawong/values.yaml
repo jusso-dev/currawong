@@ -27,8 +27,23 @@ config: |
   domain = "example.test"
   next_hop = "mail.example.test:25"
 
+  # The ClamAV container below.
   [scanner.clamd]
-  address = ""
+  address = "tcp:127.0.0.1:3310"
+
+# ClamAV in the same pod: clamd, and freshclam to keep its signatures current
+# (it needs to reach database.clamav.net). Mail waits while clamd does not
+# answer. With a clamd of your own, set enabled to false and its address in
+# `config`. To run without ClamAV, set scanner.clamd.required = false there too.
+clamav:
+  enabled: true
+  image: docker.io/clamav/clamav:stable
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1536Mi
+    limits:
+      memory: 4Gi
 
 persistence:
   storageClassName: ""
