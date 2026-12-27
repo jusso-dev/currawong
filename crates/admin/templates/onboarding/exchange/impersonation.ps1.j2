@@ -1,18 +1,18 @@
-# Currawong post-delivery removal for {{ version }}.
-# Lets the service account {{ account }} act as the mailboxes in this scope over
-# Exchange Web Services, and nowhere else. Run in the Exchange Management Shell.
-# Safe to run again. To undo it, run the two Remove- commands at the end.
+# Currawong removal of delivered mail for {{ version }}.
+# Lets the account {{ account }} read, change and send as every mailbox in this
+# scope, over Exchange Web Services. Run in the Exchange Management Shell.
+# Safe to run again, also with another account, which then takes over.
 $filter = "{{ filter }}"
-if (Get-ManagementScope "Currawong Remediation" -ErrorAction SilentlyContinue) {
-    Set-ManagementScope "Currawong Remediation" -RecipientRestrictionFilter $filter
-} else {
-    New-ManagementScope -Name "Currawong Remediation" -RecipientRestrictionFilter $filter
-}
-if (-not (Get-ManagementRoleAssignment "Currawong Impersonation" -ErrorAction SilentlyContinue)) {
+if (Get-User "{{ account }}" -ErrorAction SilentlyContinue) {
+    if (Get-ManagementScope "Currawong Remediation" -ErrorAction SilentlyContinue) {
+        Set-ManagementScope "Currawong Remediation" -RecipientRestrictionFilter $filter
+    } else {
+        New-ManagementScope -Name "Currawong Remediation" -RecipientRestrictionFilter $filter
+    }
+    if (Get-ManagementRoleAssignment "Currawong Impersonation" -ErrorAction SilentlyContinue) {
+        Remove-ManagementRoleAssignment "Currawong Impersonation" -Confirm:$false
+    }
     New-ManagementRoleAssignment -Name "Currawong Impersonation" -Role ApplicationImpersonation -User "{{ account }}" -CustomRecipientWriteScope "Currawong Remediation"
+} else {
+    Write-Warning "Exchange cannot find the account {{ account }}, so nothing was changed. Check the name. If it is in another domain of the forest, run Set-ADServerSettings -ViewEntireForest `$true and then this again."
 }
-Get-ManagementRoleAssignment "Currawong Impersonation" | Format-List Role,RoleAssigneeName,CustomRecipientWriteScope
-
-# Undo:
-# Remove-ManagementRoleAssignment "Currawong Impersonation" -Confirm:$false
-# Remove-ManagementScope "Currawong Remediation" -Confirm:$false

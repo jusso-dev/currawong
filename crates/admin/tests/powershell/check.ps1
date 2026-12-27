@@ -26,7 +26,7 @@ $global:Send['EdgeSync - Default-First-Site-Name to Internet'] = [pscustomobject
 # an empty list or name is the same as none.
 function State {
     $state = [ordered]@{ Transport = $global:Transport }
-    foreach ($table in 'Receive', 'Send') {
+    foreach ($table in 'Receive', 'Send', 'Scopes', 'Roles') {
         $all = (Get-Variable -Scope Global $table).Value
         foreach ($key in $all.Keys | Sort-Object) { $state["$table $key"] = $all[$key] }
     }
@@ -68,6 +68,8 @@ foreach ($name in @($global:Receive.Keys) -like '*\Currawong Inbound') {
     $global:Receive[$name].RequireTLS = $false
     $global:Receive[$name].PermissionGroups = @('AnonymousUsers', 'ExchangeServers')
 }
+# Or another account had the role.
+foreach ($role in $global:Roles.Values) { $role.User = 'svc-before' }
 Run ($Apply -split ',')
 Assert-Same $applied (State) 'a second run left a difference'
 Run ($Rollback -split ',')

@@ -229,7 +229,17 @@ async fn ui_connector_scripts_put_dns_after_activation() {
     assert_eq!(setup.status, StatusCode::OK, "{}", setup.body);
     let scripts = setup.json()["scripts"].as_array().unwrap().clone();
     let ids: Vec<&str> = scripts.iter().map(|s| s["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["receive", "send", "transport", "dns", "rollback"]);
+    assert_eq!(
+        ids,
+        [
+            "receive",
+            "send",
+            "transport",
+            "dns",
+            "rollback",
+            "rollback-removal"
+        ]
+    );
     assert!(scripts[0]["text"]
         .as_str()
         .unwrap()
@@ -244,6 +254,28 @@ async fn ui_connector_scripts_put_dns_after_activation() {
         .await;
     let at = |text: &str| page.body.find(text).unwrap_or_else(|| panic!("no {text}"));
     assert!(at("activate the domain") < at("DNS changes"));
+    assert!(!page.body.contains("ApplicationImpersonation"));
+    assert!(page.body.contains("Stop Currawong removing"));
+    // Removing delivered mail is a separate step, after mail flows.
+    let asked = "gateway_ips=203.0.113.10&removal_account=svc-currawong";
+    let page = admin
+        .get(&root, &format!("/domains/acme.example/setup?{asked}"))
+        .await;
+    let at = |text: &str| page.body.find(text).unwrap_or_else(|| panic!("no {text}"));
+    assert!(at("DNS changes") < at("Let Currawong remove delivered mail"));
+    assert!(at("If you need to go back") < at("Stop Currawong removing delivered mail"));
+    assert!(page.body.contains("-Role ApplicationImpersonation -User"));
+    let typo = admin
+        .get(
+            &root,
+            "/domains/acme.example/setup?gateway_ips=203.0.113.10&removal_account=ACME%5Csvc",
+        )
+        .await;
+    assert!(
+        typo.body.contains("cannot be &#34;ACME\\svc&#34;"),
+        "{}",
+        typo.body
+    );
     // A typo is explained on the form.
     let typo = admin
         .get(&root, "/domains/acme.example/setup?gateway_ips=203.0.113")

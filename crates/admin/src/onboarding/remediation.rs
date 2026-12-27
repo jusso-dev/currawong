@@ -12,6 +12,24 @@ struct Impersonation<'a> {
     filter: &'static str,
 }
 
+#[derive(Template)]
+#[template(
+    path = "onboarding/exchange/impersonation_rollback.ps1.j2",
+    escape = "none"
+)]
+struct ImpersonationRollback;
+
+/// Takes the role away again, whichever account has it.
+pub fn render_rollback() -> Result<String, OnboardingError> {
+    text(ImpersonationRollback.render())
+}
+
+fn text(rendered: askama::Result<String>) -> Result<String, OnboardingError> {
+    rendered
+        .map(|text| format!("{}\n", text.trim_end()))
+        .map_err(|err| OnboardingError::Render(err.to_string()))
+}
+
 /// Mailboxes that receive mail for people. System, arbitration and discovery
 /// mailboxes stay out of reach.
 const FILTER: &str = "RecipientTypeDetails -eq 'UserMailbox' -or RecipientTypeDetails -eq 'SharedMailbox' -or RecipientTypeDetails -eq 'RoomMailbox' -or RecipientTypeDetails -eq 'EquipmentMailbox'";
@@ -28,18 +46,16 @@ pub fn render_impersonation(
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
     if !safe {
         return Err(OnboardingError::Invalid(format!(
-            "service account {account:?} must be up to 20 letters, digits, hyphens, dots or \
-             underscores"
+            "The account that removes delivered mail cannot be \"{account}\". Enter its name \
+             without the domain: up to 20 letters, digits, hyphens, dots or underscores"
         )));
     }
-    Impersonation {
+    let grant = Impersonation {
         version: version.label(),
         account,
         filter: FILTER,
-    }
-    .render()
-    .map(|text| format!("{}\n", text.trim_end()))
-    .map_err(|err| OnboardingError::Render(err.to_string()))
+    };
+    text(grant.render())
 }
 
 #[cfg(test)]
@@ -63,7 +79,14 @@ mod tests {
 
     #[test]
     fn an_account_name_cannot_inject_powershell() {
-        for account in ["", "svc\"; Remove-Mailbox x", "$(calc)", "a b", "-User"] {
+        for account in [
+            "",
+            "svc\"; Remove-Mailbox x",
+            "$(calc)",
+            "a b",
+            "-User",
+            "AGENCY\\svc",
+        ] {
             assert!(render_impersonation(ExchangeVersion::Ex2019, account).is_err());
         }
     }

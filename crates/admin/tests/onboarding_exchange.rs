@@ -2,7 +2,10 @@
 //! Regenerate after an intended template change with
 //! `UPDATE_GOLDEN=1 cargo test -p currawong-admin --test onboarding_exchange`
 //! and review the diff.
-use currawong_admin::onboarding::exchange::{render_scripts, ExchangeOnboarding, ExchangeScripts};
+use currawong_admin::onboarding::{
+    exchange::{render_scripts, ExchangeOnboarding, ExchangeScripts},
+    remediation::{render_impersonation, render_rollback},
+};
 use currawong_core::config::{Config, DomainRoute, ExchangeVersion, MailboxPlatform};
 use std::path::PathBuf;
 
@@ -58,11 +61,15 @@ fn files(scripts: &ExchangeScripts) -> [(&'static str, &str); 5] {
 }
 
 fn check_golden(fixture: &str, scripts: &ExchangeScripts) {
+    check_files(fixture, &files(scripts));
+}
+
+fn check_files(fixture: &str, files: &[(&str, &str)]) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden/exchange")
         .join(fixture);
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
-    for (name, text) in files(scripts) {
+    for (name, text) in files {
         let path = dir.join(name);
         if update {
             std::fs::create_dir_all(&dir).unwrap();
@@ -71,7 +78,7 @@ fn check_golden(fixture: &str, scripts: &ExchangeScripts) {
         }
         let want = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
-        assert_eq!(text, want, "{fixture}/{name} differs from its golden file");
+        assert_eq!(*text, want, "{fixture}/{name} differs from its golden file");
     }
 }
 
@@ -94,6 +101,18 @@ fn assert_no_placeholders(scripts: &ExchangeScripts) {
         }
         assert!(text.ends_with('\n'), "{name} has no final newline");
     }
+}
+
+#[test]
+fn onboarding_exchange_removal_matches_golden() {
+    let grant = render_impersonation(ExchangeVersion::Ex2019, "svc-currawong").unwrap();
+    check_files(
+        "removal",
+        &[
+            ("grant.ps1", &grant),
+            ("rollback.ps1", &render_rollback().unwrap()),
+        ],
+    );
 }
 
 #[test]

@@ -24,9 +24,11 @@ refuses a configuration that asks for it.
 ## 1. Service account
 
 Create an ordinary domain account, for example `svc-currawong`, with a long
-random password and no mailbox. The onboarding script
-(`currawong_admin::onboarding::remediation::render_impersonation`) gives it the
-one role it needs, over the mailboxes it needs:
+random password and no mailbox. It needs one role, over the mailboxes that
+people use. The admin UI makes the script for that: open the domain, choose
+**Get the connector scripts**, and enter the name under **Account that removes
+delivered mail**. The script can be run again, and there is another to undo it.
+By hand:
 
 ```powershell
 New-ManagementScope -Name "Currawong Remediation" -RecipientRestrictionFilter "RecipientTypeDetails -eq 'UserMailbox' -or RecipientTypeDetails -eq 'SharedMailbox' -or RecipientTypeDetails -eq 'RoomMailbox' -or RecipientTypeDetails -eq 'EquipmentMailbox'"

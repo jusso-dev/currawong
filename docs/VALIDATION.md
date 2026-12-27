@@ -309,7 +309,7 @@ What the tests show:
 - A directory sync that fails on any page, cannot see aliases, or finds nobody in the tenant's domains leaves the previous list. A guest from another tenant's domain does not make the directory answer for that domain.
 - With `ews` off, `strings` finds no `ExchangeImpersonation` in the `currawongd` binary, and it does with the feature on (debug builds, macOS). A configuration with `mailboxes.exchange_ews` is then refused. The release image was not built, so its size with the feature is not measured.
 - Secrets, tokens and passwords do not appear in the errors and `Debug` output the tests provoke.
-- The connector script was parsed and run with stand-in cmdlets, and the rendered impersonation script was parsed. Neither was run against Exchange.
+- The connector script, and the script that gives the account its role on Exchange Server with the one that undoes it, were parsed and run with stand-in cmdlets. None was run against Exchange.
 
 Known limits:
 

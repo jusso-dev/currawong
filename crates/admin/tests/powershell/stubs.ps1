@@ -228,3 +228,72 @@ function Get-Credential {
     param()
     [pscredential]::new('relay', (ConvertTo-SecureString 'x' -AsPlainText -Force))
 }
+
+$global:Scopes = @{}
+$global:Roles = @{}
+
+function Get-User {
+    [CmdletBinding()]
+    param([Parameter(Position = 0)][string]$Identity)
+    if ($Identity -like 'svc-*') { [pscustomobject]@{ SamAccountName = $Identity } }
+    else { Write-Error "$Identity was not found" }
+}
+
+function Get-ManagementScope {
+    [CmdletBinding()]
+    param([Parameter(Position = 0)][string]$Identity)
+    if ($global:Scopes.ContainsKey($Identity)) { $global:Scopes[$Identity] }
+    else { Write-Error "$Identity was not found" }
+}
+
+function New-ManagementScope {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name, [string]$RecipientRestrictionFilter)
+    if ($global:Scopes.ContainsKey($Name)) { throw "$Name already exists" }
+    $global:Scopes[$Name] = [pscustomobject]@{}
+    Set-Values $global:Scopes[$Name] $PSBoundParameters
+}
+
+function Set-ManagementScope {
+    [CmdletBinding()]
+    param([Parameter(Mandatory, Position = 0)][string]$Identity, [string]$RecipientRestrictionFilter)
+    Set-Values (Find $global:Scopes $Identity 'Management scope') $PSBoundParameters
+}
+
+# Exchange keeps a scope that a role assignment still uses.
+function Remove-ManagementScope {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory, Position = 0)][string]$Identity)
+    $null = Find $global:Scopes $Identity 'Management scope'
+    if ($global:Roles.Values.CustomRecipientWriteScope -contains $Identity) { throw "$Identity is in use" }
+    $global:Scopes.Remove($Identity)
+}
+
+function Get-ManagementRoleAssignment {
+    [CmdletBinding()]
+    param([Parameter(Position = 0)][string]$Identity)
+    if ($global:Roles.ContainsKey($Identity)) { $global:Roles[$Identity] }
+    else { Write-Error "$Identity was not found" }
+}
+
+function New-ManagementRoleAssignment {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Role,
+        [Parameter(Mandatory)][string]$User,
+        [string]$CustomRecipientWriteScope
+    )
+    if ($global:Roles.ContainsKey($Name)) { throw "$Name already exists" }
+    $null = Find $global:Scopes $CustomRecipientWriteScope 'Management scope'
+    $null = Get-User $User -ErrorAction Stop
+    $global:Roles[$Name] = [pscustomobject]@{}
+    Set-Values $global:Roles[$Name] $PSBoundParameters
+}
+
+function Remove-ManagementRoleAssignment {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory, Position = 0)][string]$Identity)
+    $null = Find $global:Roles $Identity 'Role assignment'
+    $global:Roles.Remove($Identity)
+}

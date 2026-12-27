@@ -13,6 +13,7 @@ use crate::{
         exchange::{self, ExchangeOnboarding, OnboardingError},
         hybrid::{self, HybridOnboarding, Topology},
         journal::{self, JournalOnboarding, JournalSource},
+        remediation,
     },
     openapi::Errors,
     state::AppState,
@@ -53,6 +54,9 @@ pub struct Options {
     pub routing_domain: String,
     /// Exchange Online looks past the gateway to the sender's address.
     pub enhanced_filtering: bool,
+    /// Account that may remove delivered mail from Exchange Server mailboxes,
+    /// by its sAMAccountName. No script for it when empty.
+    pub removal_account: String,
 }
 
 /// One file to run or publish.
@@ -251,9 +255,34 @@ pub fn scripts(
             ));
         }
     }
-    // The order to do them in: DNS once the servers are ready, and the way
-    // back after everything else.
-    out.sort_by_key(|script| (script.undo, script.id == "dns"));
+    if let Some(MailboxPlatform::ExchangeOnPrem { version, .. }) = &route.platform {
+        let account = options.removal_account.trim();
+        if !account.is_empty() {
+            out.push(script(
+                "removal",
+                "Let Currawong remove delivered mail",
+                SHELL,
+                remediation::render_impersonation(*version, account)?,
+            ));
+        }
+        // Always there: the page does not remember that it was set up.
+        out.push(script(
+            "rollback-removal",
+            "Stop Currawong removing delivered mail",
+            SHELL,
+            remediation::render_rollback()?,
+        ));
+    }
+    // The order to do them in: DNS once the servers are ready, then what mail
+    // flow does not need, and the way back after everything else.
+    out.sort_by_key(|script| {
+        let step = match script.id.as_str() {
+            "dns" => 1,
+            "removal" => 2,
+            _ => 0,
+        };
+        (script.undo, step)
+    });
     Ok(out)
 }
 

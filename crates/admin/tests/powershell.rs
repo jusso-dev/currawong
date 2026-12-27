@@ -76,6 +76,14 @@ fn apply_and_roll_back(apply: &[&str], rollback: &[&str]) {
 }
 
 #[test]
+fn exchange_removal_scripts_run_and_roll_back() {
+    apply_and_roll_back(
+        &["exchange/removal/grant.ps1"],
+        &["exchange/removal/rollback.ps1"],
+    );
+}
+
+#[test]
 fn exchange_partner_scripts_run_and_roll_back() {
     apply_and_roll_back(
         &[

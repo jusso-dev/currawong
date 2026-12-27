@@ -25,6 +25,7 @@
 {% if mailboxes.platforms.is_empty() %}<p>No mailbox platform is configured for this tenant.</p>{% endif %}
 {% for platform in mailboxes.platforms %}<div class="fields"><h3>{{ crate::routes::ui::manage::platform_label(&platform.id) }} <span class="tag {% if platform.secret == "missing" %}wait{% else %}good{% endif %}">{% if platform.secret == "missing" %}Secret needed{% else if platform.secret == "file" %}Secret in a file{% else %}Secret saved{% endif %}</span></h3>
 <p class="hint wrap">Signs in as {{ platform.account }}</p>
+{% if platform.id == "exchange_ews" %}<p class="hint">Exchange has to allow this account to remove mail. For the script, open one of this tenant's Exchange <a href="/domains">domains</a>, choose "Get the connector scripts" and enter the account's name.</p>{% endif %}
 {% if can_brand && platform.secret != "file" %}<details{% if platform.secret == "missing" %} open{% endif %}><summary>{% if platform.secret == "missing" %}Enter the secret{% else %}Replace the secret{% endif %}</summary>
 <form class="fields" method="post" action="/tenants/{{ tenant.id }}/mailboxes/{{ platform.id }}/secret" autocomplete="off"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
 {% if platform.id == "google_workspace" %}<div><label for="s-{{ platform.id }}">Service account key</label><textarea id="s-{{ platform.id }}" class="code" name="secret" rows="4" spellcheck="false" required></textarea><p class="hint">The whole JSON file.</p></div>
