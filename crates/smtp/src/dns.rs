@@ -75,6 +75,7 @@ impl std::fmt::Display for Tlsa {
 
 #[async_trait]
 pub trait DnsLookup: Send + Sync {
+    /// A name with no address, or that does not exist, is an empty list.
     async fn lookup_ips(&self, name: &str) -> Result<Vec<IpAddr>, String>;
     async fn lookup_mx(&self, name: &str) -> Result<Vec<(u16, String)>, String>;
 
@@ -255,12 +256,13 @@ fn build(validate: bool, both_families: bool) -> Result<TokioResolver, String> {
 #[async_trait]
 impl DnsLookup for HickoryDns {
     async fn lookup_ips(&self, name: &str) -> Result<Vec<IpAddr>, String> {
-        let lookup = self
-            .resolver
-            .lookup_ip(name)
-            .await
-            .map_err(|err| err.to_string())?;
-        Ok(lookup.iter().collect())
+        match self.resolver.lookup_ip(name).await {
+            Ok(lookup) => Ok(lookup.iter().collect()),
+            Err(err) => match present(Err(err), false) {
+                Ok(_) | Err(LookupError::NxDomain) => Ok(Vec::new()),
+                Err(err) => Err(err.to_string()),
+            },
+        }
     }
 
     async fn lookup_mx(&self, name: &str) -> Result<Vec<(u16, String)>, String> {

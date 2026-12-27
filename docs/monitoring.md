@@ -25,6 +25,7 @@ Metrics never carry an address, a subject or message content. The Exchange and f
 | `currawong_delivery_outcomes_total{outcome}` | Changes in a recipient's delivery status: `delivered`, `temp`, `perm`, `bounced` or `recalled` |
 | `currawong_delivery_tls_fallback_total{reason}` | Clear-text deliveries ([outbound-tls.md](outbound-tls.md)) |
 | `currawong_tls_certificate_expiry_timestamp_seconds` | When the certificate in use expires, in Unix seconds. Missing without TLS |
+| `currawong_dnsbl_failures_total{zone}` | DNS blocklist queries that the list refused or did not answer. Mail is accepted without that list |
 | `currawong_scan_skipped_total` | Messages relayed on a valid scan stamp ([exchange-hybrid.md](integrations/exchange-hybrid.md)) |
 | `currawong_routing_loops_total` | Messages refused because they were looping |
 | `currawong_journal_unreadable_total` | Journal reports whose original message could not be read |

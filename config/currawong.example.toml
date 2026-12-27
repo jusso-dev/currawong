@@ -274,6 +274,9 @@ contact = ""
 # Put published Microsoft and Google outbound ranges here; do not hard-code a
 # stale copy into the binary.
 # checks.dnsbl: zone, optional dqs_key (never logged) and 127.0.0.x codes.
+#   A code not in listings also counts as listed, except 127.0.0.1, which lists
+#   use to refuse a query. A list that refuses or does not answer is skipped,
+#   logged hourly and counted in currawong_dnsbl_failures_total.
 [checks]
 dnsbl_enabled = false
 ratelimit_enabled = true
