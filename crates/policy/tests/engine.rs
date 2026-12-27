@@ -379,7 +379,23 @@ fn tagged_policy_address_is_not_widened() {
         ..Default::default()
     };
     assert!(!group.in_group(None, "vip", "ceo@example.com.au"));
+    assert!(!group.in_group(None, "vip", "ceo+news@example.com.au"));
+    assert!(group.in_group(None, "vip", "CEO+vip@example.com.au."));
     assert!(group.in_group(None, "all", "ceo+news@example.com.au"));
+}
+
+#[test]
+fn tagged_policy_address_matches_that_tag() {
+    let tagged = "ceo+vip@example.com.au";
+    let scoped = policy("s", Scope::User(tagged.into()), 1, vec![Action::Discard]);
+    let mut conditional = policy("c", Scope::Global, 1, vec![Action::Discard]);
+    conditional.conditions = vec![Condition::Recipient(tagged.into())];
+    for pack in [set(vec![scoped]), set(vec![conditional])] {
+        let verdict = |to: &str| evaluate(&Signals::default(), &ctx(to), &pack).verdict;
+        assert_eq!(verdict("CEO+VIP@example.com.au"), Verdict::Discard);
+        assert_eq!(verdict("ceo+news@example.com.au"), Verdict::Deliver);
+        assert_eq!(verdict("ceo@example.com.au"), Verdict::Deliver);
+    }
 }
 
 #[test]

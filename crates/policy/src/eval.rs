@@ -12,8 +12,7 @@
 //! 4. For a tenant in monitor mode the caller then turns the decision into a
 //!    record of what would have happened ([`Decision::into_monitor`]).
 use crate::model::{
-    canonical_address, canonical_domain, canonical_pattern, Action, Condition, Flow, Policy,
-    PolicySet, Scope,
+    canonical_domain, same_address, Action, Condition, Flow, Policy, PolicySet, Scope,
 };
 use crate::signals::Signals;
 use currawong_core::{Direction, ScanReport, Verdict, SANDBOX_PENDING};
@@ -319,9 +318,7 @@ fn applies(policy: &Policy, ctx: &Context, set: &PolicySet) -> bool {
             domain_of(ctx.recipient) == canonical_domain(domain)
         }
         (Scope::Group(group), Direction::Inbound) => set.in_group(owner, group, ctx.recipient),
-        (Scope::User(user), Direction::Inbound) => {
-            canonical_address(ctx.recipient) == canonical_pattern(user)
-        }
+        (Scope::User(user), Direction::Inbound) => same_address(user, ctx.recipient),
         // Outbound: the submission service checks the sender domain belongs to
         // the tenant, but not the mailbox, so user and group need the login.
         (Scope::Domain(domain), Direction::Outbound) => {
@@ -330,9 +327,9 @@ fn applies(policy: &Policy, ctx: &Context, set: &PolicySet) -> bool {
         (Scope::Group(group), Direction::Outbound) => ctx
             .sender_identity
             .is_some_and(|id| set.in_group(owner, group, id)),
-        (Scope::User(user), Direction::Outbound) => ctx
-            .sender_identity
-            .is_some_and(|id| canonical_address(id) == canonical_pattern(user)),
+        (Scope::User(user), Direction::Outbound) => {
+            ctx.sender_identity.is_some_and(|id| same_address(user, id))
+        }
     }
 }
 
@@ -405,7 +402,7 @@ fn address_matches(pattern: &str, address: &str) -> bool {
             }
             None => domain_of(address) == canonical_domain(domain),
         },
-        None => canonical_pattern(pattern) == canonical_address(address),
+        None => same_address(pattern, address),
     }
 }
 

@@ -3,8 +3,8 @@
 #
 # Before any pack runs, a built-in floor quarantines malware, defers mail a
 # required scanner could not see and quarantines mail whose scan failed. Packs
-# cannot remove it; only a platform global policy with `override_floor = true`
-# lifts it for the mail it matches.
+# cannot remove it; only a platform global policy that names the rule, such as
+# `override_floor = ["scan-failed"]`, lifts it for the mail it matches.
 #
 # Evaluation: most specific scope first (user, group, domain, tenant, global),
 # then lower `priority` first. The first matching policy with a terminal action
@@ -12,6 +12,10 @@
 # redirect and bcc actions accumulate; `mandatory = true` policies add theirs
 # even after the verdict is set. `dry_run = true` explains a match without
 # acting on it. Unmatched mail is delivered.
+#
+# An address without a `+tag` covers every tag of it; one with a tag, only that
+# tag. `currawongd --check-config` and the log name conditions that can never be
+# true, such as a misspelt flag or a group that is not defined.
 #
 # The `spam` score is the classify stage's total: Bayes points (-5 to +5, 0
 # until a tenant has trained) plus the weighted rules in rules/spam/.

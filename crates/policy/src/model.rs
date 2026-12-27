@@ -438,7 +438,10 @@ impl PolicySet {
         });
         index
             .get(&(owner.map(str::to_string), group.to_string()))
-            .is_some_and(|members| members.contains(&canonical_address(address)))
+            .is_some_and(|members| {
+                members.contains(&canonical_address(address))
+                    || members.contains(&canonical_pattern(address))
+            })
     }
 }
 
@@ -463,6 +466,13 @@ pub fn canonical_pattern(address: &str) -> String {
         Some((local, domain)) => format!("{local}@{}", domain.trim_end_matches('.')),
         None => address,
     }
+}
+
+/// `pattern` is one address from a policy. Without a `+tag` it covers every
+/// tag of that address, and with one only that tag.
+pub(crate) fn same_address(pattern: &str, address: &str) -> bool {
+    let pattern = canonical_pattern(pattern);
+    pattern == canonical_address(address) || pattern == canonical_pattern(address)
 }
 
 pub fn canonical_domain(domain: &str) -> String {

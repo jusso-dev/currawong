@@ -450,6 +450,9 @@ impl Pipeline {
                 "policy lifts the built-in floor for the mail it matches"
             );
         }
+        for warning in set.warnings() {
+            tracing::warn!(%warning, "policy condition can never be true");
+        }
         self.policies = set;
         Ok(true)
     }

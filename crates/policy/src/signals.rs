@@ -2,10 +2,12 @@
 //! DLP, markings) plugs in by adding its report field to `Signals::from_report`
 //! under a stable name; policies can then use it with no engine change.
 //!
-//! Names produced today:
+//! Names produced today, which [`known_flag`], [`SCORES`] and [`COUNTS`] list
+//! for the check on misspelt conditions:
 //! - flags: `malware`, `active_content`, `fail_closed`, `defer`, plus part
 //!   flags `ext_mismatch`, `encrypted`, `has_macro`, `has_ole_object`,
-//!   `executable`, `limit_exceeded`, `html_smuggling`, `qr_code`,
+//!   `executable`, `limit_exceeded`, `unscannable`, `embedded`,
+//!   `html_smuggling`, `qr_code`,
 //!   `qr.skipped` (images not checked once the QR budget ran out); `qr_url`
 //!   when a QR code held a link; `yara` when any YARA rule matched and
 //!   `yara.<tag>` for each tag on a matching rule (for example `yara.bec`);
@@ -28,7 +30,7 @@
 //!   refused), and `threat_intel.feed.<name>` for each feed that matched.
 //! - marking: the PSPF classification (`PROTECTED`, `OFFICIAL:Sensitive`...),
 //!   for the `marking` and `marking_at_least` conditions.
-//! - counts: `parts`, `urls`, `yara` (matches), `threat_intel` (matches), and distinct identifiers
+//! - counts: `parts`, `urls`, `qr_urls`, `yara` (matches), `threat_intel` (matches), and distinct identifiers
 //!   found by DLP as `dlp.tfn`, `dlp.medicare`, `dlp.abn`, `dlp.acn`,
 //!   `dlp.driver_licence`, `dlp.card` (present only when found).
 //! - scores: `spam` (the classify total: Bayes points plus rule scores) and
@@ -39,6 +41,86 @@
 //!   classifier agreed and raised the score).
 use currawong_core::{AuthResults, PartFlag, ScanReport, UrlSource};
 use std::collections::{BTreeMap, BTreeSet};
+
+const FLAGS: &[&str] = &[
+    "malware",
+    "active_content",
+    "fail_closed",
+    "defer",
+    "ext_mismatch",
+    "encrypted",
+    "has_macro",
+    "has_ole_object",
+    "executable",
+    "limit_exceeded",
+    "unscannable",
+    "embedded",
+    "html_smuggling",
+    "qr_code",
+    "qr.skipped",
+    "qr_url",
+    "yara",
+    "dlp.incomplete",
+    "pspf.invalid",
+    "pspf.mismatch",
+    "pspf.missing",
+    "pspf.caveat",
+    "lookalike",
+    "classify_skipped",
+    "link_scan_truncated",
+    "url_rewrite.skipped",
+    "sandbox_pending",
+    "sandbox.no_result",
+    "sandbox.skipped",
+    "threat_intel",
+    "threat_intel.url",
+    "threat_intel.attachment",
+    "threat_intel.connection",
+    "bec.display_name_spoof",
+    "bec.lookalike_sender",
+    "bec.reply_to_mismatch",
+    "bec.payment_change",
+    "bec.gift_card",
+    "bec.urgency",
+    "bec.secrecy",
+    "bec.first_time_sender",
+    "bec.auth_failure",
+    "bec.language_model",
+];
+
+/// Flags that end in a name from a rule, a feed or the message.
+const FLAG_PREFIXES: &[&str] = &["yara.", "threat_intel.feed."];
+/// As [`FLAG_PREFIXES`], with the name in lower case.
+const LOWER_CASE_PREFIXES: &[&str] = &["pspf.caveat.", "pspf.access."];
+
+pub(crate) const SCORES: &[&str] = &["spam", "lookalike", "bec", "threat_intel"];
+
+pub(crate) const COUNTS: &[&str] = &[
+    "parts",
+    "urls",
+    "qr_urls",
+    "yara",
+    "threat_intel",
+    "dlp.tfn",
+    "dlp.medicare",
+    "dlp.abn",
+    "dlp.acn",
+    "dlp.driver_licence",
+    "dlp.card",
+];
+
+/// Whether [`Signals::from_report`] can set the flag `name`.
+pub(crate) fn known_flag(name: &str) -> bool {
+    let named = |prefixes: &[&str]| {
+        prefixes.iter().any(|prefix| {
+            name.strip_prefix(prefix)
+                .is_some_and(|rest| !rest.is_empty())
+        })
+    };
+    FLAGS.contains(&name)
+        || named(FLAG_PREFIXES)
+        || (named(LOWER_CASE_PREFIXES) && !name.bytes().any(|b| b.is_ascii_uppercase()))
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Signals {
@@ -185,5 +267,104 @@ fn part_flag(flag: PartFlag) -> &'static str {
         PartFlag::QrSkipped => "qr.skipped",
         PartFlag::Unscannable => "unscannable",
         PartFlag::Embedded => "embedded",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use currawong_core::{BecReason, BecReport, DlpKind, IntelTarget, MessageId};
+
+    /// A variant added to one of these enums fails to compile here: add it to
+    /// the array and its signal to the lists above, or the check on misspelt
+    /// conditions warns about a name that works.
+    #[test]
+    fn every_signal_the_engine_sets_is_listed() {
+        use BecReason::*;
+        let reasons = [
+            DisplayNameSpoof,
+            LookalikeSender,
+            ReplyToMismatch,
+            PaymentChange,
+            GiftCard,
+            Urgency,
+            Secrecy,
+            FirstTimeSender,
+            AuthFailure,
+            LanguageModel,
+        ];
+        let _ = |reason: BecReason| match reason {
+            DisplayNameSpoof | LookalikeSender | ReplyToMismatch | PaymentChange | GiftCard
+            | Urgency | Secrecy | FirstTimeSender | AuthFailure | LanguageModel => (),
+        };
+        let kinds = [
+            DlpKind::Tfn,
+            DlpKind::Medicare,
+            DlpKind::Abn,
+            DlpKind::Acn,
+            DlpKind::DriverLicence,
+            DlpKind::Card,
+        ];
+        let _ = |kind: DlpKind| match kind {
+            DlpKind::Tfn
+            | DlpKind::Medicare
+            | DlpKind::Abn
+            | DlpKind::Acn
+            | DlpKind::DriverLicence
+            | DlpKind::Card => (),
+        };
+        let mut report = ScanReport::new(MessageId("01ARZ3NDEKTSV4RRFFQ69G5FAV".into()));
+        (report.malware, report.active_content) = (true, true);
+        (report.fail_closed, report.defer) = (true, true);
+        report.bec = Some(BecReport {
+            score: 1.0,
+            reasons: reasons.to_vec(),
+            explanation: Vec::new(),
+        });
+        report.dlp = Some(currawong_core::DlpReport {
+            counts: kinds.into_iter().map(|kind| (kind, 1)).collect(),
+            incomplete: true,
+            ..Default::default()
+        });
+        report.marking = Some(currawong_core::MarkingReport {
+            caveats: vec!["SH:CABINET".into()],
+            access: vec!["Legal-Privilege".into()],
+            invalid: true,
+            mismatch: true,
+            ..Default::default()
+        });
+        let signals = Signals::from_report(&report);
+        assert_eq!(signals.flags.len(), 4 + 10 + 1 + 3 + 3);
+        let parts = [
+            PartFlag::ExtMismatch,
+            PartFlag::Encrypted,
+            PartFlag::HasMacro,
+            PartFlag::HasOleObject,
+            PartFlag::Executable,
+            PartFlag::LimitExceeded,
+            PartFlag::HtmlSmuggling,
+            PartFlag::QrCode,
+            PartFlag::QrSkipped,
+            PartFlag::Unscannable,
+            PartFlag::Embedded,
+        ];
+        let targets = [
+            IntelTarget::Url,
+            IntelTarget::Attachment,
+            IntelTarget::Connection,
+        ];
+        let other = parts
+            .map(|flag| part_flag(flag).to_string())
+            .into_iter()
+            .chain(targets.map(|target| format!("threat_intel.{}", target.as_str())));
+        for flag in signals.flags.iter().cloned().chain(other) {
+            assert!(known_flag(&flag), "{flag}");
+        }
+        for score in signals.scores.keys() {
+            assert!(SCORES.contains(&score.as_str()), "{score}");
+        }
+        for count in signals.counts.keys() {
+            assert!(COUNTS.contains(&count.as_str()), "{count}");
+        }
     }
 }

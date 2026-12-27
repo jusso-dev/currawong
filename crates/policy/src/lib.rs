@@ -2,6 +2,7 @@
 //! policies -> one `Decision` per recipient, with an explanation of which
 //! policies matched.
 pub mod eval;
+mod lint;
 pub mod model;
 pub mod signals;
 pub mod store;

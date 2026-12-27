@@ -75,6 +75,12 @@ async fn main() {
                 println!("yara warning: {warning}");
             }
         }
+        // A policy database, once seeded, is checked when the gateway loads it.
+        if let Ok(pack) = currawong_policy::load_pack(&cfg.policy) {
+            for warning in pack.warnings() {
+                println!("policy warning: {warning}");
+            }
+        }
         println!("configuration ok");
         return;
     }
