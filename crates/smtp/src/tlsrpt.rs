@@ -26,6 +26,10 @@ const MAX_POLICIES: usize = 20;
 const MAX_FAILURE_DETAILS: usize = 50;
 const MAX_REPORT_BYTES: usize = 1024 * 1024;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// A report that cannot be sent is tried on every pass until its day is this
+/// many days ago. Nobody acts on an older one.
+const GIVE_UP_DAYS: i64 = 3;
+const KEEP_DAYS: i64 = 31;
 
 /// One failed session, for `failure-details`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,9 +185,11 @@ impl TlsRpt {
         }))
     }
 
-    /// Days before `today` with results not yet reported, per domain.
+    /// Days before `today` with results not yet reported, per domain. Days
+    /// that are too old to report are left out.
     async fn pending(&self, today: Date) -> Result<Vec<(Date, String)>, String> {
         let db = self.db.clone();
+        let oldest = (today - time::Duration::days(GIVE_UP_DAYS)).to_string();
         let today = today.to_string();
         let rows = blocking(move || {
             let conn = open(&db)?;
@@ -191,11 +197,11 @@ impl TlsRpt {
                 .prepare(
                     "SELECT DISTINCT r.day, r.domain FROM tlsrpt_session r
                      LEFT JOIN tlsrpt_sent s ON s.day = r.day AND s.domain = r.domain
-                     WHERE r.day < ?1 AND s.day IS NULL",
+                     WHERE r.day < ?1 AND r.day >= ?2 AND s.day IS NULL",
                 )
                 .map_err(|err| err.to_string())?;
             let rows = stmt
-                .query_map([today], |row| {
+                .query_map([today, oldest], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(|err| err.to_string())?
@@ -217,14 +223,24 @@ impl TlsRpt {
     async fn mark_sent(&self, day: Date, domain: &str) -> Result<(), String> {
         let db = self.db.clone();
         let domain = domain.to_string();
-        let old = (day - time::Duration::days(31)).to_string();
+        blocking(move || {
+            open(&db)?
+                .execute(
+                    "INSERT OR IGNORE INTO tlsrpt_sent (day, domain) VALUES (?1, ?2)",
+                    rusqlite::params![day.to_string(), domain],
+                )
+                .map_err(|err| err.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Delete old results, sent or not.
+    async fn purge(&self, today: Date) -> Result<(), String> {
+        let db = self.db.clone();
+        let old = (today - time::Duration::days(KEEP_DAYS)).to_string();
         blocking(move || {
             let conn = open(&db)?;
-            conn.execute(
-                "INSERT OR IGNORE INTO tlsrpt_sent (day, domain) VALUES (?1, ?2)",
-                rusqlite::params![day.to_string(), domain],
-            )
-            .map_err(|err| err.to_string())?;
             conn.execute("DELETE FROM tlsrpt_session WHERE day < ?1", [&old])
                 .map_err(|err| err.to_string())?;
             conn.execute("DELETE FROM tlsrpt_sent WHERE day < ?1", [&old])
@@ -257,6 +273,7 @@ impl TlsRpt {
         } else {
             cfg.delivery.tls_rpt.contact.clone()
         };
+        self.purge(today).await?;
         let mut sent = 0;
         // One domain failing is logged and retried on a later pass; it does
         // not hold up the others.
@@ -374,6 +391,7 @@ async fn deliver_report(
     }
     // Uploads go one at a time, each bounded by the client's timeouts and
     // this one.
+    let (mut taken, mut failed) = (0, 0);
     if let Some(client) = http {
         for uri in rua {
             let ReportUri::Http(url) = uri else {
@@ -396,14 +414,29 @@ async fn deliver_report(
                 .body(body)
                 .send();
             match tokio::time::timeout(UPLOAD_TIMEOUT, upload).await {
-                Ok(Ok(response)) if response.status().is_success() => {}
+                Ok(Ok(response)) if response.status().is_success() => taken += 1,
                 Ok(Ok(response)) => {
-                    tracing::warn!(%url, status = %response.status(), "TLS-RPT upload refused")
+                    let status = response.status();
+                    tracing::warn!(%url, %status, "TLS-RPT upload refused");
+                    // Any other 4xx would be the same next time.
+                    if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+                        failed += 1;
+                    }
                 }
-                Ok(Err(err)) => tracing::warn!(%url, %err, "TLS-RPT upload failed"),
-                Err(_) => tracing::warn!(%url, "TLS-RPT upload timed out"),
+                Ok(Err(err)) => {
+                    tracing::warn!(%url, %err, "TLS-RPT upload failed");
+                    failed += 1;
+                }
+                Err(_) => {
+                    tracing::warn!(%url, "TLS-RPT upload timed out");
+                    failed += 1;
+                }
             }
         }
+    }
+    // One copy is enough. Trying again would send the others twice.
+    if mail.is_empty() && taken == 0 && failed > 0 {
+        return Err("no collector took the report, trying again later".into());
     }
     Ok(())
 }
@@ -450,7 +483,7 @@ async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dns::MapDns;
+    use crate::{delivery::outbound_tls::OutboundTls, dns::MapDns};
 
     fn sts_policy() -> PolicyDetails {
         let mut policy = PolicyDetails::new(PolicyType::Sts, "example.test");
@@ -580,5 +613,44 @@ mod tests {
         assert_eq!(queued[0].rcpt_to.len(), MAX_RUA);
         // The failed domain is retried on a later pass.
         assert_eq!(store.pending(today).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tlsrpt_failed_upload_is_tried_again_and_given_up_after_three_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.gateway.hostname = "gw.test".into();
+        let spool = Spool::open(dir.path().join("spool")).await.unwrap();
+        let store = TlsRpt::new(dir.path().join("tls.sqlite"));
+        let day = Date::from_calendar_date(2026, time::Month::October, 16).unwrap();
+        store.record(day, &sts_policy(), None).await.unwrap();
+        let mut dns = MapDns::new();
+        dns.txt.insert(
+            "_smtp._tls.example.test".into(),
+            vec!["v=TLSRPTv1; rua=https://localhost/tls".into()],
+        );
+        // The client connects to public addresses only, so the upload fails
+        // before anything is sent.
+        let http = OutboundTls::webpki().http_client(false).unwrap();
+        let after = |days: i64| day + time::Duration::days(days);
+        let sent = store.send_due(&cfg, &dns, &spool, Some(&http), after(1));
+        assert_eq!(sent.await.unwrap(), 0);
+        for (days, waiting) in [(1, 1), (3, 1), (4, 0)] {
+            let pending = store.pending(after(days)).await.unwrap();
+            assert_eq!(pending.len(), waiting, "{days} days later");
+        }
+
+        // The results go in the end, although no report was ever sent.
+        let rows = || {
+            let conn = open(&store.db).unwrap();
+            conn.query_row("SELECT COUNT(*) FROM tlsrpt_session", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        store.purge(after(KEEP_DAYS)).await.unwrap();
+        assert_eq!(rows(), 1);
+        store.purge(after(KEEP_DAYS + 1)).await.unwrap();
+        assert_eq!(rows(), 0);
     }
 }

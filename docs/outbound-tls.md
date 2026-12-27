@@ -60,7 +60,7 @@ Reports are capped as follows:
 - 20 policies, each with up to 50 failure details (session totals stay exact);
 - 1 MiB of JSON.
 
-A domain whose report fails is retried on a later pass without holding up the others. The report pass runs on its own task every ten minutes.
+A domain whose report fails is retried on a later pass without holding up the others. That includes an `https:` upload that no collector took, unless a collector refused it for good or a copy went out by mail. A report is given up once its day is more than three days ago. The report pass runs on its own task every ten minutes.
 
 Set `organization-name` with `delivery.tls_rpt.organisation`. Set `contact-info` with `delivery.tls_rpt.contact`. It defaults to `postmaster@<gateway.hostname>`.
 
