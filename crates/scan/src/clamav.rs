@@ -109,6 +109,19 @@ impl ClamdClient {
         Ok(built(&reply))
     }
 
+    /// Whether clamd takes something of this size. `StreamMaxLength` says how
+    /// much it reads, and it cannot be asked for that. An error when it does
+    /// not answer.
+    pub async fn takes(&self, bytes: u64) -> Result<bool, String> {
+        let size = usize::try_from(bytes).map_err(|err| err.to_string())?;
+        let deadline = Instant::now() + self.timeout;
+        let reply = self
+            .round_trip(b"zINSTREAM\0", &vec![0; size], deadline)
+            .await
+            .map_err(|err| err.reason)?;
+        Ok(!reply.contains(SIZE_LIMIT))
+    }
+
     /// The raw message, then every distinct part the parser worker wrote to
     /// disk (decoded attachments and archive members), all under one
     /// deadline. Stops at the first malware or unreachable result.
@@ -278,10 +291,13 @@ fn built(version: &str) -> Option<i64> {
     Some(date.assume_utc().unix_timestamp())
 }
 
+/// More than `StreamMaxLength` was sent.
+const SIZE_LIMIT: &str = "INSTREAM size limit exceeded";
+
 /// `stream: OK`, `stream: <signature> FOUND`, or an error. Anything else
 /// fails closed.
 fn classify(reply: &str) -> EngineResult {
-    if reply.contains("INSTREAM size limit exceeded") {
+    if reply.contains(SIZE_LIMIT) {
         return EngineResult::Failed {
             reason: reply.to_string(),
             unreachable: false,

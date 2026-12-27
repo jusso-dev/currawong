@@ -356,6 +356,54 @@ jobs:
           [ "$held" = yes ] || fail "the marker message was not quarantined by the YARA rule"
           docker exec deb12 journalctl -u currawongd --no-pager | grep '"quarantined"' | tail -1
           docker exec deb12 systemctl is-active --quiet currawongd || fail "currawongd stopped after the scan"
+      # Debian's clamd reads 25 MB, and the gateway takes 50 MiB.
+      - name: Debian's own clamd scans large mail once its limits are raised
+        run: |
+          fail() {
+            docker exec deb12 journalctl -u currawongd -u clamav-daemon --no-pager -n 120 || true
+            echo "::error::$1"
+            exit 1
+          }
+          docker exec deb12 sh -c '
+            set -e
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clamav-daemon
+            systemctl stop clamav-freshclam || true
+            # One signature of our own in place of a download of 300 MB. The
+            # unit waits for the names of the real ones.
+            echo "44d88612fea8a8f36de82e1278abb02f:68:CI.Test.File" > /var/lib/clamav/ci.hdb
+            mkdir -p /etc/systemd/system/clamav-daemon.service.d
+            printf "[Unit]\nConditionPathExistsGlob=\n" > /etc/systemd/system/clamav-daemon.service.d/ci.conf
+            systemctl daemon-reload
+            systemctl restart clamav-daemon
+            grep -E "^(StreamMaxLength|MaxFileSize|MaxScanSize)" /etc/clamav/clamd.conf
+            sed -i -e "/^\[scanner.clamd\]/,/^required/ s|^address = .*|address = \"unix:/run/clamav/clamd.ctl\"|" \
+                   -e "/^\[scanner.clamd\]/,/^required/ s|^required = .*|required = true|" /etc/currawong/currawong.toml
+            systemctl restart currawongd'
+          said=no
+          for _ in $(seq 1 90); do
+            docker exec deb12 journalctl -u currawongd --no-pager | grep -q "clamd does not read messages as large" && { said=yes; break; }
+            sleep 1
+          done
+          [ "$said" = yes ] || fail "nothing says that clamd takes less than the gateway"
+          docker exec deb12 currawong-setup --clamd-limits
+          docker exec deb12 grep -E "^(StreamMaxLength|MaxFileSize|MaxScanSize)" /etc/clamav/clamd.conf
+          sleep 5
+          { printf '%s\r\n' 'From: <sender@ci.invalid>' 'To: <user@example.test>' 'Subject: large' \
+              'MIME-Version: 1.0' 'Content-Type: application/octet-stream; name=large.dat' \
+              'Content-Transfer-Encoding: base64' ''
+            head -c 24000000 /dev/urandom | base64 -w 76 | sed 's/$/\r/'; } > large.eml
+          docker cp large.eml deb12:/tmp/large.eml
+          before=$(docker exec deb12 journalctl -u currawongd --no-pager | grep -c '"quarantined"' || true)
+          docker exec deb12 curl -sS --url smtp://127.0.0.1:25 --mail-from sender@ci.invalid \
+            --mail-rcpt user@example.test --upload-file /tmp/large.eml || fail "the large message was not taken"
+          evaluated=no
+          for _ in $(seq 1 120); do
+            docker exec deb12 journalctl -u currawongd --no-pager | grep '"message evaluated"' | tail -1 | grep -q '"verdict":"Deliver"' && { evaluated=yes; break; }
+            sleep 1
+          done
+          after=$(docker exec deb12 journalctl -u currawongd --no-pager | grep -c '"quarantined"' || true)
+          [ "$evaluated" = yes ] && [ "$before" = "$after" ] || fail "a clean message of 32 MB does not get through clamd"
+          echo "a clean message of $(stat -c %s large.eml) bytes was scanned and passed"
       - name: Unit hardening report (informational)
         run: |
           docker exec deb12 systemd-analyze verify /usr/lib/systemd/system/currawongd.service || true

@@ -342,6 +342,7 @@ async fn ui_the_gateways_own_health_is_for_those_who_run_it() {
         seen.clamd = Some(currawong_core::vitals::Clamd {
             answers: Some(false),
             signatures_built_at: Some(now - 86_400),
+            takes_largest: None,
         });
         seen.queue = Some(currawong_core::vitals::Queue {
             counted_at: now,

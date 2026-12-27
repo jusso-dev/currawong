@@ -339,7 +339,11 @@ const CLAMD_EVERY: Duration = Duration::from_secs(60);
 /// Publish whether clamd answers and when its signatures were built, and warn
 /// once a day while they are old. clamd goes on answering "clean" from them when freshclam has
 /// stopped, and nothing else would say so. Being unreachable is for `/readyz`.
-pub async fn clamd_signatures(clamd: ClamdClient, shutdown: CancellationToken) {
+///
+/// Each time clamd is there again it is also tried with `largest` bytes. The
+/// default of Debian's clamd is half of what the gateway takes, and mail that
+/// it refuses to read goes to quarantine.
+pub async fn clamd_signatures(clamd: ClamdClient, largest: u64, shutdown: CancellationToken) {
     vitals::update(|now| now.clamd = Some(Clamd::default()));
     let note = |answers: bool, built: Option<i64>| {
         vitals::update(|now| {
@@ -349,8 +353,24 @@ pub async fn clamd_signatures(clamd: ClamdClient, shutdown: CancellationToken) {
         });
     };
     let mut warned: Option<tokio::time::Instant> = None;
+    let mut tried = false;
     loop {
-        match clamd.signatures_built().await {
+        let version = clamd.signatures_built().await;
+        if version.is_err() {
+            tried = false;
+        } else if !tried {
+            if let Ok(takes) = clamd.takes(largest).await {
+                tried = true;
+                vitals::update(|now| now.clamd.get_or_insert_default().takes_largest = Some(takes));
+                if !takes {
+                    tracing::warn!(
+                        largest,
+                        "clamd does not read messages as large as limits.max_message_bytes, so they go to quarantine: raise StreamMaxLength, MaxFileSize and MaxScanSize in clamd.conf"
+                    );
+                }
+            }
+        }
+        match version {
             Ok(None) => {
                 note(true, None);
                 tracing::debug!("clamd did not name its signatures");

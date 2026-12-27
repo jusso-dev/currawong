@@ -122,15 +122,16 @@ async fn clamd_size_limit_reply_fails_closed() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let (mut sock, _) = listener.accept().await.unwrap();
-        let mut buf = vec![0u8; 64 * 1024];
-        let _ = sock.read(&mut buf).await;
-        let _ = sock
-            .write_all(b"INSTREAM size limit exceeded. ERROR\0")
-            .await;
-        drop(sock);
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 64 * 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"INSTREAM size limit exceeded. ERROR\0")
+                .await;
+        }
     });
     let client = ClamdClient::new(ClamdAddress::Tcp(addr.to_string()), true);
+    assert!(!client.takes(32 * 1024 * 1024).await.unwrap());
     let body = vec![b'x'; 32 * 1024 * 1024];
     let result = client
         .scan(&ScanItem {

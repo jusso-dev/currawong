@@ -149,6 +149,55 @@ pub fn write_self_signed(conf_dir: &Path, hostname: &str, gid: Option<u32>) -> R
     commit(&cert_tmp, &cert_dest)
 }
 
+/// Debian's configuration of clamd.
+pub const CLAMD_CONF: &str = "/etc/clamav/clamd.conf";
+/// What clamd has to take for the largest message of `limits.max_message_bytes`,
+/// 50 MiB, and what is inside it. Debian's own limits are half of that.
+const CLAMD_LIMITS: [(&str, u64); 3] = [
+    ("StreamMaxLength", 64 << 20),
+    ("MaxFileSize", 64 << 20),
+    ("MaxScanSize", 256 << 20),
+];
+
+/// `text` with clamd's limits raised where they are too low, or `None` when they
+/// are not. Everything else stays as it is.
+pub fn raise_clamd_limits(text: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut changed = false;
+    for (key, least) in CLAMD_LIMITS {
+        let wanted = format!("{key} {}M", least >> 20);
+        let mut words = lines.iter().map(|line| line.split_whitespace());
+        match words.position(|mut words| words.next() == Some(key)) {
+            Some(at) => {
+                let now = lines[at].split_whitespace().nth(1).and_then(clamd_size);
+                // Zero is no limit.
+                if now.is_some_and(|now| now != 0 && now < least) {
+                    lines[at] = wanted;
+                    changed = true;
+                }
+            }
+            None => {
+                lines.push(wanted);
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| lines.join("\n") + "\n")
+}
+
+/// `25M` in bytes.
+fn clamd_size(text: &str) -> Option<u64> {
+    let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = match text[digits.len()..].to_ascii_uppercase().as_str() {
+        "" => 1,
+        "K" => 1 << 10,
+        "M" => 1 << 20,
+        "G" => 1 << 30,
+        _ => return None,
+    };
+    digits.parse::<u64>().ok()?.checked_mul(unit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +283,20 @@ mod tests {
         assert_eq!(mode(&cert), 0o640);
         assert!(fs::read_to_string(&key).unwrap().contains("PRIVATE KEY"));
         currawong_smtp::tls::TlsManager::load(&cert, &key).unwrap();
+    }
+
+    #[test]
+    fn only_clamd_limits_that_are_too_low_are_raised() {
+        let debian = "# comment\nLocalSocket /run/clamav/clamd.ctl\nStreamMaxLength 25M\n\
+                      MaxFileSize 1G\nMaxScanSize 0\nLogTime true\n";
+        let raised = raise_clamd_limits(debian).unwrap();
+        assert_eq!(raised, debian.replace("Length 25M", "Length 64M"));
+        assert_eq!(raise_clamd_limits(&raised), None);
+        let bare = raise_clamd_limits("LogTime true\n").unwrap();
+        for line in ["LogTime true", "StreamMaxLength 64M", "MaxScanSize 256M"] {
+            assert!(bare.lines().any(|found| found == line), "{bare}");
+        }
+        // 20971520 is 20M.
+        assert!(raise_clamd_limits(&debian.replace("25M", "20971520")).is_some());
     }
 }

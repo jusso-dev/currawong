@@ -46,6 +46,10 @@ struct Args {
     /// done, the instances on the other consoles are stopped.
     #[arg(long)]
     tty: Option<String>,
+    /// Only let the local clamd scan messages as large as the gateway takes,
+    /// and restart it if that changed anything. Asks nothing.
+    #[arg(long)]
+    clamd_limits: bool,
 }
 
 enum Outcome {
@@ -55,6 +59,17 @@ enum Outcome {
 
 fn main() {
     let args = Args::parse();
+    if args.clamd_limits {
+        match clamd_limits() {
+            Ok(true) => println!("{} has higher limits now", apply::CLAMD_CONF),
+            Ok(false) => println!("{} has high enough limits", apply::CLAMD_CONF),
+            Err(err) => {
+                eprintln!("currawong-setup: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let form = Form::new(
         args.firstboot,
         &default_hostname(),
@@ -196,6 +211,7 @@ fn save(
     }
     if answers.clamd {
         // Best effort: freshclam fetches signatures; until then mail is deferred.
+        let _ = clamd_limits();
         let _ = run_cmd(
             "systemctl",
             &[
@@ -226,6 +242,19 @@ fn save(
         config.display(),
         args.config_dir.display()
     ))
+}
+
+/// Whether the limits of the local clamd had to be raised.
+fn clamd_limits() -> Result<bool, String> {
+    let fail = |err: std::io::Error| format!("{}: {err}", apply::CLAMD_CONF);
+    let text = std::fs::read_to_string(apply::CLAMD_CONF).map_err(fail)?;
+    let Some(raised) = apply::raise_clamd_limits(&text) else {
+        return Ok(false);
+    };
+    // In place, so that owner and mode stay as the package made them.
+    std::fs::write(apply::CLAMD_CONF, raised).map_err(fail)?;
+    run_cmd("systemctl", &["try-restart", "clamav-daemon.service"])?;
+    Ok(true)
 }
 
 fn run_cmd(program: &str, cmd_args: &[&str]) -> Result<(), String> {

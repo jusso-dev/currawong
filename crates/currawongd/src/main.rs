@@ -222,7 +222,11 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let clamd = &cfg.scanner.clamd.address;
     if cfg.scanner.enabled && !clamd.is_empty() {
         let clamd = ClamdClient::new(ClamdAddress::parse(clamd)?, true);
-        tokio::spawn(currawongd::clamd_signatures(clamd, shutdown.clone()));
+        tokio::spawn(currawongd::clamd_signatures(
+            clamd,
+            cfg.limits.max_message_bytes,
+            shutdown.clone(),
+        ));
     }
     // ACME: answer HTTP-01 from now on, and get a certificate before any TLS
     // listener starts if the cached one is missing or due for renewal.

@@ -89,6 +89,16 @@ aws ec2 register-image --region ap-southeast-2 --name currawong-appliance \
 
 EC2 has no VGA console. Run the wizard on the EC2 serial console (ttyS0), or pre-seed `/etc/currawong/currawong.toml`, `cert.pem`, `key.pem` and `/var/lib/currawong/.setup-complete` in the image and enable `currawongd.service`.
 
+## ClamAV on Debian
+
+Debian's `clamav-daemon` reads files of up to 25 MB, and the gateway takes messages of up to 50 MiB. What clamd refuses to read goes to quarantine. The setup form raises clamd's limits when it turns clamd on. If you configured the gateway by hand, run this once:
+
+```bash
+sudo currawong-setup --clamd-limits
+```
+
+It changes `StreamMaxLength`, `MaxFileSize` and `MaxScanSize` in `/etc/clamav/clamd.conf` where they are lower than 64, 64 and 256 MB, and restarts clamd. If you raise `limits.max_message_bytes`, raise them further yourself. The log and the **Health** page say when clamd takes less than the gateway.
+
 ## Helm chart
 
 `deploy/helm/currawong/` deploys a StatefulSet with a spool PVC and a state PVC, a `LoadBalancer` service with `externalTrafficPolicy: Local` (client IPs matter for DNSBL, greylisting and rate limits), and liveness and readiness probes on `/healthz` and `/readyz`. Pods run as 65532 with a read-only root filesystem, no capabilities and the `RuntimeDefault` seccomp profile.

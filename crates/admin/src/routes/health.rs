@@ -111,6 +111,7 @@ struct Setup<'a> {
     poll_secs: u64,
     spool: std::path::Display<'a>,
     space_needed: u64,
+    max_message: u64,
     clamd_required: bool,
     acme: bool,
 }
@@ -245,6 +246,11 @@ fn clamd_check(clamd: currawong_core::vitals::Clamd, now: i64, setup: &Setup) ->
                 }
             )),
         ),
+        (Some(true), _) if clamd.takes_largest == Some(false) => (
+            "soon",
+            "Limit too low",
+            Some(format!("ClamAV does not read messages as large as {}, which the gateway takes, so they go to quarantine. Run \"currawong-setup --clamd-limits\" on the gateway, or raise StreamMaxLength, MaxFileSize and MaxScanSize in clamd.conf.", gib(setup.max_message))),
+        ),
         (Some(true), Some(days)) if days > SIGNATURE_DAYS => (
             "soon",
             "Out of date",
@@ -302,6 +308,7 @@ pub fn gateway(state: &AppState, actor: &Actor) -> Option<Vec<GatewayCheck>> {
             poll_secs: cfg.delivery.poll_secs,
             spool: cfg.spool.dir.display(),
             space_needed: cfg.limits.free_space_needed(),
+            max_message: cfg.limits.max_message_bytes,
             clamd_required: cfg.scanner.clamd.required,
             acme: cfg.tls.acme.is_some(),
         };
@@ -439,6 +446,7 @@ mod tests {
             clamd: Some(Clamd {
                 answers: Some(true),
                 signatures_built_at: Some(NOW - DAY),
+                takes_largest: Some(true),
             }),
             queue: Some(Queue {
                 counted_at: NOW - 20,
@@ -455,6 +463,7 @@ mod tests {
             poll_secs: 30,
             spool: std::path::Path::new("/var/spool/currawong").display(),
             space_needed: 1 << 30,
+            max_message: 50 << 20,
             clamd_required: required,
             acme: false,
         };
@@ -518,12 +527,15 @@ mod tests {
             let clamd = Clamd {
                 answers,
                 signatures_built_at,
+                takes_largest: None,
             };
             look(|seen| seen.clamd = Some(clamd), false)[1]
         };
         assert_eq!(clamd(Some(true), Some(9)), ("soon", "Out of date"));
         assert_eq!(clamd(Some(true), None), ("good", "Good"));
         assert_eq!(clamd(None, None), ("idle", "Not checked yet"));
+        let small = |seen: &mut Vitals| seen.clamd.as_mut().unwrap().takes_largest = Some(false);
+        assert_eq!(look(small, true)[1], ("soon", "Limit too low"));
         // No TLS and no clamd: nothing to say about them.
         let bare = look(|seen| (seen.certificate, seen.clamd) = (None, None), true);
         assert_eq!(bare.len(), 1);

@@ -35,6 +35,9 @@ pub struct Clamd {
     pub answers: Option<bool>,
     /// Unix seconds, to within a day.
     pub signatures_built_at: Option<i64>,
+    /// Whether it takes a message as large as the gateway does. `None` until
+    /// it has been tried.
+    pub takes_largest: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
