@@ -24,6 +24,7 @@ Metrics never carry an address, a subject or message content. The Exchange and f
 | `currawong_spool_depth` | Messages waiting in the spool |
 | `currawong_delivery_outcomes_total{outcome}` | Changes in a recipient's delivery status: `delivered`, `temp`, `perm`, `bounced` or `recalled` |
 | `currawong_delivery_tls_fallback_total{reason}` | Clear-text deliveries ([outbound-tls.md](outbound-tls.md)) |
+| `currawong_tls_certificate_expiry_timestamp_seconds` | When the certificate in use expires, in Unix seconds. Missing without TLS |
 | `currawong_scan_skipped_total` | Messages relayed on a valid scan stamp ([exchange-hybrid.md](integrations/exchange-hybrid.md)) |
 | `currawong_routing_loops_total` | Messages refused because they were looping |
 | `currawong_journal_unreadable_total` | Journal reports whose original message could not be read |
@@ -40,6 +41,7 @@ Worth an alert:
 - `/readyz` answering 503 for more than a few minutes.
 - `currawong_spool_depth` rising for longer than your usual peak.
 - A jump in `currawong_auth_results_total{result="temperror"}`, which usually means that DNS is failing. A DMARC `temperror` defers the message.
+- `currawong_tls_certificate_expiry_timestamp_seconds - time() < 14 * 86400`: the certificate expires within 14 days. ACME renews a 90-day certificate with 30 days left, so this also catches a renewal that keeps failing.
 - `currawong_smtp_active_connections` close to `limits.max_connections`. New connections get a 421 at the limit.
 
 ## Shutdown

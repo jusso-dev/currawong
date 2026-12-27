@@ -1,5 +1,6 @@
 //! TLS 1.2 and 1.3 only, with certificate reload.
 use arc_swap::ArcSwap;
+use currawong_core::telemetry::TLS_CERT_EXPIRY;
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer},
     server::ServerConfig,
@@ -67,8 +68,22 @@ pub fn build_server_config(
 fn build_acceptor(cert: &Path, key: &Path) -> Result<TlsAcceptor, TlsError> {
     let certs = load_certs(cert)?;
     let key = load_key(key)?;
+    let expires = certs.first().and_then(|leaf| expiry(leaf));
     let config = build_server_config(certs, key)?;
+    // Only for a pair that loads: a refused reload keeps the old one in use.
+    if let Some(at) = expires {
+        metrics::gauge!(TLS_CERT_EXPIRY).set(at as f64);
+        if at <= time::OffsetDateTime::now_utc().unix_timestamp() {
+            tracing::warn!(cert = %cert.display(), "the TLS certificate has expired; clients that check it will not connect");
+        }
+    }
     Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
+/// When the certificate stops being valid, in Unix seconds.
+fn expiry(leaf: &CertificateDer) -> Option<i64> {
+    let (_, cert) = x509_parser::parse_x509_certificate(leaf).ok()?;
+    Some(cert.validity().not_after.timestamp())
 }
 
 pub fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError> {

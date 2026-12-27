@@ -436,6 +436,62 @@ async fn due_certificate_is_renewed_and_a_failed_renewal_keeps_it() {
     shutdown.cancel();
 }
 
+#[tokio::test]
+async fn a_domain_added_to_the_configuration_is_put_on_the_certificate() {
+    let dir = tempfile::tempdir().unwrap();
+    let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http01 = http.local_addr().unwrap();
+    let ca = FakeCa::new(http01);
+    let shutdown = CancellationToken::new();
+    // One responder on port 80 at a time, as when the gateway restarts.
+    let http = Arc::new(http);
+    let start = |domains: &[&str]| {
+        let mut cfg = config(dir.path(), http01);
+        cfg.domains = domains.iter().map(|domain| domain.to_string()).collect();
+        let client = Arc::new(Client(Arc::clone(&ca)));
+        Arc::new(Acme::with_client(cfg, client).unwrap())
+    };
+    let run = |acme: Arc<Acme>| {
+        let (http, stop) = (Arc::clone(&http), shutdown.child_token());
+        async move {
+            let copy = http_copy(&http);
+            let responder = tokio::spawn(Arc::clone(&acme).serve_http01(copy, stop.clone()));
+            let issued = acme.ensure().await.unwrap();
+            stop.cancel();
+            responder.await.unwrap();
+            issued
+        }
+    };
+    let orders = || ca.state.lock().unwrap().orders;
+
+    assert!(run(start(&[DOMAIN])).await);
+    assert!(
+        run(start(&[DOMAIN, "mx2.example.test"])).await,
+        "a new name"
+    );
+    assert_eq!(orders(), 2);
+    assert_eq!(ca.state.lock().unwrap().domains.len(), 2);
+    // The new certificate has both names; case and fewer names change nothing.
+    assert!(!run(start(&["MX2.example.test", DOMAIN])).await);
+    assert!(!run(start(&["mx2.example.test"])).await);
+    assert_eq!(orders(), 2);
+
+    // A name the CA will not validate does not take away the good certificate.
+    ca.state.lock().unwrap().refuse = true;
+    let acme = start(&[DOMAIN, "typo.example.test"]);
+    let before = std::fs::read(acme.cert_path()).unwrap();
+    assert!(!run(Arc::clone(&acme)).await);
+    assert_eq!(orders(), 3);
+    assert_eq!(std::fs::read(acme.cert_path()).unwrap(), before);
+}
+
+/// Another handle on the same listening socket.
+fn http_copy(listener: &TcpListener) -> TcpListener {
+    use std::os::fd::{AsFd, OwnedFd};
+    let fd: OwnedFd = listener.as_fd().try_clone_to_owned().unwrap();
+    TcpListener::from_std(fd.into()).unwrap()
+}
+
 #[test]
 fn renewal_is_due_in_the_last_third_of_the_lifetime() {
     let pem = |days_left: i64| {

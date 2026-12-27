@@ -18,6 +18,8 @@ pub const MESSAGES_VERDICT_TOTAL: &str = "currawong_messages_verdict_total";
 pub const AUTH_RESULTS_TOTAL: &str = "currawong_auth_results_total";
 pub const DELIVERY_OUTCOMES_TOTAL: &str = "currawong_delivery_outcomes_total";
 pub const SPOOL_DEPTH: &str = "currawong_spool_depth";
+/// Set when a certificate is loaded, so it is missing on a gateway without TLS.
+pub const TLS_CERT_EXPIRY: &str = "currawong_tls_certificate_expiry_timestamp_seconds";
 pub const SCAN_DURATION_SECONDS: &str = "currawong_scan_duration_seconds";
 /// Messages relayed on a valid scan stamp instead of being scanned again.
 pub const SCAN_SKIPPED_TOTAL: &str = "currawong_scan_skipped_total";
@@ -87,6 +89,12 @@ pub fn init_tracing(cfg: &LogConfig) {
     }
 }
 
+/// Start recording metrics. Call it before anything that sets one: a value set
+/// earlier is lost, which matters for a gauge that is set only once.
+pub fn install_metrics() {
+    install_recorder();
+}
+
 fn install_recorder() -> PrometheusHandle {
     RECORDER
         .get_or_init(|| {
@@ -125,6 +133,10 @@ fn describe_metrics() {
         "Per-recipient outbound delivery outcomes"
     );
     metrics::describe_gauge!(SPOOL_DEPTH, "Messages waiting in the spool");
+    metrics::describe_gauge!(
+        TLS_CERT_EXPIRY,
+        "When the gateway's own TLS certificate expires, in Unix seconds"
+    );
     metrics::describe_histogram!(
         SCAN_DURATION_SECONDS,
         "Time spent scanning one message, in seconds"

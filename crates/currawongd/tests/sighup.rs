@@ -331,6 +331,11 @@ async fn sigterm_finishes_the_open_transaction_and_reports_draining() {
             .any(|line| line == "currawong_smtp_active_connections 1"),
         "{body}"
     );
+    assert!(
+        body.lines()
+            .any(|line| line.starts_with("currawong_tls_certificate_expiry_timestamp_seconds ")),
+        "{body}"
+    );
 
     // The transaction carries on; once it is over the session closes and the
     // process ends by itself, well inside the 60 s before SIGKILL.

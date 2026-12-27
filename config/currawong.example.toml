@@ -66,8 +66,9 @@ role = "submission"
 # CA's terms of service. With no usable cached certificate, start-up waits for
 # issuance before any SMTP listener opens and fails if the CA cannot issue.
 # Renewal is checked every 12 hours and starts once a third of the lifetime is
-# left, swapping the certificate in place like SIGHUP; a failed renewal keeps
-# the cached certificate and is retried. The
+# left, swapping the certificate in place like SIGHUP. A name added to domains
+# gets a new certificate at the next start. A failed renewal keeps the cached
+# certificate and is retried. The
 # account key, cert.pem and key.pem are kept 0600 in cache_dir. Only the names
 # and a CSR go to the CA; no mail does. To use it, delete cert and key below
 # and uncomment the [tls.acme] block.

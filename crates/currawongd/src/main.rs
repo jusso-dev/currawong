@@ -106,6 +106,7 @@ async fn main() {
         return;
     }
     currawongd::install_tracing(&cfg);
+    currawong_core::telemetry::install_metrics();
     if let Err(err) = run(cfg).await {
         tracing::error!(%err, "currawongd stopped");
         std::process::exit(1);

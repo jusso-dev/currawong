@@ -30,6 +30,7 @@ use tokio::{
     sync::Semaphore,
 };
 use tokio_util::sync::CancellationToken;
+use x509_parser::extensions::GeneralName;
 
 pub const CERT_FILE: &str = "cert.pem";
 pub const KEY_FILE: &str = "key.pem";
@@ -87,8 +88,9 @@ impl Acme {
         self.cfg.cache_dir.join(KEY_FILE)
     }
 
-    /// Keep the cached certificate if it loads and is not due for renewal,
-    /// otherwise obtain a new one. True when a new certificate was written.
+    /// Keep the cached certificate if it loads, names every configured domain
+    /// and is not due for renewal, otherwise obtain a new one. True when a new
+    /// certificate was written.
     /// A failed renewal keeps a cached pair that still loads, even an expired
     /// one, so an unreachable CA never stops mail; only a missing or broken
     /// pair is an error.
@@ -100,11 +102,12 @@ impl Acme {
             self.issue().await?;
             return Ok(true);
         }
-        let due = std::fs::read(self.cert_path())
-            .map_err(AcmeError::from)
-            .and_then(|pem| renewal_due(&pem, SystemTime::now()))
-            .unwrap_or(true);
-        if !due {
+        // A certificate that cannot be read here counts as due for renewal.
+        let pem = std::fs::read(self.cert_path()).unwrap_or_default();
+        let missing = missing_domains(&pem, &self.cfg.domains).unwrap_or_default();
+        if !missing.is_empty() {
+            tracing::info!(domains = ?missing, "the cached ACME certificate does not name every configured domain");
+        } else if !renewal_due(&pem, SystemTime::now()).unwrap_or(true) {
             return Ok(false);
         }
         match self.issue().await {
@@ -309,6 +312,33 @@ pub fn renewal_due(chain_pem: &[u8], now: SystemTime) -> Result<bool, AcmeError>
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or_default();
     Ok(now >= not_after - (not_after - not_before) / 3)
+}
+
+/// The `domains` that the certificate does not name, for example one added to
+/// the configuration since it was issued. Extra names on it do no harm.
+fn missing_domains(chain_pem: &[u8], domains: &[String]) -> Result<Vec<String>, AcmeError> {
+    let (_, pem) = x509_parser::pem::parse_x509_pem(chain_pem)
+        .map_err(|err| AcmeError::Other(format!("certificate PEM: {err}")))?;
+    let cert = pem
+        .parse_x509()
+        .map_err(|err| AcmeError::Other(format!("certificate: {err}")))?;
+    let names: Vec<&str> = cert
+        .subject_alternative_name()
+        .ok()
+        .flatten()
+        .map(|san| san.value.general_names.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| match name {
+            GeneralName::DNSName(name) => Some(*name),
+            _ => None,
+        })
+        .collect();
+    Ok(domains
+        .iter()
+        .filter(|domain| !names.iter().any(|name| name.eq_ignore_ascii_case(domain)))
+        .cloned()
+        .collect())
 }
 
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
