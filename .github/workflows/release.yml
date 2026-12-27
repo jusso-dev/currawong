@@ -443,6 +443,8 @@ jobs:
           held() { docker exec deb12 sh -c 'find /var/spool/currawong/quarantine/blobs -type f | sort'; }
           gateway smtp-login add --tenant example --username backup@example.test >/dev/null
           logins=$(gateway smtp-login list)
+          audit=$(gateway admin verify-audit)
+          case "$audit" in *" 0 entries"*) fail "the audit log is empty before the backup" ;; esac
           before=$(held)
           [ -n "$before" ] || fail "nothing is held, so the backup has no mail to keep"
           ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' deb12)
@@ -458,6 +460,7 @@ jobs:
             apt-get install -y /debs/currawong_*.deb
             from=/srv/backup
             systemctl stop currawongd
+            find /var/lib/currawong /var/spool/currawong -mindepth 1 -delete
             cp -a $from/config/etc/currawong/. /etc/currawong/
             cp -a $from/config/var/lib/currawong/. $from/data/var/lib/currawong/. /var/lib/currawong/
             cp -a $from/data/var/spool/currawong/. /var/spool/currawong/
@@ -471,7 +474,7 @@ jobs:
           [ "${healthy:-}" = yes ] || fail "the restored gateway does not answer"
           [ "$(gateway smtp-login list)" = "$logins" ] || fail "the logins are not what they were"
           [ "$(held)" = "$before" ] || fail "held mail is not what it was"
-          gateway admin verify-audit || fail "the audit log does not verify"
+          [ "$(gateway admin verify-audit)" = "$audit" ] || fail "the audit log is not what it was"
           docker exec deb12 stat -c '%U:%G %a %n' /etc/currawong/key.pem /var/lib/currawong/state.key
           python3 scripts/load-test.py --smtp "$ip:25" --listen 0.0.0.0:2526 --count 100 --at-once 10 \
             || fail "the restored gateway loses mail"

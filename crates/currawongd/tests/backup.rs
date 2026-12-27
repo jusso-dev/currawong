@@ -44,6 +44,9 @@ async fn a_lost_gateway_starts_again_from_its_backup() {
     let published = gateway.command(&records).unwrap();
     assert!(published.contains("s1._domainkey.example.test"));
 
+    let logged = gateway.command(&["admin", "verify-audit"]).unwrap();
+    assert!(!logged.contains(" 0 entries"), "{logged}");
+
     // Mail comes in the whole time.
     let stop = Arc::new(AtomicBool::new(false));
     let (smtp, stopped) = (gateway.smtp, Arc::clone(&stop));
@@ -101,7 +104,7 @@ async fn a_lost_gateway_starts_again_from_its_backup() {
     // The keys open what they sealed, and the log is whole.
     assert_eq!(gateway.command(&records).unwrap(), published);
     let audit = gateway.command(&["admin", "verify-audit"]).unwrap();
-    assert!(audit.contains(" entries"), "{audit}");
+    assert_eq!(audit, logged);
     let twice = gateway.command(&user).unwrap_err();
     assert!(twice.contains("kit@example.test"), "{twice}");
     while gateway.delivered.try_recv().is_ok() {}
