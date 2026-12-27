@@ -3,7 +3,7 @@
 //! half that holds the mailbox; when that is not known, to the on-premises
 //! servers, which route it.
 use super::{header_values, Deliverer};
-use crate::{dns::DnsLookup, hops::received_by, relay::trusted_tenant};
+use crate::{dns::DnsLookup, hops::received_by};
 use async_trait::async_trait;
 use currawong_core::config::Config;
 use currawong_spool::Envelope;
@@ -80,7 +80,9 @@ fn from_exchange_online(cfg: &Config, env: &Envelope, body: &[u8], domain: &str)
     let Some(owner) = owner else {
         return false;
     };
-    let relayed = trusted_tenant(&tenants, env.remote_ip).is_some_and(|t| t.id == owner.id);
+    let relayed = live
+        .trusted_tenant(env.remote_ip)
+        .is_some_and(|t| t.id == owner.id);
     // Set by Exchange Online to the sending organisation's domain. A forged
     // one only sends the mail to the on-premises servers instead.
     let originator = header_values(body, "x-originatororg")

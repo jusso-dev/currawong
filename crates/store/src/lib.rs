@@ -64,10 +64,8 @@ impl StateDb {
             std::fs::create_dir_all(parent)
                 .map_err(|err| StoreError::Other(format!("{}: {err}", parent.display())))?;
         }
-        if !path.exists() {
-            seal::create_private(path)
-                .map_err(|err| StoreError::Other(format!("{}: {err}", path.display())))?;
-        }
+        currawong_core::secret::private_database(path)
+            .map_err(|err| StoreError::Other(err.to_string()))?;
         let conn = Connection::open(path)?;
         // WAL lets the admin UI read while the pipeline writes.
         conn.pragma_update(None, "journal_mode", "WAL")?;

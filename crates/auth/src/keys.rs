@@ -6,7 +6,7 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
-use currawong_core::secret::create_key_file;
+use currawong_core::secret::{create_key_file, private_database};
 use rand::RngCore;
 use rusqlite::{params, Connection};
 use std::{
@@ -136,9 +136,7 @@ impl KeyStore {
         if let Some(parent) = database.parent() {
             fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
-        if !database.exists() {
-            create_private(database)?;
-        }
+        private_database(database).map_err(|err| err.to_string())?;
         let conn = Connection::open(database).map_err(|err| err.to_string())?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS dkim_keys (
@@ -356,20 +354,6 @@ pub fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::from_secs(0))
         .as_secs()
-}
-
-/// Creates an empty file readable only by its owner.
-fn create_private(path: &Path) -> Result<fs::File, String> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options
-        .open(path)
-        .map_err(|err| format!("{}: {err}", path.display()))
 }
 
 fn load_kek(path: &Path, keys_exist: bool) -> Result<Zeroizing<[u8; 32]>, String> {

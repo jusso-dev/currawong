@@ -14,7 +14,6 @@ use currawong_smtp::{
     delivery::route::is_public,
     hops::received_from,
     journal::{unwrap_envelope_journal, JournalItem},
-    relay::trusted_tenant,
     session::JOURNAL_PIPELINE,
 };
 use currawong_spool::{Envelope, Spool, SpoolState};
@@ -188,12 +187,12 @@ fn outside_hop(
     fields: &[(String, String)],
     tenant: Option<&TenantConfig>,
 ) -> Option<(std::net::IpAddr, String)> {
-    let own = tenant.map(std::slice::from_ref).unwrap_or_default();
+    let own = |ip| tenant.is_some_and(|tenant| tenant.trusted_prefix(ip).is_some());
     fields
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("received"))
         .filter_map(|(_, value)| received_from(value))
-        .find(|(ip, _)| is_public(ip) && trusted_tenant(own, *ip).is_none())
+        .find(|(ip, _)| is_public(ip) && !own(*ip))
 }
 
 impl Pipeline {
@@ -204,11 +203,10 @@ impl Pipeline {
         if env.direction == Direction::Outbound || is_journal(env) {
             return Cow::Borrowed(env);
         }
-        let tenants = self.cfg.live().tenants();
-        let Some(tenant) = trusted_tenant(&tenants, env.remote_ip) else {
+        let Some(tenant) = self.cfg.live().trusted_tenant(env.remote_ip) else {
             return Cow::Borrowed(env);
         };
-        match outside_hop(&headers(raw), Some(tenant)) {
+        match outside_hop(&headers(raw), Some(&tenant)) {
             Some((ip, helo)) => {
                 let mut seen = env.clone();
                 seen.remote_ip = ip;

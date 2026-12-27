@@ -58,6 +58,7 @@ type Row = (
 
 impl PolicyStore {
     pub fn open(path: &Path) -> Result<Self, PolicyError> {
+        currawong_core::secret::private_database(path).map_err(db)?;
         Self::migrate(Connection::open(path).map_err(db)?)
     }
 

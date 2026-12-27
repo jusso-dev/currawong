@@ -108,6 +108,7 @@ impl DmarcEventStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
+        currawong_core::secret::private_database(path).map_err(|err| err.to_string())?;
         let conn = Connection::open(path).map_err(|err| err.to_string())?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|err| err.to_string())?;

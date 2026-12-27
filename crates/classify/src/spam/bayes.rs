@@ -86,6 +86,8 @@ pub struct Bayes {
 impl Bayes {
     /// Open or create the store. The directory must already exist.
     pub fn open(path: &Path) -> Result<Self, SpamError> {
+        currawong_core::secret::private_database(path)
+            .map_err(|err| SpamError::Store(err.to_string()))?;
         let mut bayes = Self::init(Connection::open(path)?)?;
         let reader = Connection::open_with_flags(
             path,

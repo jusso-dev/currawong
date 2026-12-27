@@ -364,6 +364,7 @@ fn open(db: &std::path::Path) -> Result<Connection, String> {
     if let Some(parent) = db.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
+    currawong_core::secret::private_database(db).map_err(|err| err.to_string())?;
     let conn = Connection::open(db).map_err(|err| err.to_string())?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS mta_sts_policy (

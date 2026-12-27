@@ -294,11 +294,16 @@ pub struct SenderHistory {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("sender history: {0}")]
-pub struct HistoryError(#[from] rusqlite::Error);
+pub enum HistoryError {
+    #[error("sender history: {0}")]
+    Store(#[from] rusqlite::Error),
+    #[error("sender history: {0}")]
+    File(#[from] std::io::Error),
+}
 
 impl SenderHistory {
     pub fn open(path: &Path) -> Result<Self, HistoryError> {
+        currawong_core::secret::private_database(path)?;
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE

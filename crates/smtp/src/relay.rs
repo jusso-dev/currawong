@@ -3,7 +3,10 @@ use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use currawong_core::config::{LiveHandle, TenantConfig};
+use currawong_core::{
+    config::{LiveHandle, TenantConfig},
+    secret::private_database,
+};
 use dashmap::DashMap;
 use ipnet::IpNet;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -55,28 +58,6 @@ pub struct Tenant {
     pub cidrs: Vec<IpNet>,
 }
 
-/// The tenant whose trusted networks hold `ip`, by the narrowest network, as
-/// [`Relay::tenant_for_ip`] picks it when the message arrives. For the
-/// pipeline, which has the configuration and not the relay. A network that
-/// does not parse matches nothing; `Relay::open` refuses it at startup.
-pub fn trusted_tenant(tenants: &[TenantConfig], ip: IpAddr) -> Option<&TenantConfig> {
-    let ip = ip.to_canonical();
-    let narrowest = |tenant: &TenantConfig| {
-        tenant
-            .trusted_cidrs
-            .iter()
-            .filter_map(|cidr| cidr.parse::<IpNet>().ok())
-            .filter(|net| net.contains(&ip))
-            .map(|net| net.prefix_len())
-            .max()
-    };
-    tenants
-        .iter()
-        .filter_map(|tenant| Some((narrowest(tenant)?, tenant)))
-        .max_by_key(|(prefix, _)| *prefix)
-        .map(|(_, tenant)| tenant)
-}
-
 pub struct Relay {
     tenants: Vec<Tenant>,
     /// Tenants and domains added while running.
@@ -119,6 +100,7 @@ impl Relay {
                 std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
             }
         }
+        private_database(database).map_err(|err| err.to_string())?;
         let conn = Connection::open(database).map_err(|err| err.to_string())?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS relay_credentials (
@@ -177,7 +159,8 @@ impl Relay {
     }
 
     /// The tenant whose trusted network holds `ip`: the longest prefix, and
-    /// the configuration file on a tie. A suspended tenant has none.
+    /// the configuration file on a tie. A suspended tenant has none. Later
+    /// steps ask `LiveView::trusted_tenant`, which has to give the same answer.
     pub fn tenant_for_ip(&self, ip: IpAddr) -> Option<Tenant> {
         let ip = ip.to_canonical();
         let live = self.live.load();
@@ -554,5 +537,67 @@ mod tests {
         }
         relay.record_failure("user:extra".into());
         assert_eq!(relay.failures.len(), MAX_TRACKED, "new keys wait for room");
+    }
+
+    /// Mail is given a tenant when it arrives, and later steps look the tenant
+    /// up again. Two answers would judge one tenant's mail by another's rules.
+    #[test]
+    fn later_steps_find_the_tenant_the_listener_found() {
+        use currawong_core::{
+            config::{LiveTenant, Overlay},
+            Config,
+        };
+        let configured = |id: &str, cidr: &str| TenantConfig {
+            id: id.into(),
+            trusted_cidrs: vec![cidr.into()],
+            ..TenantConfig::default()
+        };
+        let live = |id: &str, net: &str| LiveTenant {
+            id: id.into(),
+            nets: vec![net.parse().unwrap()],
+        };
+        let mut cfg = Config::default();
+        cfg.relay.tenants = vec![
+            configured("file", "192.0.2.0/24"),
+            configured("gone", "198.51.100.0/28"),
+        ];
+        cfg.overlay.set(Overlay {
+            tenants: vec![
+                live("tie", "192.0.2.0/24"),
+                live("narrow", "192.0.2.64/26"),
+                live("wide", "198.51.100.0/24"),
+            ],
+            suspended: vec!["gone".into()],
+            ..Overlay::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let relay = Relay::open(&dir.path().join("relay.sqlite"), &cfg.relay.tenants)
+            .unwrap()
+            .with_live(cfg.overlay.clone());
+        for (ip, expected) in [
+            ("192.0.2.1", Some("file")),
+            ("::ffff:192.0.2.1", Some("file")),
+            ("192.0.2.65", Some("narrow")),
+            ("198.51.100.1", Some("wide")),
+            ("203.0.113.1", None),
+        ] {
+            let ip: IpAddr = ip.parse().unwrap();
+            let arrival = relay.tenant_for_ip(ip).map(|tenant| tenant.id);
+            let later = cfg.live().trusted_tenant(ip).map(|tenant| tenant.id);
+            assert_eq!(arrival.as_deref(), expected, "{ip}");
+            assert_eq!(later, arrival, "{ip}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn password_hashes_are_closed_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.sqlite");
+        let relay = Relay::open(&path, &[]).unwrap();
+        relay.upsert_credential("t", "user", "password").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
     }
 }

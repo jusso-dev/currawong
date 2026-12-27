@@ -177,6 +177,29 @@ impl LiveView<'_> {
         self.tenants().into_iter().find(|tenant| tenant.id == id)
     }
 
+    /// The tenant whose trusted network holds `ip`, as the SMTP listener
+    /// decided when the message arrived: the longest prefix wins, the
+    /// configuration file on a tie, and a suspended tenant has no networks.
+    pub fn trusted_tenant(&self, ip: IpAddr) -> Option<TenantConfig> {
+        let ip = ip.to_canonical();
+        let configured = self
+            .cfg
+            .relay
+            .tenants
+            .iter()
+            .filter(|tenant| !self.suspended(&tenant.id))
+            .filter_map(|tenant| Some((&tenant.id, tenant.trusted_prefix(ip)?)))
+            .max_by_key(|(_, len)| *len);
+        let live = self.overlay.tenant_for_ip(ip);
+        let id = match (configured, live) {
+            (Some((id, len)), Some((_, live_len))) if len >= live_len => id,
+            (_, Some((tenant, _))) => &tenant.id,
+            (Some((id, _)), None) => id,
+            (None, None) => return None,
+        };
+        self.tenant(id)
+    }
+
     /// Whether the tenant's mail is only watched. Set in the configuration
     /// file, never in the admin UI.
     pub fn monitors(&self, tenant: &str) -> bool {
@@ -206,6 +229,20 @@ impl LiveView<'_> {
         out.extend(self.overlay.domains.iter().map(|d| d.domain.clone()));
         out.retain(|domain| self.accepts(domain));
         out
+    }
+}
+
+impl TenantConfig {
+    /// The length of the narrowest trusted network that holds `ip`. A network
+    /// that does not parse matches nothing; the relay refuses it at startup.
+    pub fn trusted_prefix(&self, ip: IpAddr) -> Option<u8> {
+        let ip = ip.to_canonical();
+        self.trusted_cidrs
+            .iter()
+            .filter_map(|cidr| cidr.parse::<IpNet>().ok())
+            .filter(|net| net.contains(&ip))
+            .map(|net| net.prefix_len())
+            .max()
     }
 }
 

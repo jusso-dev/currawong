@@ -132,18 +132,6 @@ impl Sealer {
     }
 }
 
-/// An empty file only its owner can read.
-pub(crate) fn create_private(path: &Path) -> std::io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
-}
-
 const MIGRATIONS: Migrations = &[(
     "secrets/1",
     "CREATE TABLE sealed_secrets (

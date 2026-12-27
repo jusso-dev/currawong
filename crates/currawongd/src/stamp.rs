@@ -28,7 +28,7 @@ use currawong_core::{
     config::TenantConfig, telemetry::SCAN_SKIPPED_TOTAL, TlsRequirement, Verdict,
 };
 use currawong_policy::{canonical_domain, Decision};
-use currawong_smtp::{relay::trusted_tenant, session::JOURNAL_PIPELINE};
+use currawong_smtp::session::JOURNAL_PIPELINE;
 use currawong_spool::{Envelope, Spool};
 use currawong_store::{recipients::normalise, MessageQuery, Scope, Sealer, State};
 use hmac::{Hmac, Mac};
@@ -265,8 +265,7 @@ impl Pipeline {
 
     async fn honour(&self, env: &Envelope, clean: &[u8], stamps: Vec<String>) -> Option<Relayed> {
         let state = self.state.clone()?;
-        let tenants = self.cfg.live().tenants();
-        let tenant = trusted_tenant(&tenants, env.remote_ip)?;
+        let tenant = &self.cfg.live().trusted_tenant(env.remote_ip)?;
         if tenant.monitors() || env.pipeline == JOURNAL_PIPELINE || !all_owned(tenant, &env.rcpt_to)
         {
             return None;

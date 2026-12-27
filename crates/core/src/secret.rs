@@ -32,6 +32,12 @@ pub fn create_key_file(path: &Path, key: &[u8]) -> io::Result<()> {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = new_private_file(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn new_private_file(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -39,9 +45,39 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    options.open(path)
+}
+
+/// Call before SQLite opens the database at `path`. SQLite would create it
+/// readable by every user on the host under the usual umask, and gives its
+/// `-wal` and `-journal` files the same mode. A new database is readable by
+/// its owner only. One that is already there keeps its group's access, which
+/// a backup job may rely on, and loses everybody else's.
+pub fn private_database(path: &Path) -> io::Result<()> {
+    match new_private_file(path) {
+        Ok(_) => return Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(err) => {
+            let message = format!("{}: {err}", path.display());
+            return Err(io::Error::new(err.kind(), message));
+        }
+    }
+    #[cfg(unix)]
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        use std::os::unix::fs::PermissionsExt;
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let Ok(mode) = fs::metadata(&file).map(|meta| meta.permissions().mode()) else {
+            continue;
+        };
+        if mode & 0o007 != 0 {
+            let closed = fs::Permissions::from_mode(mode & 0o770);
+            if let Err(err) = fs::set_permissions(&file, closed) {
+                tracing::warn!(file = %Path::new(&file).display(), %err, "database can be read by every user on this host; chmod o= it");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A value whose `Debug` output and serialised form are always `***`.
@@ -89,7 +125,30 @@ impl<T> std::fmt::Debug for Secret<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_key_file, Secret};
+    use super::{create_key_file, private_database, Secret};
+
+    #[cfg(unix)]
+    #[test]
+    fn databases_are_closed_to_other_users() {
+        use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("new.sqlite");
+        private_database(&new).unwrap();
+        assert_eq!(mode(&new), 0o600);
+        // From an earlier build: the content and the group's access stay.
+        let old = dir.path().join("old.sqlite");
+        let wal = dir.path().join("old.sqlite-wal");
+        for file in [&old, &wal] {
+            fs::write(file, "rows").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        private_database(&old).unwrap();
+        assert_eq!((mode(&old), mode(&wal)), (0o640, 0o640));
+        assert_eq!(fs::read(&old).unwrap(), b"rows");
+        let err = private_database(&dir.path().join("missing/x.sqlite")).unwrap_err();
+        assert!(err.to_string().contains("missing/x.sqlite"), "{err}");
+    }
 
     #[test]
     fn key_files_are_private_whole_and_never_replaced() {
