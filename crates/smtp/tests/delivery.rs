@@ -455,6 +455,40 @@ async fn expired_message_bounces_every_pending_recipient() {
     assert!(dsn.contains("450 busy"), "{dsn}");
 }
 
+/// The gateway was off for a week: what it had accepted is tried before it is
+/// given up.
+#[tokio::test]
+async fn old_mail_that_was_never_tried_gets_one_attempt() {
+    let h = harness().await;
+    let up = sink(Script::ok()).await;
+    let busy = sink(Script::rcpt(|_| b"450 4.2.0 busy\r\n".to_vec())).await;
+    let mut cfg = h.cfg.clone();
+    route(&mut cfg, "example.test", up.addr);
+    route(&mut cfg, "busy.test", busy.addr);
+    let mut env = envelope("sender@outside.test", &["a@example.test", "b@busy.test"]);
+    env.received_at -= time::Duration::days(7);
+    let env = queue(&h.spool, env).await;
+    let deliverer = Deliverer::new(Arc::clone(&h.spool), Arc::new(cfg), Arc::new(MapDns::new()));
+    deliverer.deliver(&env.id).await.unwrap();
+    let status = |env: &Envelope, rcpt: &str| {
+        let found = env.rcpt_status.iter().find(|s| s.address == rcpt);
+        found.unwrap().status.clone()
+    };
+    let after = h.spool.load(&env.id).await.unwrap();
+    assert_eq!(status(&after, "a@example.test"), "delivered");
+    assert_eq!(status(&after, "b@busy.test"), "temp");
+    assert_eq!(dsns(&h.spool).await.len(), 0);
+
+    // The one that failed is given up on the next pass, with the reason.
+    deliverer.deliver(&env.id).await.unwrap();
+    let after = h.spool.load(&env.id).await.unwrap();
+    assert_eq!(status(&after, "b@busy.test"), "bounced");
+    assert_eq!(busy.hits.load(Ordering::SeqCst), 1, "not tried again");
+    let bounces = dsns(&h.spool).await;
+    assert_eq!(bounces.len(), 1);
+    assert!(bounces[0].1.contains("450 4.2.0 busy"), "{}", bounces[0].1);
+}
+
 #[tokio::test]
 async fn dsn_is_not_duplicated_after_a_crash() {
     let h = harness().await;

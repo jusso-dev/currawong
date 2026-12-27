@@ -309,24 +309,26 @@ impl<D: DnsLookup> Deliverer<D> {
         }
         let max_age = Duration::from_secs(self.cfg.delivery.max_age_days.saturating_mul(86_400));
         let age = self.clock.now() - env.received_at;
-        let expired = age > time::Duration::try_from(max_age).unwrap_or(time::Duration::days(5));
         let mut outcome = DeliveryOutcome::Delivered;
-        if expired {
-            for rcpt in &pending {
-                let last = env
-                    .rcpt_status
-                    .iter()
-                    .find(|status| &status.address == rcpt)
-                    .map(|status| status.detail.clone())
-                    .filter(|detail| !detail.is_empty())
-                    .unwrap_or_else(|| "none".into());
+        if age > time::Duration::try_from(max_age).unwrap_or(time::Duration::days(5)) {
+            // Only what has failed before. Mail that sat here while the gateway
+            // was off gets its one attempt, however old it is.
+            let failed: Vec<RcptStatus> = env
+                .rcpt_status
+                .iter()
+                .filter(|status| status.status == TEMP && pending.contains(&status.address))
+                .cloned()
+                .collect();
+            for status in failed {
                 let detail = format!(
-                    "5.4.7 message expired after {} days; last error: {last}",
-                    self.cfg.delivery.max_age_days
+                    "5.4.7 message expired after {} days; last error: {}",
+                    self.cfg.delivery.max_age_days, status.detail
                 );
-                set_status(&mut env, rcpt, PERM, &detail);
+                set_status(&mut env, &status.address, PERM, &detail);
+                pending.retain(|rcpt| *rcpt != status.address);
             }
-        } else if !pending.is_empty() {
+        }
+        if !pending.is_empty() {
             let message = outbound(&env, &body, &self.cfg.gateway.hostname);
             let deadline = Instant::now() + DELIVER_TIMEOUT;
             let mut groups = Vec::new();
