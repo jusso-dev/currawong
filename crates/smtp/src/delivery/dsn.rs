@@ -44,6 +44,8 @@ pub fn build_dsn(
         .from(("Mail Delivery Subsystem", daemon.as_str()))
         .to(env.mail_from.as_str())
         .subject("Delivery Status Notification (Failure)")
+        // Else it names this machine, which is nobody's business outside.
+        .message_id(format!("{}@{hostname}", ulid::Ulid::new()))
         .header("Auto-Submitted", Text::new("auto-generated"))
         .header("X-Currawong-DSN", Text::new("1"))
         .body(MimePart::new(
@@ -150,5 +152,30 @@ mod tests {
         assert_eq!(status_code("452 too many"), "4.0.0");
         assert_eq!(status_code("4.4.7 message expired"), "4.4.7");
         assert_eq!(status_code("connect refused"), "5.0.0");
+    }
+
+    /// Bounces go to strangers too.
+    #[test]
+    fn a_bounce_names_the_gateway_and_not_the_machine() {
+        let env: Envelope = serde_json::from_value(serde_json::json!({
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "tenant_id": null, "mail_from": "a@outside.test",
+            "rcpt_to": ["b@example.test"], "received_at": "2026-12-27T10:00:00Z",
+            "remote_ip": "192.0.2.1", "helo": "h", "attempts": 1, "next_attempt_at": null,
+            "state": "incoming",
+        }))
+        .unwrap();
+        let failed = RcptStatus {
+            address: "b@example.test".into(),
+            status: "perm".into(),
+            detail: "550 5.1.1 unknown".into(),
+        };
+        let raw = build_dsn("gw.example.test", &env, b"Subject: x\r\n\r\n", &[failed]);
+        let text = String::from_utf8(raw).unwrap();
+        let ids: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("Message-ID: "))
+            .collect();
+        assert_eq!(ids.len(), 1, "{text}");
+        assert!(ids[0].ends_with("@gw.example.test>"), "{ids:?}");
     }
 }

@@ -69,6 +69,12 @@ DLP scanned, DKIM signed with the tenant's active key, and delivered by
 Currawong. Mail from any other address that is not for an accepted domain is
 refused as relaying.
 
+The envelope sender of outbound mail has to be in one of the tenant's domains,
+or empty, as it is for bounces and automatic replies. Exchange may redirect a
+mailbox to an outside address and keep the original sender. That is refused
+with `550 5.7.1 sender domain is not owned by this tenant`, and the gateway's
+log says so. Otherwise a compromised server inside could send as anybody.
+
 If the tenant prefers SMTP AUTH (the Send connector authenticates on 587),
 create a login for it instead of listing the addresses, and tick "Exchange
 signs in to send outbound mail" in the wizard:
