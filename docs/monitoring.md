@@ -41,6 +41,12 @@ Metrics never carry an address, a subject or message content. The Exchange and f
 | `currawong_feed_*` | See [threat-feeds.md](integrations/threat-feeds.md) |
 | `currawong_exchange_*` | See [exchange-onprem.md](integrations/exchange-onprem.md) |
 
+## Refused mail
+
+Mail that is refused during the SMTP session is not in the message log, because the gateway never took it. The log has a line for each refused MAIL, RCPT and DATA command, with the message `mail refused` and the fields `ip`, `helo`, `mail_from`, `first_rcpt` (the first recipient so far), `command` and `reply`. Look there when somebody asks why a sender's mail did not arrive or came late: greylisting shows as a 451. A connection turned away before the greeting, by a blocklist or a rate limit, has the message `connection refused`. At most 20 refusals are logged for one connection.
+
+## Alerts
+
 Worth an alert:
 
 - `/readyz` answering 503 for more than a few minutes.

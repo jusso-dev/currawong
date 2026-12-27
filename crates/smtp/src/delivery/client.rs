@@ -562,7 +562,6 @@ pub fn valid_path(addr: &str) -> bool {
         return false;
     };
     !local.is_empty()
-        && local.len() <= 64
         && !domain.is_empty()
         && domain.len() <= 255
         && addr.len() <= 256
@@ -655,7 +654,8 @@ mod tests {
         assert!(!valid_path("a@b.test>\r\nRCPT TO:<c@d.test"));
         assert!(!valid_path("a b@example.test"));
         assert!(!valid_path("nobody"));
-        assert!(!valid_path(&format!("{}@example.test", "a".repeat(65))));
+        assert!(valid_path(&format!("{}@example.test", "a".repeat(100))));
+        assert!(!valid_path(&format!("{}@example.test", "a".repeat(250))));
     }
 
     #[test]

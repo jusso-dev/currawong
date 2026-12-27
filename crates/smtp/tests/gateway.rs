@@ -195,10 +195,10 @@ async fn session_strips_forged_authentication_results_before_spooling() {
 }
 
 #[tokio::test]
-async fn session_1001_byte_line_is_500() {
+async fn session_overlong_command_is_500() {
     let h = await_harness().await;
     let ctx = context(&h, ListenerRole::Inbound, None, Arc::new(Relay::empty()));
-    let long = "A".repeat(1001);
+    let long = "A".repeat(12_287);
     let transcript = talk(ctx, peer([203, 0, 113, 11]), &[&long]).await;
     assert!(
         transcript.contains("500 5.5.2 line too long"),

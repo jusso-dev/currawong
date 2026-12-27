@@ -40,6 +40,12 @@ pub const JOURNAL_PIPELINE: &str = "journal";
 
 /// Failed AUTH attempts allowed on one connection before it is closed.
 const MAX_AUTH_FAILURES: u32 = 3;
+/// Refused MAIL, RCPT and DATA commands logged for one connection. Somebody
+/// trying out addresses must not be able to fill the disk.
+const MAX_LOGGED_REFUSALS: u32 = 20;
+/// Longest command line, with its CRLF. RFC 4954 section 4 sets it for AUTH,
+/// which needs the most.
+const MAX_COMMAND_LINE: usize = 12_288;
 /// Consecutive syntax or bare-LF errors before a session is closed.
 const MAX_COMMAND_ERRORS: u32 = 20;
 /// Maximum bytes kept in memory for a single `Authentication-Results` header
@@ -92,7 +98,8 @@ struct Conn {
     reader: BufReader<ReadHalf<BoxIo>>,
     writer: WriteHalf<BoxIo>,
     io_timeout: Duration,
-    max_line: usize,
+    /// The last reply, when it was a refusal (4xx or 5xx).
+    refusal: Option<String>,
 }
 
 impl Conn {
@@ -102,7 +109,7 @@ impl Conn {
             reader: BufReader::new(read),
             writer,
             io_timeout: Duration::from_secs(limits.smtp_command_timeout_secs),
-            max_line: limits.max_line_bytes,
+            refusal: None,
         }
     }
 
@@ -116,6 +123,7 @@ impl Conn {
         if !line.ends_with("\r\n") {
             bytes.extend_from_slice(b"\r\n");
         }
+        self.refusal = line.starts_with(['4', '5']).then(|| line.trim_end().into());
         let writer = &mut self.writer;
         timeout(self.io_timeout, async {
             writer.write_all(&bytes).await?;
@@ -125,8 +133,8 @@ impl Conn {
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "reply write timed out"))?
     }
 
-    async fn line(&mut self) -> io::Result<Line> {
-        timeout(self.io_timeout, read_line(&mut self.reader, self.max_line))
+    async fn line(&mut self, max: usize) -> io::Result<Line> {
+        timeout(self.io_timeout, read_line(&mut self.reader, max))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "command timeout"))?
     }
@@ -145,6 +153,7 @@ struct Session<'a> {
     sasl_done: bool,
     auth_failures: u32,
     command_errors: u32,
+    logged_refusals: u32,
     tls_info: Option<(String, String)>,
     helo: String,
     tx: Transaction,
@@ -176,6 +185,7 @@ pub async fn run_session(
         sasl_done: false,
         auth_failures: 0,
         command_errors: 0,
+        logged_refusals: 0,
         tls_info,
         helo: String::new(),
         tx: empty_tx(),
@@ -214,6 +224,7 @@ impl Session<'_> {
                 })
                 .await;
             if let Some(line) = check_reply(&early) {
+                tracing::info!(ip = %self.ip, reply = %line.trim_end(), "connection refused");
                 let _ = conn.reply(&line).await;
                 metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
                 return Ok(Flow::Close);
@@ -236,10 +247,10 @@ impl Session<'_> {
             let next = if idle {
                 tokio::select! {
                     _ = self.shutdown.cancelled() => None,
-                    line = conn.line() => Some(line),
+                    line = conn.line(MAX_COMMAND_LINE) => Some(line),
                 }
             } else {
-                Some(conn.line().await)
+                Some(conn.line(MAX_COMMAND_LINE).await)
             };
             let Some(next) = next else {
                 let _ = conn.reply("421 4.3.2 service shutting down").await;
@@ -281,10 +292,41 @@ impl Session<'_> {
                 }
                 continue;
             }
-            match self.command(conn, &line).await? {
+            let sender = self.tx.mail_from.clone();
+            let first = self.tx.rcpts.first().cloned().unwrap_or_default();
+            conn.refusal = None;
+            let flow = self.command(conn, &line).await;
+            if let Some(reply) = conn.refusal.take() {
+                self.log_refusal(&line, &sender, &first, &reply);
+            }
+            match flow? {
                 Flow::Continue => {}
                 other => return Ok(other),
             }
+        }
+    }
+
+    /// Why somebody's mail did not arrive is asked for days later, and mail
+    /// that is refused here is in no other record.
+    fn log_refusal(&mut self, line: &[u8], sender: &str, first: &str, reply: &str) {
+        let verb = line.get(..4).unwrap_or_default();
+        let mail = [&b"MAIL"[..], b"RCPT", b"DATA"];
+        // Any other line can hold a password.
+        if !mail.iter().any(|known| verb.eq_ignore_ascii_case(known)) {
+            return;
+        }
+        self.logged_refusals += 1;
+        if self.logged_refusals > MAX_LOGGED_REFUSALS {
+            return;
+        }
+        // Two paths' worth: the rest of a longer line is of no use to anybody.
+        let command = String::from_utf8_lossy(&line[..line.len().min(512)]);
+        tracing::info!(
+            ip = %self.ip, helo = %self.helo, mail_from = sender, first_rcpt = first,
+            command = %command.trim_end(), reply, "mail refused"
+        );
+        if self.logged_refusals == MAX_LOGGED_REFUSALS {
+            tracing::info!(ip = %self.ip, "more refusals on this connection are not logged");
         }
     }
 
@@ -755,6 +797,7 @@ impl Session<'_> {
         conn.reply("354 start mail input; end with <CRLF>.<CRLF>")
             .await?;
         let max_bytes = self.limits.max_message_bytes as usize;
+        let max_line = self.limits.max_line_bytes;
         // After the limit is hit the rest is read and thrown away, but only
         // up to another message's worth; then the connection is dropped.
         let drain_limit = max_bytes.max(1024 * 1024);
@@ -773,7 +816,7 @@ impl Session<'_> {
         let mut header_field = HeaderField::None;
         let mut hops = HopCounter::new(&self.ctx.cfg.gateway.hostname);
         loop {
-            let Ok(next) = tokio::time::timeout_at(deadline, conn.line()).await else {
+            let Ok(next) = tokio::time::timeout_at(deadline, conn.line(max_line)).await else {
                 metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
                 let _ = conn
                     .reply("421 4.4.2 DATA took too long, closing connection")
@@ -791,7 +834,7 @@ impl Session<'_> {
                 Ok(Line::Eof) => return Ok(Flow::Close),
                 Err(err) => return timed_out(conn, err).await,
             };
-            match unstuff(&line, size, self.limits.max_line_bytes, max_bytes) {
+            match unstuff(&line, size, max_line, max_bytes) {
                 Ok(None) => break,
                 Ok(Some(_)) | Err(LineDecision::TooLarge) if too_large => {
                     drained += line.len() + 2;
@@ -939,12 +982,12 @@ fn free_bytes(_path: &std::path::Path) -> Option<u64> {
     None
 }
 
-/// A bare CR or LF in DATA ends the session: reading on would let the rest
-/// of the stream be taken as commands (SMTP smuggling).
 fn count_login(result: &'static str) {
     metrics::counter!(SMTP_LOGINS_TOTAL, "result" => result).increment(1);
 }
 
+/// A bare CR or LF in DATA ends the session: reading on would let the rest
+/// of the stream be taken as commands (SMTP smuggling).
 async fn refuse_bare_newline(conn: &mut Conn) -> io::Result<Flow> {
     metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
     let _ = conn

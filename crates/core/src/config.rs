@@ -1286,7 +1286,7 @@ impl Default for LimitsConfig {
             max_recipients: 100,
             smtp_command_timeout_secs: 300,
             max_connections: 1000,
-            max_line_bytes: 1000,
+            max_line_bytes: 131_072,
             max_connections_per_ip: 20,
             tls_handshake_timeout_secs: 30,
             data_timeout_secs: 600,

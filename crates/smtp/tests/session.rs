@@ -281,9 +281,10 @@ async fn session_bare_lf_smuggling_is_refused_and_nothing_is_spooled() {
 
 #[tokio::test]
 async fn session_line_limits_count_the_crlf() {
-    let h = harness().await;
+    let mut h = harness().await;
+    h.cfg.limits.max_line_bytes = 1000;
     let (mut c, _, _) = start(h.ctx(ListenerRole::Inbound), peer([203, 0, 113, 13])).await;
-    let long = "A".repeat(1001);
+    let long = "A".repeat(12_287);
     assert_eq!(c.cmd(&long).await, "500 5.5.2 line too long\r\n");
     assert!(c.closed().await);
 
@@ -295,6 +296,21 @@ async fn session_line_limits_count_the_crlf() {
     assert!(c.closed().await);
     assert!(h.incoming().await.is_empty());
     assert!(h.incoming_files().is_empty(), "{:?}", h.incoming_files());
+}
+
+/// Newsletters and reports often come as one long line. It is not what the RFC
+/// asks of a sender, and refusing it loses the mail.
+#[tokio::test]
+async fn session_long_lines_are_taken_as_they_are() {
+    let h = harness().await;
+    let (mut c, _, _) = start(h.ctx(ListenerRole::Inbound), peer([203, 0, 113, 14])).await;
+    begin_transaction(&mut c).await;
+    let line = "<td>".repeat(20_000);
+    let reply = c.cmd(&format!("Subject: s\r\n\r\n{line}\r\n.")).await;
+    assert!(reply.starts_with("250"), "{reply}");
+    let stored = h.incoming().await;
+    let body = h.spool.read_body(&stored[0].id).await.unwrap();
+    assert!(String::from_utf8(body).unwrap().contains(&line));
 }
 
 #[tokio::test]

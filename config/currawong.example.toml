@@ -17,7 +17,9 @@ listen = "127.0.0.1:9090"
 # limits.smtp_command_timeout_secs: idle timeout between SMTP commands, and
 # the longest a reply write may block on a client that is not reading.
 # limits.max_connections: process-wide connection cap.
-# limits.max_line_bytes: RFC 5321 line limit, including the CRLF (1000 allows 998 octets).
+# limits.max_line_bytes: longest line of a message, including the CRLF. RFC 5321
+# lets a sender write 1000, and many write more: one line of HTML can be a whole
+# newsletter. At 1000 their mail is refused. Each connection can hold one line.
 # limits.max_connections_per_ip: per-address connection cap, shared by all listeners.
 # limits.tls_handshake_timeout_secs: implicit TLS and STARTTLS handshake deadline.
 # limits.data_timeout_secs: deadline for a whole DATA transfer (slow-drip clients).
@@ -27,7 +29,7 @@ max_message_bytes = 52428800
 max_recipients = 100
 smtp_command_timeout_secs = 300
 max_connections = 1000
-max_line_bytes = 1000
+max_line_bytes = 131072
 max_connections_per_ip = 20
 tls_handshake_timeout_secs = 30
 data_timeout_secs = 600

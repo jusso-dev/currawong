@@ -28,8 +28,9 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyCode;
 
-/// RFC 5321 section 4.5.3.1 size limits, in octets.
-const MAX_LOCAL_PART: usize = 64;
+/// RFC 5321 section 4.5.3.1 size limits, in octets. They are the least that a
+/// server must take. The one for the local part, 64, is not enforced: bulk
+/// senders put the recipient's whole address in their own, and go past it.
 const MAX_DOMAIN: usize = 255;
 const MAX_PATH: usize = 256;
 
@@ -199,7 +200,7 @@ pub fn valid_helo(arg: &str) -> bool {
 /// dot on the domain removed. Source routes are refused.
 fn mailbox(address: &str) -> Result<String, ReplyCode> {
     let (local, domain) = address.rsplit_once('@').ok_or(ReplyCode)?;
-    if local.is_empty() || local.len() > MAX_LOCAL_PART {
+    if local.is_empty() {
         return Err(ReplyCode);
     }
     if let Some(body) = local.strip_prefix('"') {
@@ -330,6 +331,11 @@ mod tests {
             ("MAIL FROM:<postmaster>", "postmaster"),
             ("MAIL FROM:<a@example.test.>", "a@example.test"),
             ("RCPT TO:<a@[IPv6:2001:db8::1]>", "a@[IPv6:2001:db8::1]"),
+            // 73 octets before the `@`, as bulk senders write their own.
+            (
+                "MAIL FROM:<bounces+1234567-ab12-alexandria.featherstonehaugh=infrastructure.example@em.example.test>",
+                "bounces+1234567-ab12-alexandria.featherstonehaugh=infrastructure.example@em.example.test",
+            ),
         ];
         for (line, want) in cases {
             assert_eq!(path(line).as_deref(), Some(want), "{line}");
@@ -382,10 +388,8 @@ mod tests {
                 String::from_utf8_lossy(line)
             );
         }
-        let long_local = format!("RCPT TO:<{}@b.test>", "a".repeat(65));
-        assert!(parse_command(long_local.as_bytes()).is_err());
-        let ok_local = format!("RCPT TO:<{}@b.test>", "a".repeat(64));
-        assert!(parse_command(ok_local.as_bytes()).is_ok());
+        let long_path = format!("RCPT TO:<{}@b.test>", "a".repeat(MAX_PATH - 6));
+        assert!(parse_command(long_path.as_bytes()).is_err());
         let label = "d".repeat(63);
         let long_domain = format!("RCPT TO:<a@{label}.{label}.{label}.{label}.test>");
         assert!(parse_command(long_domain.as_bytes()).is_err());
