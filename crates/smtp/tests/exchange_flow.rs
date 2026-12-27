@@ -182,6 +182,22 @@ impl export::Exporter for Capture {
     }
 }
 
+/// Exchange sends its bounces and out-of-office replies from the null sender,
+/// mostly to people outside.
+#[tokio::test]
+async fn a_tenants_own_server_sends_bounces_and_automatic_replies_out() {
+    let h = harness(|_| {}).await;
+    let commands = ["MAIL FROM:<>", "RCPT TO:<a@outside.test>", "DATA"];
+    let answer = h.last(plain(EXCHANGE), &commands, RAW).await;
+    assert!(answer.starts_with("250"), "{answer}");
+    let (env, _) = h.take().await;
+    assert_eq!(env.mail_from, "");
+    assert_eq!(env.tenant_id.as_deref(), Some("agency"));
+    assert_eq!(env.direction, Direction::Outbound);
+    let replies = h.talk(plain(STRANGER), &commands[..2], RAW).await;
+    assert!(replies[1].starts_with("550 5.7.1 Relaying"), "{replies:?}");
+}
+
 /// Exchange cannot place the recipient and sends the message back each time.
 /// Its own `Received` field names the gateway too, and must not count.
 #[tokio::test]

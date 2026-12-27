@@ -616,8 +616,15 @@ impl Session<'_> {
         let local = self.ctx.cfg.live().accepts(domain);
         if !local {
             let allowed = self.auth.as_ref().is_some_and(|context| {
-                command::domain_of(&self.tx.mail_from)
-                    .is_some_and(|from| self.ctx.relay.owns_domain(&context.tenant_id, from))
+                match command::domain_of(&self.tx.mail_from) {
+                    Some(from) => self.ctx.relay.owns_domain(&context.tenant_id, from),
+                    // Bounces and automatic replies have no sender. MAIL FROM
+                    // refuses that to a login that is not a mail server's.
+                    None => {
+                        self.tx.mail_from.is_empty()
+                            && !self.ctx.cfg.live().suspended(&context.tenant_id)
+                    }
+                }
             });
             if !allowed {
                 conn.reply("550 5.7.1 Relaying denied").await?;
