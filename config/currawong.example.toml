@@ -373,7 +373,8 @@ retention_days = 7
 # classify.allowed_domains: never flagged as lookalikes (partners or vendors
 # whose names resemble a tenant's). Brand siblings are `!domain` entries in
 # the brand list.
-# --check-config opens the Bayes store when its directory exists.
+# --check-config checks that an existing Bayes store can be read. It creates
+# no files, so it is safe to run as root.
 [classify]
 enabled = true
 bayes_database = "/var/lib/currawong/bayes.sqlite"

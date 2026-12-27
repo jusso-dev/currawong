@@ -5,7 +5,7 @@
 use rcgen::generate_simple_self_signed;
 use std::{
     net::{SocketAddr, TcpListener as StdListener},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
@@ -204,9 +204,9 @@ fn logs(root: &Path) -> String {
     std::fs::read_to_string(root.join("currawongd.log")).unwrap_or_default()
 }
 
-/// Start the real binary with one implicit TLS listener on `smtps`, its state
-/// under `root`, and wait for the first session.
-async fn start(root: &Path, smtps: SocketAddr, metrics: SocketAddr) -> (Daemon, Session) {
+/// A configuration with one implicit TLS listener on `smtps` and every state
+/// file under `root/state`, which is created.
+fn write_config(root: &Path, smtps: SocketAddr, metrics: SocketAddr, classify: bool) -> PathBuf {
     let state = root.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let s = |name: &str| state.join(name).display().to_string();
@@ -248,7 +248,7 @@ database = "{dkim}"
 kek_path = "{kek}"
 
 [classify]
-enabled = false
+enabled = {classify}
 bayes_database = "{bayes}"
 history_database = "{history}"
 
@@ -272,6 +272,12 @@ key_path = "{state_key}"
     );
     let config_path = root.join("currawong.toml");
     std::fs::write(&config_path, config).unwrap();
+    config_path
+}
+
+/// Start the real binary and wait for the first session.
+async fn start(root: &Path, smtps: SocketAddr, metrics: SocketAddr) -> (Daemon, Session) {
+    let config_path = write_config(root, smtps, metrics, false);
     let log = std::fs::File::create(root.join("currawongd.log")).unwrap();
     let mut daemon = Daemon(
         Command::new(env!("CARGO_BIN_EXE_currawongd"))
@@ -299,6 +305,30 @@ key_path = "{state_key}"
 
 fn free_addr() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], free_port()))
+}
+
+/// The setup wizard runs the check as root. A file it left behind would belong
+/// to root, and the gateway, which does not run as root, could not open it.
+#[test]
+fn checking_the_configuration_creates_no_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let config = write_config(root, free_addr(), free_addr(), true);
+    let output = Command::new(env!("CARGO_BIN_EXE_currawongd"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--check-config")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    let mut left: Vec<_> = std::fs::read_dir(root.join("state"))
+        .unwrap()
+        .chain(std::fs::read_dir(root).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["currawong.toml", "state"]);
 }
 
 #[tokio::test]

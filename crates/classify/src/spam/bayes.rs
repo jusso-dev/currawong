@@ -10,7 +10,7 @@ use super::SpamError;
 use crate::message::{address_domain, url_host, MessageView};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, path::Path, sync::Mutex};
+use std::{collections::HashSet, io::Read, path::Path, sync::Mutex};
 
 /// Header, sender and URL tokens come first, then body words in order.
 /// The body is already capped by `MessageView`, so this is a backstop.
@@ -83,7 +83,36 @@ pub struct Bayes {
     trained_ttl_secs: i64,
 }
 
+const SQLITE_HEADER: &[u8] = b"SQLite format 3\0";
+
 impl Bayes {
+    /// Whether the store at `path` can be read, without creating or changing
+    /// anything. A missing one is fine: [`Self::open`] makes it. Not for a
+    /// process that has the store open, since closing the file here would
+    /// release SQLite's locks on it.
+    pub fn check(path: &Path) -> Result<(), SpamError> {
+        let problem = |what: String| SpamError::Store(format!("{}: {what}", path.display()));
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                return Err(problem(format!(
+                    "{err}; it has to belong to the user that currawongd runs as"
+                )))
+            }
+        };
+        let mut start = Vec::new();
+        file.take(SQLITE_HEADER.len() as u64)
+            .read_to_end(&mut start)
+            .map_err(|err| problem(err.to_string()))?;
+        // SQLite takes an empty file as a database with nothing in it.
+        if start.is_empty() || start == SQLITE_HEADER {
+            Ok(())
+        } else {
+            Err(problem("not a SQLite database".into()))
+        }
+    }
+
     /// Open or create the store. The directory must already exist.
     pub fn open(path: &Path) -> Result<Self, SpamError> {
         currawong_core::secret::private_database(path)

@@ -409,3 +409,26 @@ fn spam_body_rules_match_html_only_and_padded_body_tail() {
         padded_report.rules_hit
     );
 }
+
+#[test]
+fn spam_store_check_reads_an_existing_store_and_creates_none() {
+    use currawong_classify::spam::Bayes;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bayes.sqlite");
+    let mut cfg = currawong_core::Config::default().classify;
+    cfg.bayes_database = path.clone();
+    cfg.history_database = dir.path().join("history.sqlite");
+    currawong_classify::check_config(&cfg).unwrap();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    drop(Bayes::open(&path).unwrap());
+    currawong_classify::check_config(&cfg).unwrap();
+    std::fs::write(&path, b"").unwrap();
+    currawong_classify::check_config(&cfg).unwrap();
+    std::fs::write(&path, b"not a database at all").unwrap();
+    let err = currawong_classify::check_config(&cfg).unwrap_err();
+    assert!(
+        err.to_string().contains("bayes.sqlite: not a SQLite"),
+        "{err}"
+    );
+}

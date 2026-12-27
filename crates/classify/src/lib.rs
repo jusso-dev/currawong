@@ -338,16 +338,15 @@ impl Classifier {
     }
 }
 
-/// Load the configured rules and brand list, and open the Bayes store when
-/// its directory exists, for `--check-config`.
+/// Load the configured rules and brand list, and look at the Bayes store when
+/// there is one, for `--check-config`. Creates nothing: setup runs the check
+/// as root, and the gateway cannot use a file that belongs to root.
 pub fn check_config(cfg: &ClassifyConfig) -> Result<(), ClassifyError> {
     load(cfg)?;
     if let Some(path) = &cfg.directory_csv {
         CsvDirectory::load(path).map_err(|err| ClassifyError::Directory(err.to_string()))?;
     }
-    if cfg.bayes_database.parent().is_some_and(|dir| dir.is_dir()) {
-        Bayes::open(&cfg.bayes_database)?;
-    }
+    Bayes::check(&cfg.bayes_database)?;
     Ok(())
 }
 
