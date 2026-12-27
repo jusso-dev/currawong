@@ -80,7 +80,8 @@ pub(crate) async fn process(
             &recipients,
             verdict,
         )
-        .with_monitor(true);
+        .with_monitor(true)
+        .with_classification(report.marking.as_ref().and_then(|m| m.classification));
         record_verdict(pipeline, &event, &observed, original, score).await;
         emit(event);
         if *verdict == Verdict::Deliver {
@@ -117,6 +118,7 @@ async fn unreadable(
             verdict: "unreadable".into(),
             reason: Some(reason.to_string()),
             monitor: true,
+            classification: None,
         },
     );
     record_verdict(pipeline, &event, &env, raw, None).await;

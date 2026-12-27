@@ -1,5 +1,5 @@
 //! The `currawong.event.v1` event schema. Field meanings are in `docs/events.md`.
-use currawong_core::{Direction, MessageId, Verdict};
+use currawong_core::{report::Classification, Direction, MessageId, Verdict};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -36,6 +36,10 @@ pub enum EventKind {
         /// The verdict was recorded and not applied (monitor mode).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         monitor: bool,
+        /// The highest protective marking in the header or subject, as the
+        /// standard writes it after `SEC=`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        classification: Option<String>,
     },
     UrlClick {
         message_id: String,
@@ -138,6 +142,7 @@ impl Event {
                 verdict: name.into(),
                 reason,
                 monitor: false,
+                classification: None,
             },
         )
     }
@@ -146,6 +151,14 @@ impl Event {
     pub fn with_monitor(mut self, on: bool) -> Self {
         if let EventKind::MessageVerdict { monitor, .. } = &mut self.kind {
             *monitor = on;
+        }
+        self
+    }
+
+    /// Say how the message was marked. Nothing is added when it was not.
+    pub fn with_classification(mut self, found: Option<Classification>) -> Self {
+        if let EventKind::MessageVerdict { classification, .. } = &mut self.kind {
+            *classification = found.map(|level| level.as_str().to_string());
         }
         self
     }
@@ -233,6 +246,7 @@ pub(crate) mod tests {
                     verdict: "quarantine".into(),
                     reason: Some("malware=Eicar|Test\\Sig a=b\nnext".into()),
                     monitor: false,
+                    classification: None,
                 },
             ),
             mk(
@@ -350,7 +364,10 @@ pub(crate) mod tests {
         assert_eq!(json["reason"], "dlp");
         // Additive: absent unless the verdict was only recorded.
         assert!(json.get("monitor").is_none());
+        assert!(json.get("classification").is_none());
+        let event = event.with_classification(Some(Classification::OfficialSensitive));
         let json = serde_json::to_value(event.with_monitor(true)).unwrap();
+        assert_eq!(json["classification"], "OFFICIAL:Sensitive");
         assert_eq!(json["monitor"], true);
         assert_eq!(json["verdict"], "reject");
         assert!(json.get("tenant_id").is_none());

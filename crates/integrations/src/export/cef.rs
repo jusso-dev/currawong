@@ -51,6 +51,7 @@ fn extension(event: &Event) -> (&'static str, Vec<(&'static str, String)>) {
             verdict,
             reason,
             monitor,
+            classification,
         } => {
             message(&mut ext, message_id);
             // `act` is what the device did, so a rule that counts blocked
@@ -66,6 +67,10 @@ fn extension(event: &Event) -> (&'static str, Vec<(&'static str, String)>) {
             ext.push(("duser", rcpt_to.join(",")));
             let dir = if direction == "outbound" { "1" } else { "0" };
             ext.push(("deviceDirection", dir.into()));
+            if let Some(level) = classification {
+                ext.push(("cs6Label", "classification".into()));
+                ext.push(("cs6", level.clone()));
+            }
             if let Some(reason) = reason {
                 ext.push(("reason", reason.clone()));
             }
@@ -223,6 +228,7 @@ pub fn value_escape(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::export::event::tests::samples;
+    use currawong_core::report::Classification;
     use std::path::PathBuf;
 
     fn golden_dir() -> PathBuf {
@@ -251,6 +257,16 @@ mod tests {
             "{line}"
         );
         assert!(!line.contains("act=quarantine"), "{line}");
+    }
+
+    #[test]
+    fn cef_names_the_protective_marking() {
+        let event = samples().remove(0);
+        let line = format(&event.with_classification(Some(Classification::Protected)));
+        assert!(
+            line.contains(" cs6Label=classification cs6=PROTECTED "),
+            "{line}"
+        );
     }
 
     #[test]

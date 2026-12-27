@@ -51,6 +51,9 @@ not reflected yet (see `docs/VALIDATION.md`).
   `pspf.access.legal-privilege`) for policies on caveats and markers.
 - Policy conditions: `{ marking = "PROTECTED" }` (exact), `{ marking_at_least =
   "PROTECTED" }` (that level or higher) and `{ not = { ... } }`.
+- The effective classification goes to your SIEM in the `classification` field
+  of each verdict ([events.md](events.md)), so a search for PROTECTED mail sent
+  outside needs no policy of its own.
 
 ## Government pack
 

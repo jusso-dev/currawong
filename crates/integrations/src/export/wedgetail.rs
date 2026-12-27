@@ -233,7 +233,7 @@ fn ocsf_severity(cef: u8) -> u8 {
 mod tests {
     use super::*;
     use crate::export::{event::tests::samples, testutil};
-    use currawong_core::config::ResidencyConfig;
+    use currawong_core::{config::ResidencyConfig, report::Classification};
 
     fn guard() -> Arc<ResidencyGuard> {
         Arc::new(ResidencyGuard::from_config(&ResidencyConfig::default()).unwrap())
@@ -250,6 +250,13 @@ mod tests {
         assert_eq!(value["email"]["from"], "billing@example.net");
         assert_eq!(value["metadata"]["version"], OCSF_VERSION);
         assert_eq!(value["unmapped"]["currawong"]["type"], "message_verdict");
+        let marked = samples()
+            .remove(0)
+            .with_classification(Some(Classification::Protected));
+        assert_eq!(
+            ocsf(&marked)["unmapped"]["currawong"]["classification"],
+            "PROTECTED"
+        );
         let watched = ocsf(&samples().remove(0).with_monitor(true));
         assert_eq!(watched["disposition_id"], 17);
         assert_eq!(watched["unmapped"]["currawong"]["verdict"], "quarantine");

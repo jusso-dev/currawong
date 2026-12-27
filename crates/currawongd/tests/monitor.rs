@@ -410,6 +410,24 @@ async fn monitored_tenant_gets_its_mail_unchanged_whatever_the_verdict() {
     assert!(gw.all().await.iter().all(|env| !env.mail_from.is_empty()));
 }
 
+/// A SIEM can find marked mail, watched or not, without reading it.
+#[tokio::test]
+async fn verdict_events_carry_the_protective_marking() {
+    let mut gw = gateway(|_, _| {}).await;
+    let plain = String::from_utf8(PLAIN.to_vec()).unwrap();
+    let header = format!("X-Protective-Marking: VER=2018.6, NS=gov.au, SEC=PROTECTED\r\n{plain}");
+    for (raw, want) in [(header, Some("PROTECTED")), (plain, None)] {
+        for to in ["sam@agency.example", "pat@globex.example"] {
+            let env = gw.send(envelope(&[to]), raw.as_bytes()).await;
+            let sent = verdicts(env.id.as_str(), 1).await;
+            assert!(
+                matches!(&sent[0].kind, EventKind::MessageVerdict { classification, .. } if classification.as_deref() == want),
+                "{to}: {sent:?}"
+            );
+        }
+    }
+}
+
 /// One message, one tenant watching and one enforcing.
 #[tokio::test]
 async fn enforced_recipients_of_the_same_message_are_still_protected() {

@@ -16,7 +16,7 @@ Every event is a JSON object with these common fields and a `type` tag.
 
 | `type` | Fields |
 | --- | --- |
-| `message_verdict` | `message_id`, `direction` (`inbound` or `outbound`), `mail_from`, `rcpt_to` (array), `verdict` (`deliver`, `quarantine`, `reject`, `discard` or `defer`), `reason` (optional), `monitor` (boolean, present only when `true`; see below) |
+| `message_verdict` | `message_id`, `direction` (`inbound` or `outbound`), `mail_from`, `rcpt_to` (array), `verdict` (`deliver`, `quarantine`, `reject`, `discard` or `defer`), `reason` (optional), `monitor` (boolean, present only when `true`; see below), `classification` (the highest protective marking in the header or subject, such as `PROTECTED` or `OFFICIAL:Sensitive`; absent on unmarked mail) |
 | `url_click` | `message_id`, `recipient` (the copy's recipients, comma separated; empty when there were too many), `url`, `action` (`allowed`, `warned` or `blocked`) |
 | `quarantine_release` | `message_id`, `released_by`, `rcpt_to` (array) |
 | `admin_action` | `actor`, `action`, `target` |
@@ -74,6 +74,7 @@ Header fields escape `\` and `|`, and line breaks become spaces. Extension value
 | `rcpt_to` (comma separated), `recipient` | `duser` |
 | `direction` | `deviceDirection` (0 inbound, 1 outbound) |
 | `reason` | `reason` |
+| `classification` | `cs6` (`cs6Label=classification`) |
 | `url` | `request` |
 | `target` | `cs3` (`cs3Label=target`) |
 | `from` (previous verdict) | `cs4` (`cs4Label=previousVerdict`) |

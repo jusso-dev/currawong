@@ -538,7 +538,7 @@ async fn act(
                     .await
                     .map_err(|err| err.to_string())?;
                 let applied = applied_verdict(quarantine, &done);
-                let event = verdict_event(&original, decision, &recipients, &applied);
+                let event = verdict_event(&original, raw, decision, &recipients, &applied);
                 crate::state::record_verdict(pipeline, &event, &original, raw, plan.score).await;
                 export::emit(event);
                 return Ok(());
@@ -561,7 +561,7 @@ async fn act(
             env.attempts = 0;
             // Logged before the envelope says `deliver`: from then on the
             // delivery loop may finish it, and its result needs these rows.
-            let event = verdict_event(&env, decision, &recipients, verdict);
+            let event = verdict_event(&env, raw, decision, &recipients, verdict);
             crate::state::record_verdict(pipeline, &event, &env, raw, plan.score).await;
             spool.update(&env).await.map_err(|err| err.to_string())?;
             if rewritten.is_some() {
@@ -647,7 +647,7 @@ async fn act(
             tracing::info!(id = %env.id, "discarded");
         }
     }
-    let event = verdict_event(&env, decision, &recipients, verdict);
+    let event = verdict_event(&env, raw, decision, &recipients, verdict);
     if !matches!(verdict, Verdict::Deliver) {
         crate::state::record_verdict(pipeline, &event, &env, raw, plan.score).await;
     }
@@ -675,6 +675,7 @@ fn waits_for_sandbox(decision: &Decision) -> bool {
 /// one that would have been.
 fn verdict_event(
     env: &Envelope,
+    raw: &[u8],
     decision: &Decision,
     recipients: &[String],
     verdict: &Verdict,
@@ -692,6 +693,8 @@ fn verdict_event(
         },
     )
     .with_monitor(decision.monitor)
+    // Read again, not kept: the decision may come from an earlier pass.
+    .with_classification(currawong_dlp::pspf::inspect(raw).classification)
 }
 
 /// What became of a message the encrypt step finished: mail that could not
