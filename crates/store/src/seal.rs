@@ -5,11 +5,12 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
+use currawong_core::secret::create_key_file;
 use hmac::{Hmac, Mac};
 use rand::RngCore;
 use rusqlite::{params, OptionalExtension};
 use sha2::Sha256;
-use std::{fs, io::Write, path::Path, sync::Arc};
+use std::{fs, io::ErrorKind, path::Path, sync::Arc};
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8; 4] = b"CWS1";
@@ -37,16 +38,12 @@ impl Sealer {
                 fs::create_dir_all(parent).map_err(|err| fail(err.to_string()))?;
             }
             let sealer = Self::random();
-            let mut file = create_private(path).map_err(|err| fail(err.to_string()))?;
-            let written = file
-                .write_all(sealer.key.as_ref().as_ref())
-                .and_then(|_| file.sync_all());
-            if let Err(err) = written {
-                // A short key file would be refused on every later start.
-                let _ = fs::remove_file(path);
-                return Err(fail(err.to_string()));
+            match create_key_file(path, sealer.key.as_ref().as_ref()) {
+                Ok(()) => return Ok(sealer),
+                // Another process created it first; read theirs.
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(fail(err.to_string())),
             }
-            return Ok(sealer);
         }
         #[cfg(unix)]
         {

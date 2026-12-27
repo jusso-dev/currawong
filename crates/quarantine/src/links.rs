@@ -2,7 +2,7 @@
 //! an expiry, and carries an HMAC-SHA256 over them. Single use is enforced by
 //! the store, which records each token's MAC when it is spent.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use currawong_core::secret::Secret;
+use currawong_core::secret::{create_key_file, Secret};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::{fs, io, path::Path};
@@ -85,33 +85,30 @@ impl LinkSigner {
     /// Read the key file, or create a random 32-byte one with mode 0600. A
     /// key file that group or others can read is refused.
     pub fn load_or_create(path: &Path) -> io::Result<Self> {
-        if path.exists() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "quarantine link key must not be readable by group or others (chmod 600)",
-                    ));
-                }
+        if !path.exists() {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
             }
-            return Self::new(fs::read(path)?);
+            let mut key = vec![0u8; 32];
+            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut key);
+            match create_key_file(path, &key) {
+                Ok(()) => return Self::new(key),
+                // Another process created it first; read theirs.
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err),
+            }
         }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut key = vec![0u8; 32];
-        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut key);
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            use std::os::unix::fs::PermissionsExt;
+            if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "quarantine link key must not be readable by group or others (chmod 600)",
+                ));
+            }
         }
-        io::Write::write_all(&mut options.open(path)?, &key)?;
-        Self::new(key)
+        Self::new(fs::read(path)?)
     }
 
     fn mac(&self) -> HmacSha256 {

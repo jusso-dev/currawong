@@ -521,11 +521,8 @@ pub fn verify_report(signed: &SignedReport, trusted: &VerifyingKey) -> Result<()
         .map_err(|_| ResidencyError::BadSignature)
 }
 
-/// Load the report signing key, or create it. A new key is written to a
-/// temporary 0600 file, synced, then linked into place, so a crash never
-/// leaves a partial key and a concurrent start never replaces one. The parent
-/// directory is created 0700. An existing key readable by group or others is
-/// refused.
+/// Load the report signing key, or create it. The parent directory is created
+/// 0700. An existing key readable by group or others is refused.
 pub fn load_or_create_signing_key(path: &Path) -> std::io::Result<SigningKey> {
     if path.exists() {
         return read_signing_key(path);
@@ -536,34 +533,8 @@ pub fn load_or_create_signing_key(path: &Path) -> std::io::Result<SigningKey> {
         .unwrap_or(Path::new("."));
     create_private_dir(parent)?;
     let key = generate_signing_key();
-    let tmp = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&tmp);
-    {
-        use std::io::Write;
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(&key.to_bytes())?;
-        file.sync_all()?;
-    }
-    let linked = fs::hard_link(&tmp, path);
-    let _ = fs::remove_file(&tmp);
-    match linked {
-        Ok(()) => {
-            fs::File::open(parent)?.sync_all()?;
-            Ok(key)
-        }
+    match crate::secret::create_key_file(path, &key.to_bytes()) {
+        Ok(()) => Ok(key),
         // Another process created it first; use theirs.
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => read_signing_key(path),
         Err(err) => Err(err),

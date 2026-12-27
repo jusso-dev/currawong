@@ -1042,6 +1042,31 @@ fn old_rows_migrate_with_safe_defaults() {
     QuarantineStore::open(dir.path()).unwrap();
 }
 
+#[test]
+fn a_migration_that_stops_part_way_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("quarantine.sqlite")).unwrap();
+    conn.execute_batch(include_str!("../migrations/0001_quarantine.sql"))
+        .unwrap();
+    // The second step adds `tls`, then fails on this column.
+    conn.execute_batch("ALTER TABLE quarantine ADD COLUMN encrypt TEXT; PRAGMA user_version = 1;")
+        .unwrap();
+    QuarantineStore::open(dir.path()).unwrap_err();
+    let (version, tls): (u32, bool) = conn
+        .query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version),
+             EXISTS (SELECT 1 FROM pragma_table_info('quarantine') WHERE name = 'tls')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((version, tls), (1, false));
+    // With the obstacle gone, the step runs in full.
+    conn.execute_batch("ALTER TABLE quarantine DROP COLUMN encrypt")
+        .unwrap();
+    QuarantineStore::open(dir.path()).unwrap();
+}
+
 #[tokio::test]
 async fn digests_and_link_pages_carry_the_tenants_brand() {
     use currawong_store::{branding::check_logo, Branding, NewTenant, State, TenantKind};

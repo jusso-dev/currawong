@@ -6,12 +6,13 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
+use currawong_core::secret::create_key_file;
 use rand::RngCore;
 use rusqlite::{params, Connection};
 use std::{
     collections::HashMap,
     fmt, fs,
-    io::Write,
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -372,42 +373,40 @@ fn create_private(path: &Path) -> Result<fs::File, String> {
 }
 
 fn load_kek(path: &Path, keys_exist: bool) -> Result<Zeroizing<[u8; 32]>, String> {
-    if path.exists() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(path)
-                .map_err(|err| err.to_string())?
-                .permissions()
-                .mode();
-            if mode & 0o077 != 0 {
-                tracing::warn!(path = %path.display(), mode = format!("{:o}", mode & 0o777), "dkim kek is readable by group or others; chmod 600 it");
-            }
+    let fail = |err: std::io::Error| format!("dkim kek {}: {err}", path.display());
+    if !path.exists() {
+        if keys_exist {
+            return Err(format!(
+                "dkim kek {} is missing but the key store holds keys; restore it rather than generating a new one",
+                path.display()
+            ));
         }
-        let bytes = Zeroizing::new(fs::read(path).map_err(|err| err.to_string())?);
-        let kek: [u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| "dkim kek must be 32 bytes".to_string())?;
-        return Ok(Zeroizing::new(kek));
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(fail)?;
+        }
+        let mut kek = Zeroizing::new([0u8; 32]);
+        rand::rngs::OsRng.fill_bytes(kek.as_mut());
+        match create_key_file(path, kek.as_ref()) {
+            Ok(()) => return Ok(kek),
+            // Another process created it first; read theirs.
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(fail(err)),
+        }
     }
-    if keys_exist {
-        return Err(format!(
-            "dkim kek {} is missing but the key store holds keys; restore it rather than generating a new one",
-            path.display()
-        ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path).map_err(fail)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            tracing::warn!(path = %path.display(), mode = format!("{:o}", mode & 0o777), "dkim kek is readable by group or others; chmod 600 it");
+        }
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-    }
-    let mut kek = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(kek.as_mut());
-    // Created 0600 before any key byte is written.
-    let mut file = create_private(path)?;
-    file.write_all(kek.as_ref())
-        .and_then(|_| file.sync_all())
-        .map_err(|err| err.to_string())?;
-    Ok(kek)
+    let bytes = Zeroizing::new(fs::read(path).map_err(fail)?);
+    let kek: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| "dkim kek must be 32 bytes".to_string())?;
+    Ok(Zeroizing::new(kek))
 }
 
 fn encrypt(kek: &[u8; 32], id: &str, plain: &[u8]) -> Result<Vec<u8>, String> {

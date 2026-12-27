@@ -10,7 +10,7 @@ use aes_gcm::{
     aead::{Aead, Payload},
     Aes256Gcm, KeyInit, Nonce,
 };
-use currawong_core::TlsRequirement;
+use currawong_core::{secret::create_key_file, TlsRequirement};
 use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -377,7 +377,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PortalError> {
     let mut file = private_file(&tmp)?;
     file.write_all(bytes).map_err(store_err)?;
     file.sync_all().map_err(store_err)?;
-    fs::rename(&tmp, path).map_err(store_err)
+    fs::rename(&tmp, path).map_err(store_err)?;
+    // The rename itself has to survive a power cut: the mail is then done.
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        fs::File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(store_err)?;
+    }
+    Ok(())
 }
 
 fn private_file(path: &Path) -> Result<fs::File, PortalError> {
@@ -394,28 +402,31 @@ fn private_file(path: &Path) -> Result<fs::File, PortalError> {
 }
 
 fn load_key(path: &Path, held: bool) -> Result<Zeroizing<[u8; 32]>, PortalError> {
-    if path.exists() {
-        let bytes = Zeroizing::new(fs::read(path).map_err(store_err)?);
-        let key: [u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| PortalError::Store("portal key must be 32 bytes".into()))?;
-        return Ok(Zeroizing::new(key));
+    if !path.exists() {
+        if held {
+            return Err(PortalError::Store(format!(
+                "portal key {} is missing but messages are held; restore it rather than generating a new one",
+                path.display()
+            )));
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(store_err)?;
+        }
+        let mut key = Zeroizing::new([0u8; 32]);
+        rand::rngs::OsRng.fill_bytes(key.as_mut());
+        match create_key_file(path, key.as_ref()) {
+            Ok(()) => return Ok(key),
+            // Another process created it first; read theirs.
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(store_err(err)),
+        }
     }
-    if held {
-        return Err(PortalError::Store(format!(
-            "portal key {} is missing but messages are held; restore it rather than generating a new one",
-            path.display()
-        )));
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(store_err)?;
-    }
-    let mut key = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(key.as_mut());
-    // Written beside it and renamed, so a crash never leaves a short key.
-    write_atomic(path, key.as_ref())?;
-    Ok(key)
+    let bytes = Zeroizing::new(fs::read(path).map_err(store_err)?);
+    let key: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| PortalError::Store("portal key must be 32 bytes".into()))?;
+    Ok(Zeroizing::new(key))
 }
 
 #[cfg(test)]
@@ -430,6 +441,15 @@ mod tests {
         let store =
             PortalStore::open(&dir.path().join("held"), &dir.path().join("key"), 30).unwrap();
         (dir, store)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_path_that_leads_nowhere_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &key).unwrap();
+        assert!(PortalStore::open(&dir.path().join("held"), &key, 30).is_err());
     }
 
     fn wrong(code: &str) -> String {

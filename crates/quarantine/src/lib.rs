@@ -32,7 +32,8 @@ use std::{
 use time::OffsetDateTime;
 use utoipa::ToSchema;
 
-/// Applied in order. `PRAGMA user_version` records how many have run.
+/// Applied in order, each in one transaction with its `PRAGMA user_version`,
+/// which records how many have run. A crash part-way changes nothing.
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_quarantine.sql"),
     include_str!("../migrations/0002_release_requirements.sql"),
@@ -344,14 +345,16 @@ impl QuarantineStore {
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(db)?;
         }
         warn_old_layout(dir);
-        let conn = Connection::open(dir.join("quarantine.sqlite")).map_err(db)?;
+        let mut conn = Connection::open(dir.join("quarantine.sqlite")).map_err(db)?;
         let done: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(db)?;
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(done as usize) {
-            conn.execute_batch(sql).map_err(db)?;
-            conn.pragma_update(None, "user_version", index as u32 + 1)
+            let tx = conn.transaction().map_err(db)?;
+            tx.execute_batch(sql).map_err(db)?;
+            tx.pragma_update(None, "user_version", index as u32 + 1)
                 .map_err(db)?;
+            tx.commit().map_err(db)?;
         }
         let conn = Arc::new(Mutex::new(conn));
         Ok(Self {

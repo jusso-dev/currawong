@@ -10,7 +10,8 @@ use crate::model::{valid_tenant, Policy, PolicyError, PolicySet, Scope};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
-/// Applied in order. `PRAGMA user_version` records how many have run.
+/// Applied in order, each in one transaction with its `PRAGMA user_version`,
+/// which records how many have run. A crash part-way changes nothing.
 const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_policies.sql")];
 
 /// Columns of `policies` in the current layout, to refuse databases written by
@@ -64,14 +65,16 @@ impl PolicyStore {
         Self::migrate(Connection::open_in_memory().map_err(db)?)
     }
 
-    fn migrate(conn: Connection) -> Result<Self, PolicyError> {
+    fn migrate(mut conn: Connection) -> Result<Self, PolicyError> {
         let done: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(db)?;
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(done as usize) {
-            conn.execute_batch(sql).map_err(db)?;
-            conn.pragma_update(None, "user_version", index as u32 + 1)
+            let tx = conn.transaction().map_err(db)?;
+            tx.execute_batch(sql).map_err(db)?;
+            tx.pragma_update(None, "user_version", index as u32 + 1)
                 .map_err(db)?;
+            tx.commit().map_err(db)?;
         }
         let mut stmt = conn
             .prepare("SELECT name || ' ' || type FROM pragma_table_info('policies') ORDER BY cid")
