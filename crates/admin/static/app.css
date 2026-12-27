@@ -181,6 +181,7 @@ section.stack { gap: 0.75rem; }
 .note.bad { border-color: var(--bad); background: var(--bad-bg); }
 .note.wait { border-color: var(--wait); background: var(--wait-bg); }
 .note p:last-child { margin: 0; }
+.note ul:last-child { margin-bottom: 0; }
 main > .note { margin-bottom: 1.25rem; }
 
 /* Tables */

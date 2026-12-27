@@ -93,6 +93,31 @@ pub async fn all(state: &AppState, actor: &Actor, asked: &Owner) -> Result<Vec<P
         .await
 }
 
+/// What can never be true in each of `policies`, in the same order. Groups are
+/// looked up in each policy's own namespace. Nothing when the policies cannot
+/// be loaded as a whole, which the pipeline reports.
+pub async fn warnings(
+    state: &AppState,
+    policies: Vec<Policy>,
+) -> Result<Vec<Vec<String>>, ApiError> {
+    state
+        .run(move |s| {
+            let set = if editable(s) {
+                open(s)?.load()
+            } else {
+                load_pack(&s.cfg.policy)
+            };
+            Ok(match set {
+                Ok(set) => policies.iter().map(|p| set.policy_warnings(p)).collect(),
+                Err(err) => {
+                    tracing::warn!(%err, "policies not checked");
+                    vec![Vec::new(); policies.len()]
+                }
+            })
+        })
+        .await
+}
+
 pub async fn one(
     state: &AppState,
     actor: &Actor,

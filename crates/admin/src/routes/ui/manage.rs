@@ -54,6 +54,8 @@ struct PolicyLine {
     enabled: bool,
     dry_run: bool,
     actions: String,
+    /// Conditions that can never be true.
+    warnings: Vec<String>,
 }
 
 /// An action or scope as its TOML value reads.
@@ -98,6 +100,7 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
     let owner = at.owner();
     let mut found = policies::all(&state, &actor, &owner).await.on(&actor)?;
     found.sort_by(|a, b| (a.priority, &a.id).cmp(&(b.priority, &b.id)));
+    let warnings = policies::warnings(&state, found.clone()).await.on(&actor)?;
     let shown = owner.tenant.clone().or(actor.tenant_id.clone());
     let editable = policies::editable(&state);
     Ok(page(&PoliciesPage {
@@ -107,7 +110,8 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
         can_choose_platform: actor.tenant_id.is_none(),
         rows: found
             .iter()
-            .map(|policy| PolicyLine {
+            .zip(warnings)
+            .map(|(policy, warnings)| PolicyLine {
                 id: policy.id.clone(),
                 href: link(
                     "/policies/edit",
@@ -123,6 +127,7 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
                     .map(words)
                     .collect::<Vec<_>>()
                     .join("; "),
+                warnings,
             })
             .collect(),
         editable,
@@ -149,6 +154,8 @@ struct PolicyPage {
     new: bool,
     can_write: bool,
     error: Option<String>,
+    /// Conditions of the saved policy that can never be true.
+    warnings: Vec<String>,
 }
 
 const NEW_POLICY: &str = r#"id = "hold-one-sender"
@@ -208,6 +215,7 @@ pub async fn edit_policy(
         tenant: text(&Some(query.tenant.clone())),
     };
     let new = query.id.is_empty();
+    let mut warnings = Vec::new();
     let toml = if new {
         match owner.tenant.is_none() && actor.tenant_id.is_none() {
             true => NEW_POLICY.replace("scope = \"tenant\"", "scope = \"global\""),
@@ -217,6 +225,8 @@ pub async fn edit_policy(
         let mut policy = policies::one(&state, &actor, &owner, &query.id)
             .await
             .on(&actor)?;
+        let checked = policies::warnings(&state, vec![policy.clone()]).await;
+        warnings = checked.on(&actor)?.concat();
         // Implied by whose policy it is.
         policy.tenant_id = None;
         let text = toml::to_string_pretty(&policy).map_err(ApiError::internal);
@@ -234,6 +244,7 @@ pub async fn edit_policy(
         new,
         can_write: policies::editable(&state) && actor.can(Permission::PoliciesWrite),
         error: None,
+        warnings,
     }))
 }
 
@@ -292,6 +303,7 @@ pub async fn save_policy(
                 toml: form.toml,
                 can_write: true,
                 error: Some(err.message()),
+                warnings: Vec::new(),
             },
         )),
         Err(err) => Err(err).on(&actor),

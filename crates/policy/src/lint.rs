@@ -14,20 +14,26 @@ impl PolicySet {
             .iter()
             .filter(|policy| policy.enabled)
             .flat_map(|policy| {
-                let scope = self.scope_warning(policy);
-                let conditions = policy
-                    .conditions
-                    .iter()
-                    .filter_map(|condition| self.condition_warning(policy, condition));
-                scope
-                    .into_iter()
-                    .chain(conditions)
-                    .map(|warning| match &policy.tenant_id {
-                        Some(tenant) => format!("{} of tenant {tenant}: {warning}", policy.id),
-                        None => format!("{}: {warning}", policy.id),
-                    })
-                    .collect::<Vec<_>>()
+                let name = match &policy.tenant_id {
+                    Some(tenant) => format!("{} of tenant {tenant}", policy.id),
+                    None => policy.id.clone(),
+                };
+                let found = self.policy_warnings(policy).into_iter();
+                found.map(move |warning| format!("{name}: {warning}"))
             })
+            .collect()
+    }
+
+    /// The mistakes in one policy, whether or not it is enabled. It is checked
+    /// against the groups of this set and need not be in it.
+    pub fn policy_warnings(&self, policy: &Policy) -> Vec<String> {
+        let conditions = policy
+            .conditions
+            .iter()
+            .filter_map(|condition| self.condition_warning(policy, condition));
+        self.scope_warning(policy)
+            .into_iter()
+            .chain(conditions)
             .collect()
     }
 
@@ -49,12 +55,19 @@ impl PolicySet {
             Condition::Not(inner) => self.condition_warning(policy, inner),
             Condition::Group(group) => self.group_warning(policy, group),
             Condition::Sender(pattern) | Condition::Recipient(pattern) => address_warning(pattern),
-            Condition::Flag(name) => (!signals::known_flag(name))
-                .then(|| format!("no part of the gateway sets the flag {name:?}")),
-            Condition::Score { name, .. } => (!signals::SCORES.contains(&name.as_str()))
-                .then(|| format!("no part of the gateway sets the score {name:?}")),
-            Condition::Count { name, .. } => (!signals::COUNTS.contains(&name.as_str()))
-                .then(|| format!("no part of the gateway sets the count {name:?}")),
+            Condition::Flag(name) => (!signals::known_flag(name)).then(|| {
+                format!("no part of the gateway sets the flag {name:?}: check the spelling")
+            }),
+            Condition::Score { name, .. } => {
+                (!signals::SCORES.contains(&name.as_str())).then(|| {
+                    format!("no part of the gateway sets the score {name:?}: check the spelling")
+                })
+            }
+            Condition::Count { name, .. } => {
+                (!signals::COUNTS.contains(&name.as_str())).then(|| {
+                    format!("no part of the gateway sets the count {name:?}: check the spelling")
+                })
+            }
             Condition::Marking(marking) => (Classification::parse(marking).is_none()
                 && !marking.eq_ignore_ascii_case("none"))
             .then(|| format!("{marking:?} is not a PSPF classification or \"none\"")),
@@ -69,7 +82,7 @@ impl PolicySet {
             None => Some(&self.groups),
         };
         let defined = groups.is_some_and(|groups| groups.contains_key(group));
-        (!defined).then(|| format!("group {group:?} is not defined, so it has no members"))
+        (!defined).then(|| format!("group {group:?} is not defined, so it has no members: check the spelling, or define it in a policy pack"))
     }
 }
 

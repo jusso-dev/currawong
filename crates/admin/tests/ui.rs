@@ -289,3 +289,44 @@ async fn ui_suspicious_mail_is_reviewed_before_it_is_released() {
         .body
         .contains("only be released by your administrator"));
 }
+
+#[tokio::test]
+async fn ui_a_policy_that_can_never_match_says_so() {
+    let (admin, jo) = acme().await;
+    admin.tenant("other", TenantKind::Customer, None);
+    let database = admin.state.cfg.policy.database.as_ref().unwrap();
+    let mut store = currawong_policy::PolicyStore::open(database).unwrap();
+    // Another tenant's group of the same name is no help, and stays unseen.
+    store
+        .set_group(Some("other"), "vips", &["boss@other.example".into()])
+        .unwrap();
+    let typed = r#"{"id":"hold-vips","scope":{"group":"vips"},
+        "conditions":[{"flag":"malwre"}],"actions":[{"quarantine":"policy"}]}"#;
+    let fine = r#"{"id":"hold-malware","scope":"tenant",
+        "conditions":[{"flag":"malware"}],"actions":[{"quarantine":"malware"}]}"#;
+    for (id, policy) in [("hold-vips", typed), ("hold-malware", fine)] {
+        let path = format!("/api/v1/policies/{id}");
+        let saved = admin.call(Some(&jo), Method::PUT, &path, policy).await;
+        assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
+    }
+    let list = admin.get(&jo, "/policies").await;
+    let page = admin.get(&jo, "/policies/edit?id=hold-vips").await;
+    for shown in [&list, &page] {
+        assert_eq!(shown.status, StatusCode::OK);
+        assert!(shown.body.contains("malwre"), "{}", shown.body);
+        assert!(shown.body.contains("is not defined"), "{}", shown.body);
+        assert!(!shown.body.contains("other.example"));
+    }
+    assert_eq!(list.body.matches("check the spelling").count(), 2);
+    assert_eq!(list.body.matches("Needs attention").count(), 1);
+    assert!(page.body.contains("policy-warnings"));
+    let page = admin.get(&jo, "/policies/edit?id=hold-malware").await;
+    assert!(!page.body.contains("policy-warnings"), "{}", page.body);
+
+    // Once the group is there, only the misspelt flag is left.
+    store
+        .set_group(Some("acme"), "vips", &["boss@acme.example".into()])
+        .unwrap();
+    let list = admin.get(&jo, "/policies").await;
+    assert_eq!(list.body.matches("check the spelling").count(), 1);
+}
