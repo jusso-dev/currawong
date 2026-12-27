@@ -1,0 +1,63 @@
+//! The gateway's own state for the admin UI. Otherwise only somebody who reads
+//! the metrics or the log would see it.
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Vitals {
+    /// The gateway's own certificate. `None` without TLS.
+    pub certificate: Option<Certificate>,
+    /// `None` when clamd is not configured.
+    pub clamd: Option<Clamd>,
+    /// `None` until it has been counted.
+    pub queue: Option<Queue>,
+}
+
+/// Validity, in Unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Certificate {
+    pub from: i64,
+    pub until: i64,
+}
+
+impl Certificate {
+    /// Close enough to the end that a renewal should have come. ACME renews
+    /// with a third of the lifetime left, which can be a few days.
+    pub fn ends_soon(&self, now: i64) -> bool {
+        self.until - now < (14 * 86_400).min((self.until - self.from) / 6)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Clamd {
+    /// `None` until it has been asked.
+    pub answers: Option<bool>,
+    /// Unix seconds, to within a day.
+    pub signatures_built_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Queue {
+    /// Unix seconds.
+    pub counted_at: i64,
+    pub waiting: u64,
+    /// How long the oldest of them has waited.
+    pub oldest_secs: u64,
+    /// The same for mail that has not been tried yet.
+    pub oldest_new_secs: u64,
+    /// Files that recovery set aside in `<spool.dir>/bad`.
+    pub bad_files: u64,
+}
+
+static NOW: Mutex<Vitals> = Mutex::new(Vitals {
+    certificate: None,
+    clamd: None,
+    queue: None,
+});
+
+pub fn read() -> Vitals {
+    NOW.lock().unwrap_or_else(|err| err.into_inner()).clone()
+}
+
+pub fn update(change: impl FnOnce(&mut Vitals)) {
+    change(&mut NOW.lock().unwrap_or_else(|err| err.into_inner()));
+}

@@ -6,7 +6,7 @@ use super::{
 use crate::{
     auth::Actor,
     rbac::Permission,
-    routes::{domains, messages, quarantine},
+    routes::{domains, health, messages, quarantine},
     state::AppState,
 };
 use askama::Template;
@@ -114,6 +114,17 @@ pub async fn home(State(state): State<AppState>, actor: Actor) -> Page {
     };
     let names = names(&state, &actor).await.on(&actor)?;
     let mut attention = Vec::new();
+    for check in health::gateway(&state, &actor).unwrap_or_default() {
+        // What to do about it is on the Health page.
+        if let Some(advice) = &check.advice {
+            let first = advice.split(". ").next().unwrap_or(advice);
+            attention.push(Attention {
+                failed: check.level == "failed",
+                text: first.trim_end_matches('.').into(),
+                href: "/health".into(),
+            });
+        }
+    }
     for host in state.exchange.hosts() {
         if actor.scope.allows(host.tenant_id.as_deref()) && !host.result.passed() {
             attention.push(Attention {

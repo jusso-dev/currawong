@@ -86,9 +86,12 @@ async fn clamd_says_when_its_signatures_were_built() {
         }
     });
     let client = ClamdClient::new(address, true);
-    assert_eq!(client.signatures_built().await.unwrap(), 1_797_759_224);
-    let err = client.signatures_built().await.unwrap_err();
-    assert!(err.contains("did not name its signatures"), "{err}");
+    assert_eq!(
+        client.signatures_built().await.unwrap(),
+        Some(1_797_759_224)
+    );
+    // It answers, and has nothing to say about them.
+    assert_eq!(client.signatures_built().await.unwrap(), None);
 }
 
 #[tokio::test]

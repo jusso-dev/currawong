@@ -1,7 +1,11 @@
 {% extends "ui/base.html" %}
 {% block main %}
-<div class="head"><div><h1>Health</h1><p>The mail servers and services Currawong relies on.</p></div></div>
+<div class="head"><div><h1>Health</h1><p>{% if gateway.is_some() %}The gateway, and the{% else %}The{% endif %} mail servers and services it relies on.</p></div></div>
 <div class="stack">
+{% if let Some(checks) = gateway.as_ref() %}<section class="stack"><h2>This gateway</h2>
+<div class="scroll cards"><table><thead><tr><th scope="col">What</th><th scope="col">Now</th><th scope="col">State</th></tr></thead><tbody>
+{% for row in checks %}<tr><td class="wrap">{{ row.what }}</td><td class="wrap">{{ row.check.seen }}{% if let Some(at) = row.at.as_ref() %} <time datetime="{{ at.iso }}">{{ at.text }}</time>{% endif %}</td><td class="wrap"><span class="tag {{ row.kind }}">{{ row.check.state }}</span>{% if let Some(advice) = row.check.advice.as_ref() %}<span class="sub">{{ advice }}</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div></section>{% endif %}
 <section class="stack"><h2>Exchange servers</h2>
 {% if !checked %}<div class="scroll empty"><p>Scheduled checks are off (<code>exchange.health.enabled</code>). You can still check a server from its domain's page.</p></div>
 {% else if servers.is_empty() %}<div class="scroll empty"><p>No active domain delivers to an Exchange server, or the first check has not finished.</p></div>

@@ -63,10 +63,38 @@ struct SyncLine {
     error: String,
 }
 
+struct GatewayLine {
+    check: health::GatewayCheck,
+    what: &'static str,
+    /// The colour of the state.
+    kind: &'static str,
+    at: Option<When>,
+}
+
+fn gateway_line(check: health::GatewayCheck) -> GatewayLine {
+    GatewayLine {
+        what: match check.name {
+            "queue" => "Mail in the queue",
+            "clamd" => "Virus scanning",
+            "certificate" => "Certificate",
+            _ => "Files set aside",
+        },
+        kind: match check.level {
+            "good" => "good",
+            "soon" => "wait",
+            "failed" => "bad",
+            _ => "",
+        },
+        at: check.at.map(when),
+        check,
+    }
+}
+
 #[derive(Template)]
 #[template(path = "ui/health.html")]
 struct HealthPage {
     ctx: Ctx,
+    gateway: Option<Vec<GatewayLine>>,
     servers: Vec<ServerLine>,
     flows: Vec<FlowLine>,
     syncs: Vec<SyncLine>,
@@ -88,6 +116,9 @@ pub async fn health(State(state): State<AppState>, actor: Actor, Query(at): Quer
     let names = names(&state, &actor).await.on(&actor)?;
     Ok(page(&HealthPage {
         ctx: Ctx::new(&actor, "Health", "/health").done(at.done.as_deref()),
+        gateway: found
+            .gateway
+            .map(|checks| checks.into_iter().map(gateway_line).collect()),
         servers: found.servers.into_iter().map(server_line).collect(),
         flows: found
             .flows

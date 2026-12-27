@@ -330,3 +330,44 @@ async fn ui_a_policy_that_can_never_match_says_so() {
     let list = admin.get(&jo, "/policies").await;
     assert_eq!(list.body.matches("check the spelling").count(), 1);
 }
+
+/// An expiring certificate or old signatures concern whoever runs the gateway,
+/// and nobody else can do anything about them.
+#[tokio::test]
+async fn ui_the_gateways_own_health_is_for_those_who_run_it() {
+    let (admin, jo) = acme().await;
+    let root = admin.browser(admin.user("root@example.com.au", Role::PlatformAdmin, None));
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    currawong_core::vitals::update(|seen| {
+        seen.clamd = Some(currawong_core::vitals::Clamd {
+            answers: Some(false),
+            signatures_built_at: Some(now - 86_400),
+        });
+        seen.queue = Some(currawong_core::vitals::Queue {
+            counted_at: now,
+            waiting: 1300,
+            oldest_secs: 7300,
+            oldest_new_secs: 5,
+            bad_files: 0,
+        });
+    });
+    let problem = "ClamAV is not answering, so mail is waiting to be scanned";
+    let health = admin.get(&root, "/health").await.body;
+    for part in [
+        "This gateway",
+        problem,
+        "Check that clamd is running.",
+        "1,300 messages, the oldest for 2 hours",
+    ] {
+        assert!(health.contains(part), "{part} in {health}");
+    }
+    let home = admin.get(&root, "/").await.body;
+    assert!(home.contains(problem), "{home}");
+    assert!(!home.contains("Check that clamd"), "{home}");
+    for path in ["/health", "/"] {
+        let page = admin.get(&jo, path).await.body;
+        assert!(!page.contains("ClamAV"), "{path}: {page}");
+    }
+    let api = admin.get(&jo, "/api/v1/health").await.json();
+    assert_eq!(api["gateway"], serde_json::Value::Null);
+}

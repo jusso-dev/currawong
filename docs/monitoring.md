@@ -51,13 +51,15 @@ Worth an alert:
 
 - `/readyz` answering 503 for more than a few minutes.
 - `currawong_spool_depth` rising for longer than your usual peak.
-- `currawong_spool_oldest_message_age_seconds` above `delivery.max_age_days` in seconds. Mail that cannot be delivered has bounced by then, so something else is holding the message: look for its id in the log.
+- `currawong_spool_oldest_message_age_seconds` more than two hours above `delivery.max_age_days` in seconds. Mail that cannot be delivered has bounced by then, so something else is holding the message: look for its id in the log.
 - `currawong_spool_bad_files` above 0. An accepted message may be waiting there.
 - A jump in `currawong_auth_results_total{result="temperror"}`, which usually means that DNS is failing. A DMARC `temperror` defers the message.
 - A jump in `currawong_smtp_logins_total{result=~"rejected|locked"}`: somebody is guessing passwords, or a device still has an old one. The log has the address of each failure, and [`login_locked`](events.md) events name the login under attack.
 - `time() - currawong_clamd_signatures_timestamp_seconds > 7 * 86400`: freshclam has stopped. clamd still answers, from signatures that miss new malware. The gateway logs this once a day as well.
 - `currawong_tls_certificate_expiry_timestamp_seconds - time() < 14 * 86400`: the certificate expires within 14 days. ACME renews a 90-day certificate with 30 days left, so this also catches a renewal that keeps failing.
 - `currawong_smtp_active_connections` close to `limits.max_connections`. New connections get a 421 at the limit.
+
+Without Prometheus, a platform administrator sees the queue, ClamAV, the certificate and files set aside on the admin UI's **Health** page, and what needs somebody on **Overview**.
 
 ## Shutdown
 

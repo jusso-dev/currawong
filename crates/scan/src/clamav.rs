@@ -99,13 +99,14 @@ impl ClamdClient {
     }
 
     /// When the signatures that clamd has loaded were built, in Unix seconds.
-    pub async fn signatures_built(&self) -> Result<i64, String> {
+    /// `None` when it answers and does not say, an error when it does not answer.
+    pub async fn signatures_built(&self) -> Result<Option<i64>, String> {
         let deadline = Instant::now() + self.timeout.min(CONNECT_TIMEOUT);
         let reply = self
             .round_trip(b"zVERSION\0", &[], deadline)
             .await
             .map_err(|err| err.reason)?;
-        built(&reply).ok_or_else(|| format!("clamd did not name its signatures: {reply}"))
+        Ok(built(&reply))
     }
 
     /// The raw message, then every distinct part the parser worker wrote to

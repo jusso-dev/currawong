@@ -1,6 +1,9 @@
 //! TLS 1.2 and 1.3 only, with certificate reload.
 use arc_swap::ArcSwap;
-use currawong_core::telemetry::TLS_CERT_EXPIRY;
+use currawong_core::{
+    telemetry::TLS_CERT_EXPIRY,
+    vitals::{self, Certificate},
+};
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer},
     server::ServerConfig,
@@ -68,12 +71,13 @@ pub fn build_server_config(
 fn build_acceptor(cert: &Path, key: &Path) -> Result<TlsAcceptor, TlsError> {
     let certs = load_certs(cert)?;
     let key = load_key(key)?;
-    let expires = certs.first().and_then(|leaf| expiry(leaf));
+    let validity = certs.first().and_then(|leaf| validity(leaf));
     let config = build_server_config(certs, key)?;
     // Only for a pair that loads: a refused reload keeps the old one in use.
-    if let Some(at) = expires {
-        metrics::gauge!(TLS_CERT_EXPIRY).set(at as f64);
-        if at <= time::OffsetDateTime::now_utc().unix_timestamp() {
+    if let Some(found) = validity {
+        metrics::gauge!(TLS_CERT_EXPIRY).set(found.until as f64);
+        vitals::update(|now| now.certificate = Some(found));
+        if found.until <= time::OffsetDateTime::now_utc().unix_timestamp() {
             tracing::warn!(cert = %cert.display(), "the TLS certificate has expired; clients that check it will not connect");
         }
     }
@@ -85,28 +89,32 @@ fn build_acceptor(cert: &Path, key: &Path) -> Result<TlsAcceptor, TlsError> {
 /// it makes the certificate.
 pub fn problem(cert: &Path, key: &Path, now: i64) -> Option<String> {
     let loaded = load_certs(cert).and_then(|certs| {
-        let expires = certs.first().and_then(|leaf| expiry(leaf));
+        let validity = certs.first().and_then(|leaf| validity(leaf));
         build_server_config(certs, load_key(key)?)?;
-        Ok(expires)
+        Ok(validity)
     });
-    let left = match loaded {
+    let found = match loaded {
         Err(err) => {
             let (cert, key) = (cert.display(), key.display());
             return Some(format!("{cert} and {key} do not load: {err}"));
         }
-        Ok(expires) => expires? - now,
+        Ok(validity) => validity?,
     };
-    match left / 86_400 {
-        _ if left <= 0 => Some(format!("{} has expired", cert.display())),
-        days @ 0..=13 => Some(format!("{} expires in {days} days", cert.display())),
-        _ => None,
+    let left = found.until - now;
+    if left <= 0 {
+        return Some(format!("{} has expired", cert.display()));
     }
+    let days = left / 86_400;
+    let text = || format!("{} expires in {days} days", cert.display());
+    found.ends_soon(now).then(text)
 }
 
-/// When the certificate stops being valid, in Unix seconds.
-fn expiry(leaf: &CertificateDer) -> Option<i64> {
+fn validity(leaf: &CertificateDer) -> Option<Certificate> {
     let (_, cert) = x509_parser::parse_x509_certificate(leaf).ok()?;
-    Some(cert.validity().not_after.timestamp())
+    Some(Certificate {
+        from: cert.validity().not_before.timestamp(),
+        until: cert.validity().not_after.timestamp(),
+    })
 }
 
 pub fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError> {

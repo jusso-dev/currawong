@@ -1,5 +1,5 @@
-//! How the parts outside the gateway are doing: Exchange servers, mail flow,
-//! directory syncs, threat feeds and the sandbox.
+//! How the gateway itself is doing, and the parts outside it: Exchange
+//! servers, mail flow, directory syncs, threat feeds and the sandbox.
 use crate::{
     auth::Actor, error::ApiError, openapi::Errors, rbac::Permission, state::AppState,
     tenant::TenantScope,
@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use currawong_core::Direction;
+use currawong_core::{vitals::Vitals, Direction};
 use currawong_integrations::{
     directory_sync::SyncStatus,
     feeds::{FeedStatus, FeedStore},
@@ -79,8 +79,216 @@ pub struct Flow {
     pub stalled: bool,
 }
 
+/// ClamAV publishes signatures every day.
+const SIGNATURE_DAYS: i64 = 7;
+/// New mail is scanned and tried at once, so this is long for it.
+const HELD_UP_SECS: u64 = 3600;
+/// Expiry is looked at when a message is next tried, which is every hour.
+const BOUNCE_SLACK_SECS: u64 = 2 * 3600;
+
+/// One thing about the gateway itself.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct GatewayCheck {
+    /// `queue`, `clamd`, `certificate` or `files`.
+    pub name: &'static str,
+    /// `good`, `idle` (nothing to judge), `soon` (somebody has to see to it) or
+    /// `failed` (mail is affected now).
+    pub level: &'static str,
+    /// The state in a word or two.
+    pub state: &'static str,
+    /// What was seen.
+    pub seen: String,
+    /// Unix seconds, where a moment belongs to it: when the certificate
+    /// expires.
+    pub at: Option<i64>,
+    /// What is wrong, and what to do about it.
+    pub advice: Option<String>,
+}
+
+/// What the advice depends on.
+struct Setup<'a> {
+    max_age_days: u64,
+    poll_secs: u64,
+    spool: std::path::Display<'a>,
+    clamd_required: bool,
+    acme: bool,
+}
+
+fn counted(count: u64, one: &str, many: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        _ => format!("{} {many}", super::ui::grouped(count as i64)),
+    }
+}
+
+/// `3 hours`: the largest unit that fits.
+fn span(secs: u64) -> String {
+    match (secs / 86_400, secs / 3600, secs / 60) {
+        (0, 0, 0) => "less than a minute".into(),
+        (0, 0, minutes) => counted(minutes, "minute", "minutes"),
+        (0, hours, _) => counted(hours, "hour", "hours"),
+        (days, ..) => counted(days, "day", "days"),
+    }
+}
+
+fn checks(seen: &Vitals, now: i64, setup: &Setup) -> Vec<GatewayCheck> {
+    let mut all = vec![queue_check(seen, now, setup)];
+    if let Some(clamd) = seen.clamd {
+        all.push(clamd_check(clamd, now, setup));
+    }
+    if let Some(certificate) = seen.certificate {
+        all.push(certificate_check(certificate, now, setup));
+    }
+    let set_aside = seen.queue.map_or(0, |queue| queue.bad_files);
+    if set_aside > 0 {
+        let files = counted(set_aside, "file was", "files were");
+        all.push(GatewayCheck {
+            name: "files",
+            level: "soon",
+            state: "Check",
+            seen: counted(set_aside, "file", "files"),
+            at: None,
+            advice: Some(format!(
+                "{files} set aside in {}/bad when the gateway started. An .eml file there may be a message that was never delivered. Check whether it arrived, and send it on if not. Then move the files elsewhere to clear this.",
+                setup.spool
+            )),
+        });
+    }
+    all
+}
+
+fn queue_check(seen: &Vitals, now: i64, setup: &Setup) -> GatewayCheck {
+    let check = |level, state, seen: String, advice: Option<String>| GatewayCheck {
+        name: "queue",
+        level,
+        state,
+        seen,
+        at: None,
+        advice,
+    };
+    let Some(queue) = seen.queue else {
+        return check("idle", "Not known", "Not counted yet".into(), None);
+    };
+    let age = u64::try_from(now - queue.counted_at).unwrap_or(0);
+    let what = match queue.waiting {
+        0 => "No mail is waiting".into(),
+        1 => format!("1 message, for {}", span(queue.oldest_secs)),
+        waiting => format!(
+            "{}, the oldest for {}",
+            counted(waiting, "message", "messages"),
+            span(queue.oldest_secs)
+        ),
+    };
+    let days = setup.max_age_days;
+    if age > 300.max(3 * setup.poll_secs) {
+        let advice = format!("The queue has not been counted for {}. Look for \"spool depth not updated\" in the gateway's log.", span(age));
+        return check("soon", "Not known", what, Some(advice));
+    }
+    if queue.oldest_new_secs > HELD_UP_SECS {
+        let advice = "New mail has waited more than an hour to be scanned or sent. Check that clamd is running, then look for errors in the gateway's log.";
+        return check("failed", "Held up", what, Some(advice.into()));
+    }
+    if queue.oldest_secs > days.saturating_mul(86_400) + BOUNCE_SLACK_SECS {
+        let advice = format!("A message has waited more than {days} days and should have bounced by now. Find the oldest .eml file in incoming, active or deferred under {}, then search the gateway's log for its name.", setup.spool);
+        return check("failed", "Stuck", what, Some(advice));
+    }
+    let state = if queue.waiting == 0 {
+        "Empty"
+    } else {
+        "Waiting"
+    };
+    check("idle", state, what, None)
+}
+
+fn clamd_check(clamd: currawong_core::vitals::Clamd, now: i64, setup: &Setup) -> GatewayCheck {
+    let days = clamd.signatures_built_at.map(|at| (now - at) / 86_400);
+    let seen = match days {
+        None => "Signature date not known".into(),
+        Some(days) if days < 2 => "Signatures less than 2 days old".into(),
+        Some(days) => format!("Signatures about {days} days old"),
+    };
+    let (level, state, advice) = match (clamd.answers, days) {
+        (None, _) => ("idle", "Not checked yet", None),
+        (Some(false), _) => (
+            "failed",
+            "Not answering",
+            Some(format!(
+                "ClamAV is not answering, so mail {}. Check that clamd is running.",
+                if setup.clamd_required {
+                    "is waiting to be scanned"
+                } else {
+                    "is delivered without its virus scan"
+                }
+            )),
+        ),
+        (Some(true), Some(days)) if days > SIGNATURE_DAYS => (
+            "soon",
+            "Out of date",
+            Some(format!("ClamAV's virus signatures are about {days} days old, so new malware is missed. Check that freshclam is running.")),
+        ),
+        (Some(true), _) => ("good", "Good", None),
+    };
+    GatewayCheck {
+        name: "clamd",
+        level,
+        state,
+        seen,
+        at: None,
+        advice,
+    }
+}
+
+fn certificate_check(
+    certificate: currawong_core::vitals::Certificate,
+    now: i64,
+    setup: &Setup,
+) -> GatewayCheck {
+    let left = certificate.until - now;
+    let next = if setup.acme {
+        "Check that the CA can reach port 80 on this gateway, and look for errors about ACME in its log."
+    } else {
+        "Replace the files in tls.cert and tls.key, then reload the gateway."
+    };
+    let (level, state, advice) = if left <= 0 {
+        let advice = format!("The gateway's certificate has expired, so servers and devices that check it do not connect. {next}");
+        ("failed", "Expired", Some(advice))
+    } else if certificate.ends_soon(now) {
+        let when = span(left.unsigned_abs());
+        let advice = format!("The gateway's certificate expires in {when}. {next}");
+        ("soon", "Expires soon", Some(advice))
+    } else {
+        ("good", "Good", None)
+    };
+    GatewayCheck {
+        name: "certificate",
+        level,
+        state,
+        seen: if left <= 0 { "Expired" } else { "Expires" }.into(),
+        at: Some(certificate.until),
+        advice,
+    }
+}
+
+/// `None` for people who do not run the gateway.
+pub fn gateway(state: &AppState, actor: &Actor) -> Option<Vec<GatewayCheck>> {
+    let cfg = &state.cfg;
+    actor.can(Permission::PlatformRead).then(|| {
+        let setup = Setup {
+            max_age_days: cfg.delivery.max_age_days,
+            poll_secs: cfg.delivery.poll_secs,
+            spool: cfg.spool.dir.display(),
+            clamd_required: cfg.scanner.clamd.required,
+            acme: cfg.tls.acme.is_some(),
+        };
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        checks(&currawong_core::vitals::read(), now, &setup)
+    })
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Health {
+    /// The gateway itself. Platform administrators only.
+    pub gateway: Option<Vec<GatewayCheck>>,
     pub servers: Vec<ServerCheck>,
     pub flows: Vec<Flow>,
     pub directories: Vec<SyncStatus>,
@@ -132,6 +340,7 @@ pub async fn look(state: &AppState, actor: &Actor, scope: Scope) -> Result<Healt
         None
     };
     Ok(Health {
+        gateway: gateway(state, actor),
         servers,
         flows,
         directories,
@@ -186,4 +395,106 @@ pub async fn import(
 ) -> Result<Json<Imported>, ApiError> {
     let indicators = import_feed(&state, &actor, &name).await?;
     Ok(Json(Imported { indicators }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use currawong_core::vitals::{Certificate, Clamd, Queue};
+
+    const NOW: i64 = 1_800_000_000;
+    const DAY: i64 = 86_400;
+
+    fn look(change: impl FnOnce(&mut Vitals), required: bool) -> Vec<(&'static str, &'static str)> {
+        let mut seen = Vitals {
+            certificate: Some(Certificate {
+                from: NOW - 30 * DAY,
+                until: NOW + 60 * DAY,
+            }),
+            clamd: Some(Clamd {
+                answers: Some(true),
+                signatures_built_at: Some(NOW - DAY),
+            }),
+            queue: Some(Queue {
+                counted_at: NOW - 20,
+                waiting: 3,
+                oldest_secs: 4 * DAY as u64,
+                oldest_new_secs: 5,
+                bad_files: 0,
+            }),
+        };
+        change(&mut seen);
+        let setup = Setup {
+            max_age_days: 5,
+            poll_secs: 30,
+            spool: std::path::Path::new("/var/spool/currawong").display(),
+            clamd_required: required,
+            acme: false,
+        };
+        let found = checks(&seen, NOW, &setup);
+        for check in &found {
+            // The Overview takes the first sentence, so it has to stand alone.
+            assert_eq!(
+                check.advice.is_some(),
+                ["soon", "failed"].contains(&check.level)
+            );
+        }
+        found
+            .iter()
+            .map(|check| (check.level, check.state))
+            .collect()
+    }
+
+    #[test]
+    fn the_gateway_is_not_called_good_while_mail_is_held_up() {
+        let good = [("idle", "Waiting"), ("good", "Good"), ("good", "Good")];
+        assert_eq!(look(|_| {}, true), good);
+        // clamd went away: its last signature date must not keep it green.
+        let away = |seen: &mut Vitals| seen.clamd.as_mut().unwrap().answers = Some(false);
+        assert_eq!(look(away, true)[1], ("failed", "Not answering"));
+        let queue = |edit: fn(&mut Queue)| look(|seen| edit(seen.queue.as_mut().unwrap()), true)[0];
+        assert_eq!(queue(|q| q.oldest_new_secs = 4000), ("failed", "Held up"));
+        assert_eq!(queue(|q| q.counted_at = NOW - 400), ("soon", "Not known"));
+        // A message is looked at every hour, so it can bounce a little late.
+        assert_eq!(queue(|q| q.oldest_secs = 5 * 86_400 + 3000).0, "idle");
+        assert_eq!(queue(|q| q.oldest_secs = 6 * 86_400), ("failed", "Stuck"));
+        assert_eq!(
+            look(|seen| seen.queue = None, true)[0],
+            ("idle", "Not known")
+        );
+        let bad = look(|seen| seen.queue.as_mut().unwrap().bad_files = 1, true);
+        assert_eq!(bad[3], ("soon", "Check"));
+    }
+
+    #[test]
+    fn certificates_and_signatures_warn_in_time() {
+        let certificate = |lifetime: i64, left: i64| {
+            let until = NOW + left;
+            let from = until - lifetime * DAY;
+            look(
+                |seen| seen.certificate = Some(Certificate { from, until }),
+                true,
+            )[2]
+        };
+        assert_eq!(certificate(90, 20 * DAY).0, "good");
+        assert_eq!(certificate(90, 13 * DAY), ("soon", "Expires soon"));
+        assert_eq!(certificate(90, -1), ("failed", "Expired"));
+        // Six-day certificates are renewed with two days left.
+        assert_eq!(certificate(6, 3 * DAY).0, "good");
+        assert_eq!(certificate(6, DAY / 2).0, "soon");
+        let clamd = |answers, built: Option<i64>| {
+            let signatures_built_at = built.map(|days| NOW - days * DAY);
+            let clamd = Clamd {
+                answers,
+                signatures_built_at,
+            };
+            look(|seen| seen.clamd = Some(clamd), false)[1]
+        };
+        assert_eq!(clamd(Some(true), Some(9)), ("soon", "Out of date"));
+        assert_eq!(clamd(Some(true), None), ("good", "Good"));
+        assert_eq!(clamd(None, None), ("idle", "Not checked yet"));
+        // No TLS and no clamd: nothing to say about them.
+        let bare = look(|seen| (seen.certificate, seen.clamd) = (None, None), true);
+        assert_eq!(bare.len(), 1);
+    }
 }

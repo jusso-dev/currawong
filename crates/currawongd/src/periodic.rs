@@ -8,6 +8,7 @@
 //! `residency.report_retention_days` are deleted. A failed write shows on
 //! `/readyz` and in `currawong_residency_report_failures_total`.
 use async_trait::async_trait;
+use currawong_core::vitals::{self, Clamd, Queue};
 use currawong_core::{
     config::Config,
     residency::{
@@ -266,12 +267,11 @@ pub async fn residency_reports(
 /// waited, and how many files recovery set aside. Reads directory entries of
 /// the live states only; nothing is parsed. Returns the number of messages.
 pub async fn record_spool_depth(spool: &Spool) -> Result<usize, String> {
+    let dir = |state: SpoolState| spool.root().join(state.dir_name());
     let mut waiting = Files::default();
-    for state in [
-        SpoolState::Incoming,
-        SpoolState::Active,
-        SpoolState::Deferred,
-    ] {
+    waiting.add(&dir(SpoolState::Incoming), ".eml").await?;
+    let new = waiting.oldest.and_then(|at| at.elapsed().ok());
+    for state in [SpoolState::Active, SpoolState::Deferred] {
         waiting
             .add(&spool.root().join(state.dir_name()), ".eml")
             .await?;
@@ -287,6 +287,14 @@ pub async fn record_spool_depth(spool: &Spool) -> Result<usize, String> {
     metrics::gauge!(SPOOL_DEPTH).set(waiting.count as f64);
     metrics::gauge!(SPOOL_OLDEST_AGE).set(age.as_secs_f64().floor());
     metrics::gauge!(SPOOL_BAD_FILES).set(bad.count as f64);
+    let queue = Queue {
+        counted_at: OffsetDateTime::now_utc().unix_timestamp(),
+        waiting: waiting.count as u64,
+        oldest_secs: age.as_secs(),
+        oldest_new_secs: new.unwrap_or_default().as_secs(),
+        bad_files: bad.count as u64,
+    };
+    vitals::update(|now| now.queue = Some(queue));
     Ok(waiting.count)
 }
 
@@ -321,18 +329,30 @@ impl Files {
 
 /// ClamAV publishes signatures every day.
 const STALE_SIGNATURES: Duration = Duration::from_secs(7 * 86_400);
-/// How often clamd is asked, and how soon again when it did not answer.
-const SIGNATURES_EVERY: Duration = Duration::from_secs(3600);
-const SIGNATURES_RETRY: Duration = Duration::from_secs(60);
+/// How often clamd is asked.
+const CLAMD_EVERY: Duration = Duration::from_secs(60);
 
-/// Publish when clamd's signatures were built, and warn once a day while they
-/// are old. clamd goes on answering "clean" from them when freshclam has
+/// Publish whether clamd answers and when its signatures were built, and warn
+/// once a day while they are old. clamd goes on answering "clean" from them when freshclam has
 /// stopped, and nothing else would say so. Being unreachable is for `/readyz`.
 pub async fn clamd_signatures(clamd: ClamdClient, shutdown: CancellationToken) {
+    vitals::update(|now| now.clamd = Some(Clamd::default()));
+    let note = |answers: bool, built: Option<i64>| {
+        vitals::update(|now| {
+            let clamd = now.clamd.get_or_insert_default();
+            clamd.answers = Some(answers);
+            clamd.signatures_built_at = built.or(clamd.signatures_built_at);
+        });
+    };
     let mut warned: Option<tokio::time::Instant> = None;
     loop {
-        let wait = match clamd.signatures_built().await {
-            Ok(built) => {
+        match clamd.signatures_built().await {
+            Ok(None) => {
+                note(true, None);
+                tracing::debug!("clamd did not name its signatures");
+            }
+            Ok(Some(built)) => {
+                note(true, Some(built));
                 metrics::gauge!(CLAMD_SIGNATURES).set(built as f64);
                 let age = OffsetDateTime::now_utc().unix_timestamp() - built;
                 let days = age / 86_400;
@@ -344,16 +364,15 @@ pub async fn clamd_signatures(clamd: ClamdClient, shutdown: CancellationToken) {
                         "clamd's signatures are old, so new malware is missed: check freshclam"
                     );
                 }
-                SIGNATURES_EVERY
             }
             Err(err) => {
-                tracing::debug!(%err, "clamd signature date not read");
-                SIGNATURES_RETRY
+                note(false, None);
+                tracing::debug!(%err, "clamd did not answer");
             }
-        };
+        }
         tokio::select! {
             _ = shutdown.cancelled() => return,
-            _ = tokio::time::sleep(wait) => {}
+            _ = tokio::time::sleep(CLAMD_EVERY) => {}
         }
     }
 }

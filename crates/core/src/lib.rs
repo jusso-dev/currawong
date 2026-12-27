@@ -9,6 +9,7 @@ pub mod report;
 pub mod residency;
 pub mod secret;
 pub mod telemetry;
+pub mod vitals;
 
 pub use config::{Config, ConfigError};
 pub use remediation::{VerdictChange, VerdictSink};
