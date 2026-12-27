@@ -97,14 +97,14 @@ RFC 5424 over TCP or TLS (TLS is the default), with octet-counted framing (RFC 6
 - `X-Currawong-Timestamp`: Unix seconds.
 - `X-Currawong-Signature`: `v1=` followed by the hex HMAC-SHA256 of `{timestamp}.{body}` with the shared secret.
 
-Receivers recompute the HMAC over the raw body, compare in constant time, and refuse timestamps more than 300 seconds from their clock. `currawong_integrations::export::webhook::verify` does exactly that. Any 2xx response is success. Anything else is retried.
+Receivers recompute the HMAC over the raw body, compare in constant time, and refuse timestamps more than 300 seconds from their clock. `currawong_integrations::export::webhook::verify` does exactly that. Any 2xx response is success. 413 and 422 refuse the batch (see [Delivery and buffering](#delivery-and-buffering)). Anything else is retried.
 
 ## Wedgetail
 
 Wedgetail's ingest API could not be checked for this release (see `docs/VALIDATION.md`), so the connector uses the fallback from issue #42: OCSF over HTTPS.
 
 - `POST` to the configured URL, `Authorization: Bearer <token>`, `Content-Type: application/json`.
-- Body: a JSON array of OCSF 1.3 events. Any 2xx response is success.
+- Body: a JSON array of OCSF 1.3 events. Responses are read as for the webhook.
 
 | Event | OCSF class | `activity_id` | `disposition_id` |
 | --- | --- | --- | --- |
@@ -127,7 +127,9 @@ Each exporter has its own bounded in-memory queue and worker. Emitting an event 
 2. If the queue is full, it is written to `overflow_dir/<exporter>/<id>.json` (write to `.tmp`, then rename).
 3. If the overflow already holds `overflow_max_files` events (default 100,000), the event is dropped and `currawong_events_dropped_total{sink=...}` is incremented.
 
-Workers send batches of up to `batch_size` events, oldest overflow files first. A failed batch is moved to the overflow and retried with exponential backoff from 1 second to 60 seconds. Delivery is at least once. Ordering is best effort, so use `time` and `id`.
+Workers send batches of up to `batch_size` events, oldest overflow files first. A failed batch is moved to the overflow and retried with exponential backoff from 1 second to 60 seconds. Each failure halves the next batch and each success doubles it again, so a batch that is too big for the receiver gets through in pieces. Delivery is at least once. Ordering is best effort, so use `time` and `id`.
+
+When the receiver answers 413 or 422 to a single event, sending it again cannot help and waiting would hold up every later event. It is logged, counted in `currawong_events_refused_total{sink=...}`, kept as `overflow_dir/<exporter>/<id>.refused` and sent once more on the next start. At most 1,000 are kept per exporter; past that they are dropped and counted as such.
 
 Overflow files are not fsynced. Mail durability comes first, and a power loss can lose buffered events.
 

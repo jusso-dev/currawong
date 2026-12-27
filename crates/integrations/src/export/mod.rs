@@ -33,6 +33,21 @@ pub enum ExportError {
     Residency(#[from] ResidencyError),
     #[error("export transport: {0}")]
     Transport(String),
+    /// The receiver answered that it will not take these events, so sending
+    /// the same batch again cannot help.
+    #[error("export refused: {0}")]
+    Refused(String),
+}
+
+/// 2xx is success. 413 and 422 are about the batch itself. Anything else,
+/// 400 included, may be a fault that somebody will put right, so it is retried.
+fn check_status(sink: &str, status: reqwest::StatusCode) -> Result<(), ExportError> {
+    let answer = format!("{sink} returned {status}");
+    match status.as_u16() {
+        200..=299 => Ok(()),
+        413 | 422 => Err(ExportError::Refused(answer)),
+        _ => Err(ExportError::Transport(answer)),
+    }
 }
 
 #[async_trait::async_trait]

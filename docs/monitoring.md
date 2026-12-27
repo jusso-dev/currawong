@@ -28,6 +28,7 @@ Metrics never carry an address, a subject or message content. The Exchange and f
 | `currawong_routing_loops_total` | Messages refused because they were looping |
 | `currawong_journal_unreadable_total` | Journal reports whose original message could not be read |
 | `currawong_events_dropped_total{sink}` | Events that a sink lost ([events.md](events.md)) |
+| `currawong_events_refused_total{sink}` | Events that a receiver would not take. They are kept for the next start |
 | `currawong_residency_report_failures_total` | Residency reports that could not be written ([residency.md](residency.md)) |
 | `currawong_llm_requests_total{outcome}` | Language model calls: `raised`, `unchanged` or `failed` ([llm.md](llm.md)) |
 | `currawong_sandbox_*` | See [sandbox.md](sandbox.md) |

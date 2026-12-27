@@ -5,10 +5,15 @@
 //! exporter's overflow directory. When that is full too the event is dropped
 //! and counted in `currawong_events_dropped_total`.
 //!
+//! A failed send is tried again with half as many events, and a send that works
+//! doubles the batch again. So a batch that is too big for the receiver gets
+//! through in pieces, and one event it refuses does not hold up the rest: that
+//! event is set aside and tried again on the next start.
+//!
 //! Overflow files follow the spool pattern (write `.tmp`, then rename) but are
 //! not fsynced: mail processing must not wait on telemetry, so a power loss can
 //! lose buffered events.
-use super::{Event, Exporter};
+use super::{Event, ExportError, Exporter};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -28,6 +33,9 @@ pub struct BusOptions {
     pub retry_initial: Duration,
     pub retry_max: Duration,
 }
+
+/// Refused events kept per exporter. Past this, further ones are dropped.
+const MAX_REFUSED: usize = 1000;
 
 pub struct EventBus {
     sinks: Vec<Sink>,
@@ -170,20 +178,22 @@ async fn run(
 ) {
     let batch_size = opts.batch_size.max(1);
     let mut backoff = opts.retry_initial;
+    // Events per send: fewer after a failure.
+    let mut most = batch_size;
     loop {
         let closing_now = is_closing(&closing);
         // Older events on disk go first. They stay there while closing.
         let (files, mut batch): (Vec<PathBuf>, Vec<Event>) = if closing_now {
             (Vec::new(), Vec::new())
         } else {
-            overflow.load(batch_size).into_iter().unzip()
+            overflow.load(most).into_iter().unzip()
         };
         if batch.is_empty() {
             match rx.recv().await {
                 Some(event) => batch.push(event),
                 None => return,
             }
-            while batch.len() < batch_size {
+            while batch.len() < most {
                 match rx.try_recv() {
                     Ok(event) => batch.push(event),
                     Err(_) => break,
@@ -201,7 +211,7 @@ async fn run(
         let sent = tokio::select! {
             sent = exporter.send(&batch) => sent,
             _ = closing.wait_for(|closing| *closing) => {
-                Err(super::ExportError::Transport("shutting down".into()))
+                Err(ExportError::Transport("shutting down".into()))
             }
         };
         match sent {
@@ -209,13 +219,26 @@ async fn run(
                 overflow.remove(&files);
                 pending.fetch_sub(queued, Ordering::Relaxed);
                 backoff = opts.retry_initial;
+                most = (most * 2).min(batch_size);
             }
             Err(err) => {
-                tracing::warn!(sink = exporter.name(), %err, events = batch.len(), "event export failed");
                 if files.is_empty() {
                     spill(&overflow, &batch, &dropped, exporter.name());
                 }
                 pending.fetch_sub(queued, Ordering::Relaxed);
+                most = (batch.len() / 2).max(1);
+                tracing::warn!(sink = exporter.name(), %err, events = batch.len(), "event export failed");
+                if matches!(err, ExportError::Refused(_)) {
+                    let done = match files.as_slice() {
+                        [path] => refuse(&overflow, path, &batch[0], &dropped, exporter.name()),
+                        // Now on disk, and sent in smaller parts from there.
+                        _ => true,
+                    };
+                    // The receiver is up, so there is nothing to wait for.
+                    if done {
+                        continue;
+                    }
+                }
                 tokio::select! {
                     _ = tokio::time::sleep(backoff) => {}
                     _ = closing.wait_for(|closing| *closing) => {}
@@ -240,11 +263,35 @@ fn spill(overflow: &Overflow, batch: &[Event], dropped: &AtomicU64, sink: &'stat
     }
 }
 
+/// The receiver will not take this one event. False when its file could be
+/// neither renamed nor removed, so it is still first in line.
+fn refuse(
+    overflow: &Overflow,
+    path: &Path,
+    event: &Event,
+    dropped: &AtomicU64,
+    sink: &'static str,
+) -> bool {
+    let kept = overflow.set_aside(path);
+    if !kept && path.exists() {
+        return false;
+    }
+    metrics::counter!("currawong_events_refused_total", "sink" => sink).increment(1);
+    if !kept {
+        dropped.fetch_add(1, Ordering::Relaxed);
+        metrics::counter!("currawong_events_dropped_total", "sink" => sink).increment(1);
+    }
+    tracing::error!(sink, id = %event.id, kind = event.type_name(), kept, "event refused by the receiver");
+    true
+}
+
 /// One JSON file per event, named by its ULID so names sort oldest first.
+/// `<id>.refused` is an event the receiver would not take.
 pub(crate) struct Overflow {
     dir: PathBuf,
     max: usize,
     count: AtomicUsize,
+    refused: AtomicUsize,
 }
 
 impl Overflow {
@@ -255,6 +302,11 @@ impl Overflow {
             let path = entry?.path();
             match path.extension().and_then(|ext| ext.to_str()) {
                 Some("json") => count += 1,
+                // The receiver may have been fixed since.
+                Some("refused") => {
+                    std::fs::rename(&path, path.with_extension("json"))?;
+                    count += 1;
+                }
                 Some("tmp") => {
                     let _ = std::fs::remove_file(&path);
                 }
@@ -265,6 +317,7 @@ impl Overflow {
             dir: dir.to_path_buf(),
             max,
             count: AtomicUsize::new(count),
+            refused: AtomicUsize::new(0),
         })
     }
 
@@ -298,6 +351,20 @@ impl Overflow {
             return false;
         }
         true
+    }
+
+    /// Take a stored event out of the queue, but keep its file. False when it
+    /// was removed instead, because too many are kept already.
+    fn set_aside(&self, path: &Path) -> bool {
+        if self.refused.fetch_add(1, Ordering::Relaxed) < MAX_REFUSED
+            && std::fs::rename(path, path.with_extension("refused")).is_ok()
+        {
+            self.count.fetch_sub(1, Ordering::Relaxed);
+            return true;
+        }
+        self.refused.fetch_sub(1, Ordering::Relaxed);
+        self.remove(&[path.to_path_buf()]);
+        false
     }
 
     /// Up to `n` of the oldest events. Unreadable files are removed.
@@ -341,7 +408,7 @@ impl Overflow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::{event::tests::samples, ExportError};
+    use crate::export::event::tests::samples;
     use std::sync::Mutex;
     use tokio::sync::Semaphore;
 
@@ -494,6 +561,86 @@ mod tests {
         assert!(bus.flush(Duration::from_secs(5)).await);
         assert_eq!(sink.seen(), 8);
         assert_eq!(bus.overflowed("slow"), 0);
+    }
+
+    /// Refuses a batch that is too long or holds the event `poison`.
+    struct Picky {
+        longest: usize,
+        poison: Option<String>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Exporter for Picky {
+        fn name(&self) -> &'static str {
+            "picky"
+        }
+
+        async fn send(&self, batch: &[Event]) -> Result<(), ExportError> {
+            if batch.len() > self.longest
+                || batch.iter().any(|e| Some(&e.id) == self.poison.as_ref())
+            {
+                return Err(ExportError::Refused("422".into()));
+            }
+            let ids = batch.iter().map(|e| e.id.clone());
+            self.seen.lock().unwrap().extend(ids);
+            Ok(())
+        }
+    }
+
+    async fn run_picky(
+        dir: &Path,
+        longest: usize,
+        poison: Option<String>,
+        events: usize,
+    ) -> Vec<String> {
+        let wanted = events - usize::from(poison.is_some());
+        let sink = Arc::new(Picky {
+            longest,
+            poison,
+            seen: Mutex::default(),
+        });
+        let mut opts = opts(dir, 64, 100);
+        opts.batch_size = 8;
+        let bus = EventBus::start(vec![sink.clone()], &opts).unwrap();
+        for n in 0..events {
+            bus.emit(event(n));
+        }
+        wait_for(|| sink.seen.lock().unwrap().len() == wanted).await;
+        wait_for(|| bus.overflowed("picky") == 0).await;
+        assert_eq!(bus.dropped("picky"), 0);
+        let mut seen = sink.seen.lock().unwrap().clone();
+        seen.sort();
+        seen
+    }
+
+    #[tokio::test]
+    async fn export_bus_sends_a_batch_that_is_too_long_in_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = run_picky(dir.path(), 2, None, 20).await;
+        assert_eq!(seen, (0..20).map(|n| event(n).id).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn export_bus_sets_a_refused_event_aside_until_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let poison = event(5).id;
+        let seen = run_picky(dir.path(), 8, Some(poison.clone()), 20).await;
+        assert_eq!(seen.len(), 19);
+        assert!(!seen.contains(&poison));
+        let kept = dir.path().join("picky").join(format!("{poison}.refused"));
+        assert!(kept.exists());
+
+        // The receiver takes it after a restart.
+        let sink = Arc::new(Picky {
+            longest: 8,
+            poison: None,
+            seen: Mutex::default(),
+        });
+        let _bus = EventBus::start(vec![sink.clone()], &opts(dir.path(), 16, 100)).unwrap();
+        wait_for(|| *sink.seen.lock().unwrap() == [poison.clone()]).await;
+        wait_for(|| !kept.with_extension("json").exists()).await;
+        assert!(!kept.exists());
     }
 
     #[test]

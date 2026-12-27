@@ -76,7 +76,7 @@ pub fn verify(
     now_unix: i64,
 ) -> Result<(), SignatureError> {
     let ts: i64 = timestamp.parse().map_err(|_| SignatureError::Malformed)?;
-    if (now_unix - ts).abs() > TOLERANCE_SECS {
+    if now_unix.abs_diff(ts) > TOLERANCE_SECS.unsigned_abs() {
         return Err(SignatureError::Stale);
     }
     let hex_sig = signature
@@ -119,13 +119,7 @@ impl Exporter for WebhookExporter {
             .send()
             .await
             .map_err(|err| ExportError::Transport(tls::error_chain(&err)))?;
-        if !response.status().is_success() {
-            return Err(ExportError::Transport(format!(
-                "webhook returned {}",
-                response.status()
-            )));
-        }
-        Ok(())
+        super::check_status("webhook", response.status())
     }
 }
 
@@ -178,6 +172,34 @@ mod tests {
             verify(SECRET, ts, &req.body, sig, now + 3600),
             Err(SignatureError::Stale)
         );
+        // The timestamp is the sender's word: the extremes must not overflow.
+        for extreme in [i64::MIN, i64::MAX] {
+            assert_eq!(
+                verify(SECRET, &extreme.to_string(), &req.body, sig, now),
+                Err(SignatureError::Stale)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn export_webhook_tells_a_refused_batch_from_a_failed_send() {
+        let dir = tempfile::tempdir().unwrap();
+        for (status, refused) in [(413, true), (422, true), (400, false), (503, false)] {
+            let server = testutil::HttpsServer::start(dir.path(), status, None).await;
+            let exporter = WebhookExporter::new(
+                guard(),
+                &server.url("/hook"),
+                Secret::new(SECRET.to_vec()),
+                Some(&server.ca_file),
+            )
+            .unwrap();
+            let err = exporter.send(&samples()).await.unwrap_err();
+            assert_eq!(
+                matches!(err, ExportError::Refused(_)),
+                refused,
+                "{status}: {err}"
+            );
+        }
     }
 
     #[tokio::test]

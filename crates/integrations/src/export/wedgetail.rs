@@ -57,13 +57,7 @@ impl Exporter for WedgetailExporter {
             .send()
             .await
             .map_err(|err| ExportError::Transport(tls::error_chain(&err)))?;
-        if !response.status().is_success() {
-            return Err(ExportError::Transport(format!(
-                "wedgetail returned {}",
-                response.status()
-            )));
-        }
-        Ok(())
+        super::check_status("wedgetail", response.status())
     }
 }
 
