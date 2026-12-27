@@ -64,6 +64,14 @@ impl HandOver {
     }
 }
 
+/// Give a file that was just written to whoever owns the directory it is in.
+/// For a command that root may run in a directory of the gateway's.
+pub fn like_its_directory(file: &Path) -> Result<(), String> {
+    HandOver::prepare(file, &[])
+        .replacing(file.to_path_buf())
+        .finish()
+}
+
 #[cfg(unix)]
 fn owner(dir: &Path) -> Option<(u32, u32)> {
     use std::os::unix::fs::MetadataExt;

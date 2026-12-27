@@ -189,7 +189,7 @@ fn queue_check(seen: &Vitals, now: i64, setup: &Setup) -> GatewayCheck {
         return check("failed", "Held up", what, Some(advice.into()));
     }
     if queue.oldest_secs > days.saturating_mul(86_400) + BOUNCE_SLACK_SECS {
-        let advice = format!("A message has waited more than {days} days and should have bounced by now. Find the oldest .eml file in incoming, active or deferred under {}, then search the gateway's log for its name.", setup.spool);
+        let advice = format!("A message has waited more than {days} days and should have bounced by now. Run \"currawongd queue list\" on the gateway, then search its log for the id of the first one.");
         return check("failed", "Stuck", what, Some(advice));
     }
     let state = if queue.waiting == 0 {

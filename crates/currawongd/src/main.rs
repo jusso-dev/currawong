@@ -60,6 +60,9 @@ enum Command {
     /// Unlock messages held in the secure portal.
     #[command(subcommand)]
     Portal(currawongd::portal::PortalCommand),
+    /// See the mail that waits, and try it again.
+    #[command(subcommand)]
+    Queue(currawongd::queue::QueueCommand),
     /// Verify a signed residency report. Needs no gateway or configuration.
     #[command(subcommand)]
     Residency(currawongd::residency::ResidencyCommand),
@@ -139,6 +142,7 @@ async fn main() {
             Command::Admin(command) => currawongd::admin::run(&cfg, command),
             Command::SmtpLogin(command) => currawongd::smtp_login::run(&cfg, command),
             Command::Portal(command) => currawongd::portal::run(&cfg, command),
+            Command::Queue(command) => currawongd::queue::run(&cfg, command).await,
             Command::Residency(command) => currawongd::residency::run(command),
             Command::Exchange(command) => match HickoryDns::system() {
                 Ok(dns) => currawongd::exchange::run(&cfg, command, Arc::new(dns)).await,

@@ -14,6 +14,7 @@ mod llm;
 mod periodic;
 mod pipeline;
 pub mod portal;
+pub mod queue;
 mod recall;
 pub mod remediation;
 pub mod residency;

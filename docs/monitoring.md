@@ -45,13 +45,23 @@ Metrics never carry an address, a subject or message content. The Exchange and f
 
 Mail that is refused during the SMTP session is not in the message log, because the gateway never took it. The log has a line for each refused MAIL, RCPT and DATA command, with the message `mail refused` and the fields `ip`, `helo`, `mail_from`, `first_rcpt` (the first recipient so far), `command` and `reply`. Look there when somebody asks why a sender's mail did not arrive or came late: greylisting shows as a 451. A connection turned away before the greeting, by a blocklist or a rate limit, has the message `connection refused`. At most 20 refusals are logged for one connection.
 
+## The queue
+
+`currawongd queue list` prints the mail that waits, oldest first: who it is from, how often it was tried, when it is tried next, and for each recipient what their server said last.
+
+```bash
+sudo -u currawong currawongd --config /etc/currawong/currawong.toml queue list
+```
+
+Once the cause is fixed, `queue retry` tries it all again now, and not when its next try is due, which can be an hour away. `--domain example.com.au` takes only mail for that domain, and `--id` only one message. Both commands work while the gateway runs.
+
 ## Alerts
 
 Worth an alert:
 
 - `/readyz` answering 503 for more than a few minutes.
 - `currawong_spool_depth` rising for longer than your usual peak.
-- `currawong_spool_oldest_message_age_seconds` more than two hours above `delivery.max_age_days` in seconds. Mail that cannot be delivered has bounced by then, so something else is holding the message: look for its id in the log.
+- `currawong_spool_oldest_message_age_seconds` more than two hours above `delivery.max_age_days` in seconds. Mail that cannot be delivered has bounced by then, so something else is holding the message: look for its id in `currawongd queue list` and in the log.
 - `currawong_spool_bad_files` above 0. An accepted message may be waiting there.
 - A jump in `currawong_auth_results_total{result="temperror"}`, which usually means that DNS is failing. A DMARC `temperror` defers the message.
 - A jump in `currawong_smtp_logins_total{result=~"rejected|locked"}`: somebody is guessing passwords, or a device still has an old one. The log has the address of each failure, and [`login_locked`](events.md) events name the login under attack.
