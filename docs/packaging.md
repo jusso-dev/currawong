@@ -97,3 +97,24 @@ EC2 has no VGA console. Run the wizard on the EC2 serial console (ttyS0), or pre
 kubectl create secret tls currawong-tls --cert=cert.pem --key=key.pem
 helm install currawong deploy/helm/currawong --set-file config=my-currawong.toml
 ```
+
+## Back up
+
+| Directory | What is in it |
+| --- | --- |
+| `/etc/currawong` | The configuration, the certificate and the secret files you made |
+| `/var/lib/currawong` | The databases, the portal's messages and the keys below |
+| `/var/spool/currawong` | Mail on its way and, unless `quarantine.dir` or `quarantine.blob_store` says otherwise, held mail |
+
+Stop the gateway first, or copy each `*.sqlite` file with `sqlite3 FILE ".backup COPY"`. A plain copy of a database in use can be broken.
+
+The gateway makes these keys itself. Keep them apart from the databases: whoever has both can read what the keys protect.
+
+| Key | Without it |
+| --- | --- |
+| `state.key` | Stored secrets have to be entered again, and the audit log no longer verifies |
+| `dkim.kek` | The gateway does not start while `dkim.sqlite` has keys in it. Move that file aside, make new keys and publish them |
+| `portal.key` | Messages held in the portal cannot be opened, and the gateway does not start while there are any |
+| `quarantine-link.key` | A new one is made. Links in digests that were already sent stop working |
+
+To restore, stop the gateway, put the files back as `currawong:currawong` and start it. Leave the spool out unless you need it: mail that was delivered after the copy was made would be sent again.

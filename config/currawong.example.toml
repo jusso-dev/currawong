@@ -317,6 +317,8 @@ mode = "enforce"
 
 # dkim.kek_path: 32-byte AES-GCM key file. Private keys are encrypted at rest.
 # It is created on first use; if it goes missing while keys exist, startup fails.
+# A key that an earlier version made at /etc/currawong/dkim.kek stays in use there. The
+# same goes for encrypt.portal.key_path and quarantine.link_key_path.
 # dkim.sign_outbound: sign outbound tenant mail with every active key for the From domain.
 #   A signing failure defers the message rather than sending it unsigned.
 # dkim.seal_arc: ARC seal inbound mail a stage modified, with the "_gateway" tenant's key
@@ -326,12 +328,12 @@ mode = "enforce"
 #       currawongd --config ... dkim activate --tenant <id> --domain <d> --selector <s>
 #         (checks DNS serves the record, then signs; retires the previous key, keep it in DNS 7 days)
 #       currawongd --config ... dkim records --tenant <id> --domain <d>  (pending/active/retired)
-#   Run them as root when only root can write to the directory of kek_path. New files are
-#   given to the user that owns the directory of the database.
+#   Run them as root or as the user the gateway runs as. Files that root makes are given to
+#   the user that owns the directory of the database.
 # Nothing is signed until the key database exists.
 [dkim]
 database = "/var/lib/currawong/dkim.sqlite"
-kek_path = "/etc/currawong/dkim.kek"
+kek_path = "/var/lib/currawong/dkim.kek"
 sign_outbound = true
 seal_arc = true
 
@@ -470,7 +472,7 @@ min_confidence = 50
 [encrypt.portal]
 enabled = false
 dir = "/var/lib/currawong/portal"
-key_path = "/etc/currawong/portal.key"
+key_path = "/var/lib/currawong/portal.key"
 listen = "127.0.0.1:8026"
 base_url = "https://secure.example.com.au"
 from = ""
@@ -498,7 +500,7 @@ trusted_proxies = ["127.0.0.1/32", "::1/128"]
 retention_days = 30
 queue_retention_days = { malware = 90 }
 user_release_queues = ["spam"]
-link_key_path = "/etc/currawong/quarantine-link.key"
+link_key_path = "/var/lib/currawong/quarantine-link.key"
 link_base_url = "https://quarantine.currawong.example.test"
 link_ttl_hours = 72
 digests = false

@@ -1,7 +1,6 @@
 //! `currawongd dkim` and `currawongd admin` make key and database files, and
-//! are often run as root: with the packaged layout only root can create
-//! `/etc/currawong/dkim.kek`. The files are private to their owner, so one
-//! that stayed with root would stop the gateway from starting.
+//! are often run as root. The files are private to their owner, so one that
+//! stayed with root would stop the gateway from starting.
 use std::path::{Path, PathBuf};
 
 /// Gives the files a command creates to the user that owns the state

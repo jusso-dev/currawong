@@ -250,9 +250,9 @@ async fn extracted_parts_are_sent_to_clamd() {
     let out = dir.path().join("parts");
     std::fs::create_dir(&out).unwrap();
     let pool = WorkerPool::new(worker_bin(), 30, 10);
-    let ScanOutcome::Parsed(parsed) = pool.scan_file_into("1", &path, &limits(), Some(&out)).await
-    else {
-        panic!("worker failed");
+    let parsed = match pool.scan_file_into("1", &path, &limits(), Some(&out)).await {
+        ScanOutcome::Parsed(parsed) => parsed,
+        other => panic!("worker failed: {other:?}"),
     };
     let client = ClamdClient::new(ClamdAddress::Tcp(fake_clamd().await.to_string()), true);
     let raw_only = client.scan_message(raw.as_bytes(), &[]).await;

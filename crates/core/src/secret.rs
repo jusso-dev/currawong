@@ -25,7 +25,16 @@ pub fn create_key_file(path: &Path, key: &[u8]) -> io::Result<()> {
         linked => linked,
     });
     let _ = fs::remove_file(&tmp);
-    written?;
+    written.map_err(|err| match err.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => io::Error::new(
+            err.kind(),
+            format!(
+                "{err}. The gateway makes this key itself, so the path has to be in a \
+                 directory that it can write to, such as /var/lib/currawong"
+            ),
+        ),
+        _ => err,
+    })?;
     #[cfg(unix)]
     fs::File::open(parent)?.sync_all()?;
     Ok(())
@@ -148,6 +157,22 @@ mod tests {
         assert_eq!(fs::read(&old).unwrap(), b"rows");
         let err = private_database(&dir.path().join("missing/x.sqlite")).unwrap_err();
         assert!(err.to_string().contains("missing/x.sqlite"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_that_cannot_be_made_there_says_where_it_can() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |mode| std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(mode));
+        mode(0o500).unwrap();
+        let made = create_key_file(&dir.path().join("a.key"), &[7; 32]);
+        mode(0o700).unwrap();
+        // Root writes there all the same.
+        if let Err(err) = made {
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(err.to_string().contains("/var/lib/currawong"), "{err}");
+        }
     }
 
     #[test]

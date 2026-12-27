@@ -989,7 +989,7 @@ impl Default for PortalConfig {
         Self {
             enabled: false,
             dir: PathBuf::from("/var/lib/currawong/portal"),
-            key_path: PathBuf::from("/etc/currawong/portal.key"),
+            key_path: PathBuf::from("/var/lib/currawong/portal.key"),
             listen: "127.0.0.1:8026".into(),
             base_url: String::new(),
             from: String::new(),
@@ -1079,7 +1079,7 @@ impl Default for QuarantineConfig {
             retention_days: 30,
             queue_retention_days: BTreeMap::new(),
             user_release_queues: vec!["spam".into()],
-            link_key_path: PathBuf::from("/etc/currawong/quarantine-link.key"),
+            link_key_path: PathBuf::from("/var/lib/currawong/quarantine-link.key"),
             link_base_url: String::new(),
             link_ttl_hours: 72,
             digests: false,
@@ -1436,7 +1436,7 @@ impl Default for DkimConfig {
     fn default() -> Self {
         Self {
             database: PathBuf::from("/var/lib/currawong/dkim.sqlite"),
-            kek_path: PathBuf::from("/etc/currawong/dkim.kek"),
+            kek_path: PathBuf::from("/var/lib/currawong/dkim.kek"),
             sign_outbound: true,
             seal_arc: true,
         }
@@ -1598,11 +1598,32 @@ impl Config {
     /// Load TOML, then apply `CURRAWONG_` environment variables.
     /// Nested keys use `__`, for example `CURRAWONG_LIMITS__MAX_RECIPIENTS`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        Figment::new()
+        let mut cfg: Self = Figment::new()
             .merge(Toml::file(path))
             .merge(Env::prefixed("CURRAWONG_").split("__"))
             .extract()
-            .map_err(|err| ConfigError::Load(err.to_string()))
+            .map_err(|err| ConfigError::Load(err.to_string()))?;
+        cfg.keep_old_keys(|path| path.exists());
+        Ok(cfg)
+    }
+
+    /// The keys that the gateway makes itself had their default place in
+    /// `/etc/currawong`, where every package lets it read only. One that an
+    /// earlier version left there goes on being used.
+    fn keep_old_keys(&mut self, exists: impl Fn(&Path) -> bool) {
+        for path in [
+            &mut self.dkim.kek_path,
+            &mut self.encrypt.portal.key_path,
+            &mut self.quarantine.link_key_path,
+        ] {
+            let Ok(name) = path.strip_prefix("/var/lib/currawong") else {
+                continue;
+            };
+            let old = Path::new("/etc/currawong").join(name);
+            if !exists(path) && exists(&old) {
+                *path = old;
+            }
+        }
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -2563,5 +2584,27 @@ mod tests {
             "10.0.0.0/8".into(),
         ];
         cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn keys_from_an_earlier_version_stay_in_use() {
+        let paths = |there: &[&str]| {
+            let mut cfg = Config::default();
+            cfg.quarantine.link_key_path = "/srv/keys/link.key".into();
+            cfg.keep_old_keys(|path| there.iter().any(|at| path == Path::new(at)));
+            (
+                cfg.dkim.kek_path.display().to_string(),
+                cfg.encrypt.portal.key_path.display().to_string(),
+                cfg.quarantine.link_key_path.display().to_string(),
+            )
+        };
+        let (new, old) = ("/var/lib/currawong/dkim.kek", "/etc/currawong/dkim.kek");
+        let portal = "/var/lib/currawong/portal.key";
+        let own = "/srv/keys/link.key";
+        let expect = |dkim: &str| (dkim.to_string(), portal.to_string(), own.to_string());
+        assert_eq!(paths(&[]), expect(new));
+        assert_eq!(paths(&[old, "/etc/currawong/link.key"]), expect(old));
+        // Once there is one in the new place, that is the one.
+        assert_eq!(paths(&[old, new]), expect(new));
     }
 }
