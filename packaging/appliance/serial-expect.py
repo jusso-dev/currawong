@@ -21,6 +21,7 @@ import time
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\x1b[=>78]")
 WIZARD = "Currawong setup"
 RUNNING = "Currawong is running"
+NOT_STARTED = "The gateway did not start"
 
 
 class Console:
@@ -47,6 +48,7 @@ class Console:
         Fail at once if `bad` appears first."""
         while (found := self.text.find(needle, self.pos)) < 0:
             if bad and self.text.find(bad, self.pos) >= 0:
+                self.settle()
                 fail(f"{what}: saw {bad!r}. Last console text:\n{self.text[-3000:]}")
             if time.monotonic() > self.deadline:
                 tail = self.text[-2000:]
@@ -66,6 +68,22 @@ class Console:
             self.text = re.sub(r"[ \t]+", " ", plain)
         self.pos = found + len(needle)
         print(f"ok: {what}", flush=True)
+
+    def settle(self, seconds=3):
+        """Read what follows, so that the reason is in the failure."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                chunk = self.sock.recv(65536)
+            except socket.timeout:
+                continue
+            if not chunk:
+                return
+            self.log.write(chunk)
+            self.raw += chunk
+        self.log.flush()
+        plain = ANSI.sub(b" ", self.raw).decode("utf-8", "replace")
+        self.text = re.sub(r"[ \t]+", " ", plain)
 
     def send(self, data, pause=0.15):
         for ch in data:
@@ -103,7 +121,7 @@ def main():
     console.send(password + "\t")
     console.send(password + "\t")
     console.send("\r")                        # Save
-    console.expect(RUNNING, "the wizard to save and start currawongd")
+    console.expect(RUNNING, "the wizard to save and start currawongd", bad=NOT_STARTED)
     console.send("\r")
     console.expect("login:", "the serial login prompt after setup")
     # Log in and check the daemon from inside the VM. The result markers are

@@ -55,6 +55,8 @@ Then run `sudo currawong-setup` to write a real config.
 
 On Save it validates every field, renders a short `/etc/currawong/currawong.toml` through the TOML serialiser (so input cannot add keys; everything else keeps its default), writes it to a temporary file created 0640 and owned by group `currawong`, runs `currawongd --check-config` on that file, and only then renames it over the old config. The certificate and key are generated in-process (rcgen, P-256, 825 days) and written the same way, so neither is ever world-readable. It then enables and restarts `currawongd`.
 
+If the gateway does not start, the wizard shows the last errors it logged, since nobody can log in to the appliance to look until setup is done. `currawongd --check-config`, which the wizard runs as root, creates no files.
+
 With `--firstboot --tty NAME` (the appliance) it also sets the system hostname and the root password (passed to `chpasswd` on stdin), writes `/var/lib/currawong/.setup-complete`, and stops the wizard on the other console. Esc does not leave the wizard on first boot. A serial console reports a 0x0 window, so the wizard falls back to 80x24 there.
 
 ## Appliance image

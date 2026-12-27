@@ -10,6 +10,10 @@ if [ "$1" = "configure" ]; then
             --no-create-home --shell /usr/sbin/nologin currawong
     fi
     install -d -m 0750 -o currawong -g currawong /var/spool/currawong /var/lib/currawong
+    # currawong-setup used to make the spam store as root, so the gateway could
+    # read it at best and never learn from released mail.
+    find /var/lib/currawong -maxdepth 1 -type f -links 1 -user root -name '*.sqlite*' \
+        -exec chown -h currawong:currawong {} +
     install -d -m 0750 -o root -g currawong /etc/currawong
     if [ -f /etc/currawong/currawong.toml ]; then
         chgrp currawong /etc/currawong/currawong.toml

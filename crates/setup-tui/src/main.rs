@@ -207,7 +207,7 @@ fn save(
         );
     }
     run_cmd("systemctl", &["enable", "currawongd.service"])?;
-    run_cmd("systemctl", &["restart", "currawongd.service"])?;
+    run_cmd("systemctl", &["restart", "currawongd.service"]).map_err(not_started)?;
     if let Some(dir) = args.marker.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -242,6 +242,19 @@ fn run_cmd(program: &str, cmd_args: &[&str]) -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ))
     }
+}
+
+/// systemctl only says to look at the journal, and on the appliance nobody can
+/// log in to do that until setup is done.
+fn not_started(systemctl: String) -> String {
+    let journal = Command::new("journalctl")
+        .args(["-b", "-u", "currawongd.service", "-n", "60", "-o", "cat"])
+        .arg("--no-pager")
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    let reason = apply::start_failure(&journal).unwrap_or(systemctl);
+    format!("The gateway did not start.\n{reason}")
 }
 
 /// Through chpasswd's stdin, so the password is never in argv or a file.
@@ -316,7 +329,9 @@ fn draw_form(frame: &mut Frame, form: &Form) {
         lines.push(Line::from(field.help));
     }
     if let Some(err) = &form.error {
-        lines.push(Line::styled(err.clone(), Style::new().fg(Color::Red)));
+        for line in err.lines() {
+            lines.push(Line::styled(line, Style::new().fg(Color::Red)));
+        }
     }
     render(frame, lines);
 }

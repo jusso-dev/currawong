@@ -100,6 +100,24 @@ pub fn install_config(
     Ok(dest)
 }
 
+/// Why currawongd did not start, from the end of its journal: what it said
+/// itself, not systemd's lines about it. The same reason is there once for
+/// every restart, so repeats are left out.
+pub fn start_failure(journal: &str) -> Option<String> {
+    let mut reasons: Vec<&str> = Vec::new();
+    for line in journal.lines().rev() {
+        let said = line.trim();
+        let error = said.starts_with("currawongd: ") || said.contains("\"level\":\"ERROR\"");
+        if error && !reasons.contains(&said) {
+            reasons.insert(0, said);
+        }
+        if reasons.len() == 3 {
+            break;
+        }
+    }
+    (!reasons.is_empty()).then(|| reasons.join("\n"))
+}
+
 pub fn cert_exists(conf_dir: &Path) -> bool {
     conf_dir.join(CERT_FILE).exists() || conf_dir.join(KEY_FILE).exists()
 }
@@ -174,6 +192,21 @@ mod tests {
             1,
             "no temp file left"
         );
+    }
+
+    #[test]
+    fn a_failed_start_is_explained_by_the_daemon_once() {
+        let once = "Starting currawongd.service - Currawong email security gateway...\n\
+                    currawongd: bayes store: /x/bayes.sqlite: Permission denied\n\
+                    currawongd.service: Control process exited, code=exited, status=1/FAILURE\n";
+        assert_eq!(
+            start_failure(&once.repeat(3)).unwrap(),
+            "currawongd: bayes store: /x/bayes.sqlite: Permission denied"
+        );
+        let running = r#"{"level":"INFO","fields":{"message":"a"}}
+{"level":"ERROR","fields":{"message":"currawongd stopped","err":"port in use"}}"#;
+        assert!(start_failure(running).unwrap().contains("port in use"));
+        assert_eq!(start_failure("Started currawongd.service\n"), None);
     }
 
     #[test]
