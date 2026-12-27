@@ -212,6 +212,9 @@ impl GuardedService {
             return Ok(client.clone());
         }
         let client = reqwest::Client::builder()
+            // A proxy from the environment would get the message instead of
+            // the address the guard has checked.
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .https_only(true)
             .resolve(url.host_str().unwrap_or_default(), peer)

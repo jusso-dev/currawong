@@ -135,12 +135,14 @@ impl OutboundTls {
     /// HTTPS client for MTA-STS policies and TLS-RPT uploads. No redirects
     /// (RFC 8461 section 3.3), the same WebPKI roots, and names resolve only
     /// to public addresses unless `allow_private` (`delivery.allow_private_mx`).
+    /// Proxies from the environment are ignored: they would do the resolving.
     pub fn http_client(&self, allow_private: bool) -> Result<reqwest::Client, String> {
         let mut config = (*self.webpki_config()?).clone();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         reqwest::Client::builder()
             .use_preconfigured_tls(config)
             .https_only(true)
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(PublicResolver { allow_private })
             .connect_timeout(Duration::from_secs(30))

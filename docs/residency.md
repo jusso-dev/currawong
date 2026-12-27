@@ -38,6 +38,8 @@ The default CIDRs are loopback plus every RFC 1918 range (`10.0.0.0/8`, `172.16.
 
 Raw TCP peers call `check_socket`.
 
+`HTTPS_PROXY` and the like are ignored for every destination the guard checks, and for the hosts below that a recipient's DNS chooses: a proxy would get the connection instead of the address that was checked. Single sign-on (`admin.oidc`) carries no mail and does use them.
+
 The sandbox and LLM clients (`crates/scan/src/endpoint.rs`) use `reqwest` directly, because an override names the configured base URL and `GuardedClient` checks each full request URL. They follow the same rules: the configured URL is checked before every request, every address its name resolves to is checked when a connection is made and only those addresses are used, and redirects are never followed.
 
 ## Recipient-designated hosts
