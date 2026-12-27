@@ -80,6 +80,29 @@ fn build_acceptor(cert: &Path, key: &Path) -> Result<TlsAcceptor, TlsError> {
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
+/// What is wrong with the pair in `tls.cert` and `tls.key`, for
+/// `--check-config`. Not an error there: setup checks the configuration before
+/// it makes the certificate.
+pub fn problem(cert: &Path, key: &Path, now: i64) -> Option<String> {
+    let loaded = load_certs(cert).and_then(|certs| {
+        let expires = certs.first().and_then(|leaf| expiry(leaf));
+        build_server_config(certs, load_key(key)?)?;
+        Ok(expires)
+    });
+    let left = match loaded {
+        Err(err) => {
+            let (cert, key) = (cert.display(), key.display());
+            return Some(format!("{cert} and {key} do not load: {err}"));
+        }
+        Ok(expires) => expires? - now,
+    };
+    match left / 86_400 {
+        _ if left <= 0 => Some(format!("{} has expired", cert.display())),
+        days @ 0..=13 => Some(format!("{} expires in {days} days", cert.display())),
+        _ => None,
+    }
+}
+
 /// When the certificate stops being valid, in Unix seconds.
 fn expiry(leaf: &CertificateDer) -> Option<i64> {
     let (_, cert) = x509_parser::parse_x509_certificate(leaf).ok()?;
@@ -111,4 +134,37 @@ pub fn tls_labels(conn: &rustls::ServerConnection) -> (String, String) {
         .map(|suite| format!("{:?}", suite.suite()))
         .unwrap_or_else(|| "unknown".into());
     (version, cipher)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pair_that_does_not_load_or_is_about_to_expire_is_a_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+        let now = time::OffsetDateTime::now_utc();
+        let write = |days: i64| {
+            let pair = rcgen::KeyPair::generate().unwrap();
+            let mut params = rcgen::CertificateParams::new(vec!["gw.test".into()]).unwrap();
+            params.not_before = now - time::Duration::days(100);
+            params.not_after = now + time::Duration::days(days) + time::Duration::hours(1);
+            std::fs::write(&cert, params.self_signed(&pair).unwrap().pem()).unwrap();
+            std::fs::write(&key, pair.serialize_pem()).unwrap();
+        };
+        let found = || problem(&cert, &key, now.unix_timestamp());
+        assert!(found().unwrap().contains("cert.pem"), "missing");
+        write(14);
+        assert_eq!(found(), None);
+        write(13);
+        assert!(found().unwrap().ends_with("cert.pem expires in 13 days"));
+        write(-1);
+        assert!(found().unwrap().ends_with("cert.pem has expired"));
+        // The key of another certificate.
+        write(90);
+        let other = rcgen::KeyPair::generate().unwrap();
+        std::fs::write(&key, other.serialize_pem()).unwrap();
+        assert!(found().unwrap().contains("do not load"));
+    }
 }

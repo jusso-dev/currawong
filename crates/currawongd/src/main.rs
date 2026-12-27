@@ -81,6 +81,12 @@ async fn main() {
                 println!("policy warning: {warning}");
             }
         }
+        if let (Some(cert), Some(key)) = (&cfg.tls.cert, &cfg.tls.key) {
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            if let Some(problem) = currawong_smtp::tls::problem(cert, key, now) {
+                println!("tls warning: {problem}");
+            }
+        }
         println!("configuration ok");
         return;
     }

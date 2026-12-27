@@ -322,6 +322,10 @@ fn checking_the_configuration_creates_no_files() {
         .unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{said}");
+    // Setup makes the certificate after the check, so this is only a warning.
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("tls warning: "), "{said}");
+    assert!(said.ends_with("configuration ok\n"), "{said}");
     let mut left: Vec<_> = std::fs::read_dir(root.join("state"))
         .unwrap()
         .chain(std::fs::read_dir(root).unwrap())

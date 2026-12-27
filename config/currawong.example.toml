@@ -60,6 +60,7 @@ role = "submission"
 
 # tls.cert and tls.key: PEM paths. Reloaded on SIGHUP without closing a
 # listener; if the new files do not load, the old certificate stays in use.
+# --check-config warns when they do not load or expire within 14 days.
 # tls.acme (off unless present): get the certificate from an ACME CA instead
 # of tls.cert and tls.key (set one or the other). HTTP-01 only: the CA must
 # reach http_bind as port 80 on every name in domains. Setting it accepts the
