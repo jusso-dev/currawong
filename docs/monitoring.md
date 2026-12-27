@@ -26,6 +26,7 @@ Metrics never carry an address, a subject or message content. The Exchange and f
 | `currawong_spool_depth` | Messages waiting in the spool |
 | `currawong_spool_oldest_message_age_seconds` | How long the oldest of them has waited |
 | `currawong_spool_bad_files` | Files that recovery could not repair and put in `<spool.dir>/bad` for you to look at |
+| `currawong_spool_free_bytes` | Room left on the disk that holds the spool. Below `limits.spool_min_free_bytes`, or the largest message if that is more, all mail is put off with a 452 |
 | `currawong_delivery_outcomes_total{outcome}` | Changes in a recipient's delivery status: `delivered`, `temp`, `perm`, `bounced` or `recalled` |
 | `currawong_delivery_tls_fallback_total{reason}` | Clear-text deliveries ([outbound-tls.md](outbound-tls.md)) |
 | `currawong_tls_certificate_expiry_timestamp_seconds` | When the certificate in use expires, in Unix seconds. Missing without TLS |
@@ -63,13 +64,14 @@ Worth an alert:
 - `currawong_spool_depth` rising for longer than your usual peak.
 - `currawong_spool_oldest_message_age_seconds` more than two hours above `delivery.max_age_days` in seconds. Mail that cannot be delivered has bounced by then, so something else is holding the message: look for its id in `currawongd queue list` and in the log.
 - `currawong_spool_bad_files` above 0. An accepted message may be waiting there.
+- `currawong_spool_free_bytes` below twice `limits.spool_min_free_bytes`. Under that limit the gateway takes no mail, and `/readyz` fails.
 - A jump in `currawong_auth_results_total{result="temperror"}`, which usually means that DNS is failing. A DMARC `temperror` defers the message.
 - A jump in `currawong_smtp_logins_total{result=~"rejected|locked"}`: somebody is guessing passwords, or a device still has an old one. The log has the address of each failure, and [`login_locked`](events.md) events name the login under attack.
 - `time() - currawong_clamd_signatures_timestamp_seconds > 7 * 86400`: freshclam has stopped. clamd still answers, from signatures that miss new malware. The gateway logs this once a day as well.
 - `currawong_tls_certificate_expiry_timestamp_seconds - time() < 14 * 86400`: the certificate expires within 14 days. ACME renews a 90-day certificate with 30 days left, so this also catches a renewal that keeps failing.
 - `currawong_smtp_active_connections` close to `limits.max_connections`. New connections get a 421 at the limit.
 
-Without Prometheus, a platform administrator sees the queue, ClamAV, the certificate and files set aside on the admin UI's **Health** page, and what needs somebody on **Overview**.
+Without Prometheus, a platform administrator sees the queue, the disk space, ClamAV, the certificate and files set aside on the admin UI's **Health** page, and what needs somebody on **Overview**.
 
 ## Shutdown
 

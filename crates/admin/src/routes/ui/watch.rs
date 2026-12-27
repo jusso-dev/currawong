@@ -75,6 +75,7 @@ fn gateway_line(check: health::GatewayCheck) -> GatewayLine {
     GatewayLine {
         what: match check.name {
             "queue" => "Mail in the queue",
+            "disk" => "Disk space",
             "clamd" => "Virus scanning",
             "certificate" => "Certificate",
             _ => "Files set aside",

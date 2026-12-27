@@ -10,6 +10,8 @@ pub struct Vitals {
     pub clamd: Option<Clamd>,
     /// `None` until it has been counted.
     pub queue: Option<Queue>,
+    /// Bytes free where the spool is.
+    pub spool_free: Option<u64>,
 }
 
 /// Validity, in Unix seconds.
@@ -52,6 +54,7 @@ static NOW: Mutex<Vitals> = Mutex::new(Vitals {
     certificate: None,
     clamd: None,
     queue: None,
+    spool_free: None,
 });
 
 pub fn read() -> Vitals {

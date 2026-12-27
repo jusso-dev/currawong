@@ -135,6 +135,7 @@ async fn concurrent_spool_probes_do_not_race() {
     let dir = tempfile::tempdir().unwrap();
     let check = Arc::new(SpoolWritable {
         dir: dir.path().to_path_buf(),
+        needed: 1,
     });
     let mut set = tokio::task::JoinSet::new();
     for _ in 0..64 {
@@ -152,6 +153,7 @@ async fn a_timed_out_spool_probe_leaves_no_file() {
     let dir = tempfile::tempdir().unwrap();
     let check = SpoolWritable {
         dir: dir.path().to_path_buf(),
+        needed: 1,
     };
     for _ in 0..32 {
         let _ = tokio::time::timeout(std::time::Duration::ZERO, check.check()).await;
@@ -219,4 +221,17 @@ Card 4111 1111 1111 1111\r\n";
         body.contains("currawong_smtp_active_connections"),
         "missing active connections metric:\n{body}"
     );
+}
+
+/// All mail gets a 452 then, so another gateway should have it.
+#[tokio::test]
+async fn a_full_disk_is_not_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |needed| SpoolWritable {
+        dir: dir.path().into(),
+        needed,
+    };
+    check(1).check().await.unwrap();
+    let err = check(u64::MAX).check().await.unwrap_err();
+    assert!(err.contains("bytes free"), "{err}");
 }

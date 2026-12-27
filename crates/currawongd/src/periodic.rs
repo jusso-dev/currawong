@@ -16,7 +16,7 @@ use currawong_core::{
     },
     telemetry::{
         ReadinessCheck, CLAMD_SIGNATURES, RESIDENCY_REPORT_FAILURES_TOTAL, SPOOL_BAD_FILES,
-        SPOOL_DEPTH, SPOOL_OLDEST_AGE,
+        SPOOL_DEPTH, SPOOL_FREE_BYTES, SPOOL_OLDEST_AGE,
     },
 };
 use currawong_scan::ClamdClient;
@@ -294,7 +294,11 @@ pub async fn record_spool_depth(spool: &Spool) -> Result<usize, String> {
         oldest_new_secs: new.unwrap_or_default().as_secs(),
         bad_files: bad.count as u64,
     };
-    vitals::update(|now| now.queue = Some(queue));
+    let free = currawong_core::disk::free_bytes(spool.root());
+    if let Some(free) = free {
+        metrics::gauge!(SPOOL_FREE_BYTES).set(free as f64);
+    }
+    vitals::update(|now| (now.queue, now.spool_free) = (Some(queue), free));
     Ok(waiting.count)
 }
 

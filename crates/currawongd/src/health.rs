@@ -34,6 +34,8 @@ static PROBE: AtomicU64 = AtomicU64::new(0);
 
 pub struct SpoolWritable {
     pub dir: std::path::PathBuf,
+    /// Below this the gateway takes no mail.
+    pub needed: u64,
 }
 
 #[async_trait]
@@ -45,6 +47,14 @@ impl ReadinessCheck for SpoolWritable {
     async fn check(&self) -> Result<(), String> {
         if !self.dir.is_dir() {
             return Err(format!("spool {} is not a directory", self.dir.display()));
+        }
+        if let Some(free) = currawong_core::disk::free_bytes(&self.dir) {
+            if free < self.needed {
+                return Err(format!(
+                    "spool has {free} bytes free, {} needed",
+                    self.needed
+                ));
+            }
         }
         // A unique name per probe, so concurrent /readyz calls do not race.
         let probe = self.dir.join(format!(
@@ -134,6 +144,7 @@ pub fn checks_for(cfg: &Config) -> Vec<Arc<dyn ReadinessCheck>> {
     vec![
         Arc::new(SpoolWritable {
             dir: cfg.spool.dir.clone(),
+            needed: cfg.limits.free_space_needed(),
         }),
         Arc::new(ClamdReady {
             address: cfg.scanner.clamd.address.clone(),

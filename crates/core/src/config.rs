@@ -1290,6 +1290,13 @@ impl Default for MetricsConfig {
     }
 }
 
+impl LimitsConfig {
+    /// Mail is put off with a 452 while the spool has less room than this.
+    pub fn free_space_needed(&self) -> u64 {
+        self.spool_min_free_bytes.max(self.max_message_bytes)
+    }
+}
+
 impl Default for LimitsConfig {
     fn default() -> Self {
         Self {

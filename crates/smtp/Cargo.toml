@@ -43,7 +43,6 @@ url = { workspace = true }
 pin-project-lite = { workspace = true }
 rand = { workspace = true }
 metrics = { workspace = true }
-libc = { workspace = true }
 ulid = { workspace = true }
 instant-acme = { workspace = true }
 x509-parser = { workspace = true }

@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use currawong_core::{vitals::Vitals, Direction};
+use currawong_core::{disk::gib, vitals::Vitals, Direction};
 use currawong_integrations::{
     directory_sync::SyncStatus,
     feeds::{FeedStatus, FeedStore},
@@ -89,7 +89,7 @@ const BOUNCE_SLACK_SECS: u64 = 2 * 3600;
 /// One thing about the gateway itself.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct GatewayCheck {
-    /// `queue`, `clamd`, `certificate` or `files`.
+    /// `queue`, `disk`, `clamd`, `certificate` or `files`.
     pub name: &'static str,
     /// `good`, `idle` (nothing to judge), `soon` (somebody has to see to it) or
     /// `failed` (mail is affected now).
@@ -110,6 +110,7 @@ struct Setup<'a> {
     max_age_days: u64,
     poll_secs: u64,
     spool: std::path::Display<'a>,
+    space_needed: u64,
     clamd_required: bool,
     acme: bool,
 }
@@ -133,6 +134,7 @@ fn span(secs: u64) -> String {
 
 fn checks(seen: &Vitals, now: i64, setup: &Setup) -> Vec<GatewayCheck> {
     let mut all = vec![queue_check(seen, now, setup)];
+    all.extend(seen.spool_free.map(|free| disk_check(free, setup)));
     if let Some(clamd) = seen.clamd {
         all.push(clamd_check(clamd, now, setup));
     }
@@ -198,6 +200,28 @@ fn queue_check(seen: &Vitals, now: i64, setup: &Setup) -> GatewayCheck {
         "Waiting"
     };
     check("idle", state, what, None)
+}
+
+fn disk_check(free: u64, setup: &Setup) -> GatewayCheck {
+    let needed = gib(setup.space_needed);
+    let spool = &setup.spool;
+    let (level, state, advice) = if free < setup.space_needed {
+        let advice = format!("The disk is full, so all mail is put off until {needed} are free. Make room on the disk that holds {spool}.");
+        ("failed", "Full", Some(advice))
+    } else if free < setup.space_needed.saturating_mul(2) {
+        let advice = format!("The disk is nearly full. Below {needed} the gateway takes no mail. Make room on the disk that holds {spool}.");
+        ("soon", "Nearly full", Some(advice))
+    } else {
+        ("good", "Good", None)
+    };
+    GatewayCheck {
+        name: "disk",
+        level,
+        state,
+        seen: format!("{} free", gib(free)),
+        at: None,
+        advice,
+    }
 }
 
 fn clamd_check(clamd: currawong_core::vitals::Clamd, now: i64, setup: &Setup) -> GatewayCheck {
@@ -277,6 +301,7 @@ pub fn gateway(state: &AppState, actor: &Actor) -> Option<Vec<GatewayCheck>> {
             max_age_days: cfg.delivery.max_age_days,
             poll_secs: cfg.delivery.poll_secs,
             spool: cfg.spool.dir.display(),
+            space_needed: cfg.limits.free_space_needed(),
             clamd_required: cfg.scanner.clamd.required,
             acme: cfg.tls.acme.is_some(),
         };
@@ -422,12 +447,14 @@ mod tests {
                 oldest_new_secs: 5,
                 bad_files: 0,
             }),
+            spool_free: None,
         };
         change(&mut seen);
         let setup = Setup {
             max_age_days: 5,
             poll_secs: 30,
             spool: std::path::Path::new("/var/spool/currawong").display(),
+            space_needed: 1 << 30,
             clamd_required: required,
             acme: false,
         };
@@ -462,6 +489,10 @@ mod tests {
             look(|seen| seen.queue = None, true)[0],
             ("idle", "Not known")
         );
+        let disk = |free: u64| look(|seen| seen.spool_free = Some(free), true)[1];
+        assert_eq!(disk(1 << 29), ("failed", "Full"));
+        assert_eq!(disk(3 << 29), ("soon", "Nearly full"));
+        assert_eq!(disk(2 << 30), ("good", "Good"));
         let bad = look(|seen| seen.queue.as_mut().unwrap().bad_files = 1, true);
         assert_eq!(bad[3], ("soon", "Check"));
     }

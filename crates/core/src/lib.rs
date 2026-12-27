@@ -3,6 +3,7 @@ pub mod config;
 pub mod content;
 pub mod csv;
 pub mod directory;
+pub mod disk;
 pub mod net;
 pub mod remediation;
 pub mod report;

@@ -776,11 +776,9 @@ impl Session<'_> {
             conn.reply("503 5.5.1 need RCPT first").await?;
             return Ok(Flow::Continue);
         }
-        let needed = self
-            .limits
-            .spool_min_free_bytes
-            .max(self.limits.max_message_bytes);
-        if free_bytes(self.ctx.spool.root()).is_some_and(|free| free < needed) {
+        let needed = self.limits.free_space_needed();
+        if currawong_core::disk::free_bytes(self.ctx.spool.root()).is_some_and(|free| free < needed)
+        {
             tracing::warn!("spool is low on space; deferring DATA");
             conn.reply("452 4.3.1 insufficient system storage").await?;
             return Ok(Flow::Continue);
@@ -961,25 +959,6 @@ impl Session<'_> {
         }
         Ok(Flow::Continue)
     }
-}
-
-/// Bytes free to unprivileged users on the file system holding `path`.
-#[cfg(unix)]
-fn free_bytes(path: &std::path::Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `path` is a valid C string and `stat` is a writable statvfs.
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
-        return None;
-    }
-    #[allow(clippy::unnecessary_cast)]
-    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
-}
-
-#[cfg(not(unix))]
-fn free_bytes(_path: &std::path::Path) -> Option<u64> {
-    None
 }
 
 fn count_login(result: &'static str) {

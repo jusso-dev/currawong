@@ -23,6 +23,7 @@ pub const LOGIN_RESULTS: [&str; 4] = ["accepted", "rejected", "locked", "error"]
 pub const SPOOL_DEPTH: &str = "currawong_spool_depth";
 pub const SPOOL_OLDEST_AGE: &str = "currawong_spool_oldest_message_age_seconds";
 pub const SPOOL_BAD_FILES: &str = "currawong_spool_bad_files";
+pub const SPOOL_FREE_BYTES: &str = "currawong_spool_free_bytes";
 /// Set when a certificate is loaded, so it is missing on a gateway without TLS.
 pub const TLS_CERT_EXPIRY: &str = "currawong_tls_certificate_expiry_timestamp_seconds";
 pub const SCAN_DURATION_SECONDS: &str = "currawong_scan_duration_seconds";
@@ -148,6 +149,10 @@ fn describe_metrics() {
     metrics::describe_gauge!(
         SPOOL_BAD_FILES,
         "Files that recovery could not repair and set aside in the spool's bad directory"
+    );
+    metrics::describe_gauge!(
+        SPOOL_FREE_BYTES,
+        "Room left on the file system that holds the spool"
     );
     metrics::describe_gauge!(
         CLAMD_SIGNATURES,
