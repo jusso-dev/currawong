@@ -27,6 +27,7 @@ type RcptReply = Arc<dyn Fn(&str) -> Vec<u8> + Send + Sync>;
 struct Script {
     /// `None` accepts the connection and never greets.
     greeting: Option<Vec<u8>>,
+    ehlo: Vec<u8>,
     rcpt: RcptReply,
 }
 
@@ -34,6 +35,7 @@ impl Script {
     fn ok() -> Self {
         Self {
             greeting: Some(b"220 sink ESMTP\r\n".to_vec()),
+            ehlo: b"250-sink\r\n250 8BITMIME\r\n".to_vec(),
             rcpt: Arc::new(|_| b"250 2.1.5 ok\r\n".to_vec()),
         }
     }
@@ -98,7 +100,7 @@ async fn sink_at(bind: &str, script: Script) -> Sink {
                         .unwrap_or("")
                         .to_ascii_uppercase();
                     let reply: Vec<u8> = match verb.as_str() {
-                        "EHLO" | "HELO" => b"250-sink\r\n250 8BITMIME\r\n".to_vec(),
+                        "EHLO" | "HELO" => script.ehlo.clone(),
                         "MAIL" | "RSET" => b"250 2.1.0 ok\r\n".to_vec(),
                         "RCPT" => {
                             let addr = text
@@ -453,6 +455,102 @@ async fn expired_message_bounces_every_pending_recipient() {
     );
     assert!(dsn.contains("Status: 5.4.7"), "{dsn}");
     assert!(dsn.contains("450 busy"), "{dsn}");
+}
+
+/// Deliver `body` to a server that answers EHLO with `offers`. What it was
+/// sent, and the status of each recipient.
+async fn relayed(
+    offers: &str,
+    rcpts: &[&str],
+    body: &str,
+) -> (Option<Session>, Vec<(String, String)>) {
+    let h = harness().await;
+    let mut lines: Vec<&str> = vec!["sink"];
+    lines.extend(offers.split(','));
+    let last = lines.len() - 1;
+    let ehlo = lines.iter().enumerate().map(|(n, line)| {
+        let mark = if n == last { ' ' } else { '-' };
+        format!("250{mark}{line}\r\n")
+    });
+    let mut mx = sink(Script {
+        ehlo: ehlo.collect::<String>().into_bytes(),
+        ..Script::ok()
+    })
+    .await;
+    let mut cfg = h.cfg.clone();
+    route(&mut cfg, "example.test", mx.addr);
+    let env = envelope("a@outside.test", rcpts);
+    let raw = std::io::Cursor::new(body.as_bytes().to_vec());
+    h.spool.accept(env.clone(), raw).await.unwrap();
+    let deliverer = Deliverer::new(Arc::clone(&h.spool), Arc::new(cfg), Arc::new(MapDns::new()));
+    deliverer.deliver(&env.id).await.unwrap();
+    let after = h.spool.load(&env.id).await.unwrap();
+    let statuses = after.rcpt_status.into_iter();
+    let session = tokio::time::timeout(Duration::from_secs(10), mx.sessions.recv()).await;
+    let statuses = statuses.map(|s| (s.status, s.detail)).collect();
+    (session.unwrap(), statuses)
+}
+
+fn mail_command(session: &Session) -> Option<&str> {
+    let found = session.commands.iter().find(|c| c.starts_with("MAIL"));
+    found.map(|command| command.trim_end())
+}
+
+#[tokio::test]
+async fn the_next_server_is_told_what_it_needs_to_know() {
+    let all = "SIZE 100000,8BITMIME,SMTPUTF8";
+    let plain = "Subject: hi\r\n\r\nplain\r\n";
+    let (session, _) = relayed(all, &["b@example.test"], plain).await;
+    let session = session.unwrap();
+    let size = session.data.len();
+    let expected = format!("MAIL FROM:<a@outside.test> SIZE={size}");
+    assert_eq!(mail_command(&session), Some(expected.as_str()));
+
+    let body = "Subject: hi\r\n\r\ncaf\u{e9}\r\n";
+    let (session, _) = relayed(all, &["b@example.test"], body).await;
+    let command = session.as_ref().and_then(mail_command).unwrap();
+    assert!(command.ends_with(" BODY=8BITMIME"), "{command}");
+
+    for (rcpt, subject) in [
+        ("jos\u{e9}@example.test", "hi"),
+        ("b@example.test", "caf\u{e9}"),
+    ] {
+        let body = format!("Subject: {subject}\r\n\r\nplain\r\n");
+        let (session, status) = relayed(all, &[rcpt], &body).await;
+        let command = session.as_ref().and_then(mail_command).unwrap();
+        assert!(command.ends_with(" SMTPUTF8"), "{command}");
+        assert_eq!(status[0].0, "delivered");
+    }
+
+    // A server that offers nothing is told nothing.
+    let (session, status) = relayed("HELP", &["b@example.test"], body).await;
+    let command = session.as_ref().and_then(mail_command);
+    assert_eq!(command, Some("MAIL FROM:<a@outside.test>"));
+    assert_eq!(status[0].0, "delivered");
+}
+
+#[tokio::test]
+async fn mail_the_next_server_cannot_take_is_not_sent_to_it() {
+    let body = format!("Subject: big\r\n\r\n{}\r\n", "x".repeat(900));
+    let (session, status) = relayed("SIZE 500", &["b@example.test"], &body).await;
+    assert_eq!(mail_command(&session.unwrap()), None);
+    assert_eq!(status[0].0, "bounced");
+    assert!(status[0].1.contains("5.3.4"), "{status:?}");
+    // No number and 0 both mean that there is no limit.
+    for offers in ["SIZE", "SIZE 0"] {
+        let (_, status) = relayed(offers, &["b@example.test"], &body).await;
+        assert_eq!(status[0].0, "delivered", "{offers}");
+    }
+
+    // Only the recipient that needs the extension fails without it.
+    let rcpts = ["jos\u{e9}@example.test", "b@example.test"];
+    let (session, status) = relayed("8BITMIME", &rcpts, "Subject: x\r\n\r\nx\r\n").await;
+    let commands = session.unwrap().commands;
+    let asked = commands.iter().filter(|c| c.starts_with("RCPT")).count();
+    assert_eq!(asked, 1, "{commands:?}");
+    assert_eq!(status[0].0, "bounced");
+    assert!(status[0].1.contains("5.6.7"), "{status:?}");
+    assert_eq!(status[1].0, "delivered");
 }
 
 /// The gateway was off for a week: what it had accepted is tried before it is

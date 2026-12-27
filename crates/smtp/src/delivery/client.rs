@@ -137,7 +137,7 @@ where
     expect_2xx(&greeting, "greeting")?;
     let ehlo = ehlo(&mut conn, tx.helo, "EHLO").await?;
     let Some(starttls) = tls else {
-        return finish(conn, tx, false).await;
+        return finish(conn, tx, &ehlo, false).await;
     };
     if !offers(&ehlo, "STARTTLS") {
         if starttls.required {
@@ -148,7 +148,7 @@ where
             ));
         }
         cleartext_fallback(starttls, "starttls_not_offered", "STARTTLS not offered");
-        return finish(conn, tx, false).await;
+        return finish(conn, tx, &ehlo, false).await;
     }
     let reply = command(&mut conn, "STARTTLS\r\n").await?;
     if reply.code != 220 {
@@ -161,10 +161,10 @@ where
             ));
         }
         cleartext_fallback(starttls, "starttls_refused", &reason);
-        return finish(conn, tx, false).await;
+        return finish(conn, tx, &ehlo, false).await;
     }
-    let conn = handshake(conn, tx.helo, starttls).await?;
-    finish(conn, tx, true).await
+    let (conn, ehlo) = handshake(conn, tx.helo, starttls).await?;
+    finish(conn, tx, &ehlo, true).await
 }
 
 pub(crate) async fn ehlo<S>(
@@ -180,13 +180,13 @@ where
     Ok(reply)
 }
 
-/// The TLS handshake once the server has said 220 to STARTTLS, and the EHLO
-/// that follows it.
+/// The TLS handshake once the server has said 220 to STARTTLS, and the answer
+/// to the EHLO that follows it. What it offered before does not count.
 pub(crate) async fn handshake<S>(
     conn: BufReader<S>,
     helo: &str,
     starttls: &Starttls,
-) -> Result<BufReader<TlsStream<S>>, HostFailure>
+) -> Result<(BufReader<TlsStream<S>>, Reply), HostFailure>
 where
     S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -216,8 +216,8 @@ where
         }
     };
     let mut conn = BufReader::new(stream);
-    ehlo(&mut conn, helo, "EHLO after STARTTLS").await?;
-    Ok(conn)
+    let ehlo = ehlo(&mut conn, helo, "EHLO after STARTTLS").await?;
+    Ok((conn, ehlo))
 }
 
 /// Every message that leaves without TLS is logged and counted.
@@ -227,11 +227,61 @@ pub fn cleartext_fallback(starttls: &Starttls, reason: &'static str, detail: &st
 }
 
 pub(crate) fn offers(ehlo: &Reply, keyword: &str) -> bool {
-    ehlo.lines.iter().skip(1).any(|line| {
-        line.split_whitespace()
-            .next()
-            .is_some_and(|word| word.eq_ignore_ascii_case(keyword))
+    extension(ehlo, keyword).is_some()
+}
+
+/// The words after `keyword` when the server offers it.
+fn extension<'a>(ehlo: &'a Reply, keyword: &str) -> Option<std::str::SplitWhitespace<'a>> {
+    ehlo.lines.iter().skip(1).find_map(|line| {
+        let mut words = line.split_whitespace();
+        words.next()?.eq_ignore_ascii_case(keyword).then_some(words)
     })
+}
+
+/// The parameters of `MAIL FROM` that the server offers and the message has a
+/// use for: its size (RFC 1870), 8-bit content (RFC 6152) and international
+/// addresses or header fields (RFC 6531). An error when the server has said
+/// that it will not take the message, so that it is not sent in vain.
+fn mail_params(ehlo: &Reply, tx: &Transaction<'_>, received: &[u8]) -> Result<String, String> {
+    let mut params = String::new();
+    let utf8 = offers(ehlo, "SMTPUTF8");
+    if !tx.mail_from.is_ascii() && !utf8 {
+        return Err(NOT_INTERNATIONAL.into());
+    }
+    if let Some(mut words) = extension(ehlo, "SIZE") {
+        let size = received.len() + tx.message.len();
+        // No number, or 0, is no limit.
+        let limit = words.next().and_then(|word| word.parse::<u64>().ok());
+        if let Some(limit) = limit.filter(|limit| *limit > 0 && *limit < size as u64) {
+            return Err(format!(
+                "552 5.3.4 the message has {size} bytes and the next server takes {limit}"
+            ));
+        }
+        params.push_str(&format!(" SIZE={size}"));
+    }
+    if offers(ehlo, "8BITMIME") && !(received.is_ascii() && tx.message.is_ascii()) {
+        params.push_str(" BODY=8BITMIME");
+    }
+    let addresses = tx.mail_from.is_ascii() && tx.rcpts.iter().all(|rcpt| rcpt.is_ascii());
+    if utf8 && !(addresses && received.is_ascii() && header(tx.message).is_ascii()) {
+        params.push_str(" SMTPUTF8");
+    }
+    Ok(params)
+}
+
+const NOT_INTERNATIONAL: &str =
+    "550 5.6.7 the next server does not take international addresses (SMTPUTF8)";
+
+/// The header section, without the empty line that ends it.
+fn header(message: &[u8]) -> &[u8] {
+    let mut end = 0;
+    for line in message.split_inclusive(|byte| *byte == b'\n') {
+        if matches!(line, b"\r\n" | b"\n") {
+            break;
+        }
+        end += line.len();
+    }
+    &message[..end]
 }
 
 /// RFC 8460 result type and a readable reason for a failed handshake.
@@ -259,6 +309,7 @@ fn handshake_failure(err: &std::io::Error) -> (ResultType, String) {
 pub(crate) async fn finish<S>(
     mut conn: BufReader<S>,
     tx: &Transaction<'_>,
+    ehlo: &Reply,
     tls: bool,
 ) -> Result<Sent, HostFailure>
 where
@@ -272,7 +323,19 @@ where
         let detail = "550 5.1.7 bad sender address syntax".to_string();
         return Ok(Sent::all(tx.rcpts, DeliveryOutcome::PermFail(detail)));
     };
-    let mail = command(&mut conn, &format!("MAIL FROM:{from}\r\n")).await?;
+    let received = if tls {
+        tx.received_tls
+    } else {
+        tx.received_clear
+    };
+    let params = match mail_params(ehlo, tx, received) {
+        Ok(params) => params,
+        Err(detail) => {
+            quit(&mut conn).await;
+            return Ok(Sent::all(tx.rcpts, DeliveryOutcome::PermFail(detail)));
+        }
+    };
+    let mail = command(&mut conn, &format!("MAIL FROM:{from}{params}\r\n")).await?;
     if mail.code >= 300 {
         quit(&mut conn).await;
         return Ok(Sent::all(tx.rcpts, mail.outcome()));
@@ -282,6 +345,11 @@ where
     for rcpt in tx.rcpts {
         if !valid_path(rcpt) {
             let detail = "550 5.1.3 bad recipient address syntax".to_string();
+            results.push((rcpt.clone(), DeliveryOutcome::PermFail(detail)));
+            continue;
+        }
+        if !rcpt.is_ascii() && !offers(ehlo, "SMTPUTF8") {
+            let detail = NOT_INTERNATIONAL.to_string();
             results.push((rcpt.clone(), DeliveryOutcome::PermFail(detail)));
             continue;
         }
@@ -302,11 +370,6 @@ where
     }
     let data = command(&mut conn, "DATA\r\n").await?;
     let end = if data.code == 354 {
-        let received = if tls {
-            tx.received_tls
-        } else {
-            tx.received_clear
-        };
         let mut wire = dot_stuff(&[received, tx.message].concat());
         wire.extend_from_slice(b".\r\n");
         write_timed(&mut conn, &wire, DATA_END_TIMEOUT).await?;

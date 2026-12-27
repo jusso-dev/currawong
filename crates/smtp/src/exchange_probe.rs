@@ -186,7 +186,9 @@ impl Prober {
             required: true,
             policy: policy.to_string(),
         };
-        client::handshake(conn, &self.helo, &starttls).await
+        client::handshake(conn, &self.helo, &starttls)
+            .await
+            .map(|(conn, _)| conn)
     }
 }
 
