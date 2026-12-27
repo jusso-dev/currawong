@@ -6,6 +6,7 @@ use crate::{
     tls::{tls_labels, TlsManager},
 };
 use currawong_core::config::{Config, ListenerConfig, ListenerMode};
+use socket2::{Domain, Protocol, Socket, Type};
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -17,6 +18,49 @@ use tokio_util::sync::CancellationToken;
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// How long in-flight sessions get to finish after shutdown.
 const DRAIN: Duration = Duration::from_secs(30);
+
+/// Connections the kernel completes before `accept()` takes them.
+const BACKLOG: i32 = 1024;
+
+/// Open the socket of each listener, in the order given.
+///
+/// `[::]` takes IPv4 connections too, unless another listener has an IPv4
+/// address on the same port: then each takes its own, where the kernel would
+/// refuse the second one.
+pub fn listen(listeners: &[ListenerConfig]) -> Result<Vec<TcpListener>, String> {
+    let addrs = listeners
+        .iter()
+        .map(|listener| {
+            listener
+                .bind
+                .parse()
+                .map_err(|err| format!("{}: {err}", listener.bind))
+        })
+        .collect::<Result<Vec<SocketAddr>, String>>()?;
+    addrs
+        .iter()
+        .map(|addr| {
+            let shared = addrs
+                .iter()
+                .any(|other| other.is_ipv4() && other.port() == addr.port());
+            open(*addr, shared).map_err(|err| format!("{addr}: {err}"))
+        })
+        .collect()
+}
+
+fn open(addr: SocketAddr, only_v6: bool) -> std::io::Result<TcpListener> {
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    if addr.is_ipv6() {
+        socket.set_only_v6(only_v6)?;
+    }
+    // A restart must not wait for old connections to time out.
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&addr.into())?;
+    socket.listen(BACKLOG)?;
+    TcpListener::from_std(socket.into())
+}
 
 /// Source of inbound connections. `TcpListener` in production.
 pub trait Accept: Send + Sync {

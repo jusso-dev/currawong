@@ -301,10 +301,8 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             .with_live(cfg.overlay.clone()),
     );
     let mut listeners = Vec::new();
-    for listener in &cfg.listeners {
-        let bound = TcpListener::bind(&listener.bind)
-            .await
-            .map_err(|err| format!("{}: {err}", listener.bind))?;
+    let sockets = currawong_smtp::server::listen(&cfg.listeners)?;
+    for (listener, bound) in cfg.listeners.iter().zip(sockets) {
         tracing::info!(name = %listener.name, bind = %listener.bind, "smtp listening");
         listeners.push((bound, listener.mode.clone(), listener.role.clone()));
     }

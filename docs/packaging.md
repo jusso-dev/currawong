@@ -49,6 +49,30 @@ The unit runs as `currawong` with only `CAP_NET_BIND_SERVICE`, `ProtectSystem=st
 
 Then run `sudo currawong-setup` to write a real config.
 
+## IPv6
+
+The listeners take IPv4 connections only, because a listener on an IPv6 address does not start on a host where IPv6 is turned off. To take mail over IPv6 as well:
+
+1. Change `bind = "0.0.0.0:25"` to `bind = "[::]:25"`, and the same for 587 and 465 if your users or devices reach the gateway over IPv6. `[::]` takes both, and IPv4 senders are still seen by their IPv4 address, so trusted networks and allow lists work as before.
+2. Restart the gateway. A reload does not change the listeners.
+3. Allow the ports over IPv6 in your firewall. The appliance's own firewall already does.
+4. Add your own IPv6 ranges wherever the configuration lists your IPv4 ranges, such as the networks allowed to relay.
+5. Only then publish an AAAA record for the MX host name. Once it is there, many senders try IPv6 first.
+
+To give IPv4 and IPv6 different settings, or to use one IPv6 address of the host, keep the IPv4 listener and add a second one on the same port with a name of its own:
+
+```toml
+[[listeners]]
+name = "inbound-v6"
+bind = "[2001:db8::25]:25"
+mode = "starttls"
+role = "inbound"
+```
+
+`[::]` works there too. It takes only IPv6 when another listener has an IPv4 address on the same port.
+
+Sending needs no setting. The gateway tries a receiving server's IPv4 addresses first, then its IPv6 addresses. Large receivers refuse mail over IPv6 from an address that has no reverse DNS name or that SPF does not cover, so set up both if the host sends over IPv6.
+
 ## Setup wizard
 
 `currawong-setup` (`crates/setup-tui`, ratatui) is a one-screen terminal form. It asks for the gateway hostname, accepted domains, the next hop (Microsoft 365, Google Workspace or Exchange), the networks allowed to relay, whether to use the local clamd, and whether to write a new self-signed certificate. Tab or the arrows move, Space toggles, Enter on Save writes.

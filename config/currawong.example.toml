@@ -43,7 +43,9 @@ spool_min_free_bytes = 1073741824
 dir = "/var/spool/currawong"
 keep_finished_hours = 24
 
-# listeners.bind: host:port. Port 0 is rejected by --check-config.
+# listeners.bind: address:port. Port 0 is rejected by --check-config.
+# "0.0.0.0" takes IPv4 only. For IPv6 as well, use "[::]:25" instead, on a host
+# with IPv6 turned on (docs/packaging.md, "IPv6").
 # listeners.mode: plain, starttls or implicit.
 # listeners.role: inbound (port 25) or submission (587/465).
 [[listeners]]

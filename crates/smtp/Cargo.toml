@@ -47,6 +47,7 @@ ulid = { workspace = true }
 instant-acme = { workspace = true }
 x509-parser = { workspace = true }
 http = { workspace = true }
+socket2 = { workspace = true }
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }
