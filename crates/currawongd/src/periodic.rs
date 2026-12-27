@@ -14,10 +14,11 @@ use currawong_core::{
         content_endpoints, load_or_create_signing_key, sign_report, ResidencyGuard, SigningKey,
     },
     telemetry::{
-        ReadinessCheck, RESIDENCY_REPORT_FAILURES_TOTAL, SPOOL_BAD_FILES, SPOOL_DEPTH,
-        SPOOL_OLDEST_AGE,
+        ReadinessCheck, CLAMD_SIGNATURES, RESIDENCY_REPORT_FAILURES_TOTAL, SPOOL_BAD_FILES,
+        SPOOL_DEPTH, SPOOL_OLDEST_AGE,
     },
 };
+use currawong_scan::ClamdClient;
 use currawong_spool::{Spool, SpoolState};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -315,6 +316,45 @@ impl Files {
             }
         }
         Ok(())
+    }
+}
+
+/// ClamAV publishes signatures every day.
+const STALE_SIGNATURES: Duration = Duration::from_secs(7 * 86_400);
+/// How often clamd is asked, and how soon again when it did not answer.
+const SIGNATURES_EVERY: Duration = Duration::from_secs(3600);
+const SIGNATURES_RETRY: Duration = Duration::from_secs(60);
+
+/// Publish when clamd's signatures were built, and warn once a day while they
+/// are old. clamd goes on answering "clean" from them when freshclam has
+/// stopped, and nothing else would say so. Being unreachable is for `/readyz`.
+pub async fn clamd_signatures(clamd: ClamdClient, shutdown: CancellationToken) {
+    let mut warned: Option<tokio::time::Instant> = None;
+    loop {
+        let wait = match clamd.signatures_built().await {
+            Ok(built) => {
+                metrics::gauge!(CLAMD_SIGNATURES).set(built as f64);
+                let age = OffsetDateTime::now_utc().unix_timestamp() - built;
+                let days = age / 86_400;
+                let quiet = warned.is_some_and(|at| at.elapsed() < Duration::from_secs(86_400));
+                if age > STALE_SIGNATURES.as_secs() as i64 && !quiet {
+                    warned = Some(tokio::time::Instant::now());
+                    tracing::warn!(
+                        days,
+                        "clamd's signatures are old, so new malware is missed: check freshclam"
+                    );
+                }
+                SIGNATURES_EVERY
+            }
+            Err(err) => {
+                tracing::debug!(%err, "clamd signature date not read");
+                SIGNATURES_RETRY
+            }
+        };
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = tokio::time::sleep(wait) => {}
+        }
     }
 }
 

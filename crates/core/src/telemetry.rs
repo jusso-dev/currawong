@@ -23,6 +23,8 @@ pub const SPOOL_BAD_FILES: &str = "currawong_spool_bad_files";
 /// Set when a certificate is loaded, so it is missing on a gateway without TLS.
 pub const TLS_CERT_EXPIRY: &str = "currawong_tls_certificate_expiry_timestamp_seconds";
 pub const SCAN_DURATION_SECONDS: &str = "currawong_scan_duration_seconds";
+/// Set once clamd has said, so it is missing on a gateway without clamd.
+pub const CLAMD_SIGNATURES: &str = "currawong_clamd_signatures_timestamp_seconds";
 /// Messages relayed on a valid scan stamp instead of being scanned again.
 pub const SCAN_SKIPPED_TOTAL: &str = "currawong_scan_skipped_total";
 pub const ROUTING_LOOPS_TOTAL: &str = "currawong_routing_loops_total";
@@ -142,6 +144,10 @@ fn describe_metrics() {
     metrics::describe_gauge!(
         SPOOL_BAD_FILES,
         "Files that recovery could not repair and set aside in the spool's bad directory"
+    );
+    metrics::describe_gauge!(
+        CLAMD_SIGNATURES,
+        "When clamd's signature database was built, in Unix seconds"
     );
     metrics::describe_gauge!(
         TLS_CERT_EXPIRY,

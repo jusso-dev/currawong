@@ -5,6 +5,7 @@ use currawong_auth::{AuthChecker, DmarcEventStore};
 use currawong_core::residency::ResidencyGuard;
 use currawong_dlp::encrypt::PortalStore;
 use currawong_quarantine::brand::Brands;
+use currawong_scan::{ClamdAddress, ClamdClient};
 use currawong_smtp::{
     acme::Acme, checks::CheckStack, delivery::Deliverer, dns::HickoryDns, limits::ConnectionLimits,
     relay::Relay, server::SmtpServer, session::SessionContext, tls::TlsManager,
@@ -170,6 +171,11 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         Duration::from_secs(cfg.delivery.poll_secs.max(1)),
         shutdown.clone(),
     ));
+    let clamd = &cfg.scanner.clamd.address;
+    if cfg.scanner.enabled && !clamd.is_empty() {
+        let clamd = ClamdClient::new(ClamdAddress::parse(clamd)?, true);
+        tokio::spawn(currawongd::clamd_signatures(clamd, shutdown.clone()));
+    }
     // ACME: answer HTTP-01 from now on, and get a certificate before any TLS
     // listener starts if the cached one is missing or due for renewal.
     let acme = match &cfg.tls.acme {

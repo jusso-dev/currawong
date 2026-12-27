@@ -98,6 +98,16 @@ impl ClamdClient {
         }
     }
 
+    /// When the signatures that clamd has loaded were built, in Unix seconds.
+    pub async fn signatures_built(&self) -> Result<i64, String> {
+        let deadline = Instant::now() + self.timeout.min(CONNECT_TIMEOUT);
+        let reply = self
+            .round_trip(b"zVERSION\0", &[], deadline)
+            .await
+            .map_err(|err| err.reason)?;
+        built(&reply).ok_or_else(|| format!("clamd did not name its signatures: {reply}"))
+    }
+
     /// The raw message, then every distinct part the parser worker wrote to
     /// disk (decoded attachments and archive members), all under one
     /// deadline. Stops at the first malware or unreachable result.
@@ -255,6 +265,18 @@ where
     Ok(String::from_utf8_lossy(&buf[..end]).trim().to_string())
 }
 
+/// The date in `ClamAV 1.4.1/27500/Sun Dec 20 09:33:44 2026`. It is in clamd's
+/// time zone, which it does not name, so this is right to within a day. There
+/// is no date when no database is loaded.
+fn built(version: &str) -> Option<i64> {
+    let format = time::macros::format_description!(
+        "[weekday repr:short] [month repr:short] [day padding:space] [hour]:[minute]:[second] [year]"
+    );
+    let date = version.splitn(3, '/').nth(2)?.trim();
+    let date = time::PrimitiveDateTime::parse(date, format).ok()?;
+    Some(date.assume_utc().unix_timestamp())
+}
+
 /// `stream: OK`, `stream: <signature> FOUND`, or an error. Anything else
 /// fails closed.
 fn classify(reply: &str) -> EngineResult {
@@ -325,4 +347,31 @@ pub fn supplemental_paths_ready(dirs: &[PathBuf], files: &[PathBuf]) -> Result<(
 
 pub fn path_is_configured(path: &Path) -> bool {
     !path.as_os_str().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signature_dates_are_read_from_the_version() {
+        let at = |text: &str| built(text);
+        assert_eq!(
+            at("ClamAV 1.4.1/27500/Sun Dec 20 09:33:44 2026"),
+            Some(1_797_759_224)
+        );
+        // asctime pads the day with a space.
+        assert_eq!(
+            at("ClamAV 0.103.8/26927/Fri Jun  2 07:25:42 2023"),
+            Some(1_685_690_742)
+        );
+        for none in [
+            "ClamAV 1.4.1",
+            "ClamAV 1.4.1/27500",
+            "ClamAV 1.4.1/27500/soon",
+            "",
+        ] {
+            assert_eq!(at(none), None, "{none}");
+        }
+    }
 }

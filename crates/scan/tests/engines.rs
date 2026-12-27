@@ -70,6 +70,28 @@ async fn clamav_fake_detects_eicar_and_clean_mail() {
 }
 
 #[tokio::test]
+async fn clamd_says_when_its_signatures_were_built() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = ClamdAddress::Tcp(listener.local_addr().unwrap().to_string());
+    tokio::spawn(async move {
+        for reply in [
+            "ClamAV 1.4.1/27500/Sun Dec 20 09:33:44 2026\0",
+            "ClamAV 1.4.1\0",
+        ] {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut command = [0u8; 9];
+            sock.read_exact(&mut command).await.unwrap();
+            assert_eq!(&command, b"zVERSION\0");
+            sock.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    let client = ClamdClient::new(address, true);
+    assert_eq!(client.signatures_built().await.unwrap(), 1_797_759_224);
+    let err = client.signatures_built().await.unwrap_err();
+    assert!(err.contains("did not name its signatures"), "{err}");
+}
+
+#[tokio::test]
 async fn required_clamd_down_defers() {
     let client = ClamdClient::new(ClamdAddress::Tcp("127.0.0.1:1".into()), true);
     let result = client
