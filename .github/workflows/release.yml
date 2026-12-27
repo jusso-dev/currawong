@@ -404,6 +404,34 @@ jobs:
           after=$(docker exec deb12 journalctl -u currawongd --no-pager | grep -c '"quarantined"' || true)
           [ "$evaluated" = yes ] && [ "$before" = "$after" ] || fail "a clean message of 32 MB does not get through clamd"
           echo "a clean message of $(stat -c %s large.eml) bytes was scanned and passed"
+      # The numbers are for the log. A message that goes missing is a failure.
+      - name: Mail in, scanned and out again under load
+        run: |
+          fail() {
+            docker exec deb12 journalctl -u currawongd --no-pager -n 80 || true
+            echo "::error::$1"
+            exit 1
+          }
+          net() { docker inspect -f "{{range .NetworkSettings.Networks}}{{.$1}}{{end}}" deb12; }
+          docker exec deb12 sed -i -e "s|^next_hop = \"127.0.0.1:2526\"|next_hop = \"$(net Gateway):2526\"|" \
+            -e 's|^ratelimit_enabled = true|ratelimit_enabled = false|' \
+            -e 's|^max_connections_per_ip = .*|max_connections_per_ip = 200|' /etc/currawong/currawong.toml
+          docker exec deb12 systemctl restart currawongd
+          for _ in $(seq 1 60); do
+            nc -z "$(net IPAddress)" 25 && break
+            sleep 1
+          done
+          memory() {
+            docker exec deb12 sh -c 'grep -E "^Vm(HWM|RSS)" /proc/$(systemctl show currawongd -p MainPID --value)/status'
+          }
+          load() { python3 scripts/load-test.py --smtp "$(net IPAddress):25" --listen 0.0.0.0:2526 "$@"; }
+          nproc
+          load --count 2000 --at-once 40 || fail "mail went missing under load"
+          memory
+          load --count 24 --at-once 12 --size 45000000 --slow 10 || fail "large mail went missing"
+          memory
+          sleep 20
+          echo "20 seconds later:"; memory
       - name: Unit hardening report (informational)
         run: |
           docker exec deb12 systemd-analyze verify /usr/lib/systemd/system/currawongd.service || true
