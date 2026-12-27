@@ -129,6 +129,8 @@ pub struct Deliverer<D: DnsLookup> {
     pub http: Option<reqwest::Client>,
     /// One semaphore per recipient domain (`delivery.max_per_destination`).
     destinations: dashmap::DashMap<String, Arc<Semaphore>>,
+    /// How much of large messages may be in memory at once, in KiB.
+    large: Semaphore,
     /// Messages that no server of a domain took, by domain. The next message
     /// that gets there shows that it is back.
     stranded: dashmap::DashMap<String, Vec<MessageId>>,
@@ -194,6 +196,7 @@ impl<D: DnsLookup> Deliverer<D> {
             _ => None,
         };
         let slots = Semaphore::new(cfg.delivery.max_concurrent.max(1));
+        let large = Semaphore::new(large_kib(&cfg) as usize);
         let tlsrpt = cfg
             .delivery
             .tls_rpt
@@ -210,6 +213,7 @@ impl<D: DnsLookup> Deliverer<D> {
             tlsrpt,
             http,
             destinations: dashmap::DashMap::new(),
+            large,
             stranded: dashmap::DashMap::new(),
             freed: Default::default(),
             in_flight: dashmap::DashSet::new(),
@@ -1092,6 +1096,16 @@ impl<D: DnsLookup> Deliverer<D> {
             Some(gate) => gate.acquire().await.ok(),
             None => None,
         };
+        // Before the slot, so that a large message that waits keeps nobody else
+        // from sending.
+        let _room = match self.spool.size(&id).await {
+            Some(size) if size > LARGE => {
+                let kib = u32::try_from(size.div_ceil(1024)).unwrap_or(u32::MAX);
+                let kib = kib.min(large_kib(&self.cfg));
+                self.large.acquire_many(kib).await.ok()
+            }
+            _ => None,
+        };
         let _slot = self.slots.acquire().await.ok();
         match AssertUnwindSafe(self.deliver(&id)).catch_unwind().await {
             Ok(Ok(_)) => return,
@@ -1128,6 +1142,21 @@ fn sts_policy(domain: &str, policy: &mta_sts::Policy) -> PolicyDetails {
     details.policy_string = policy.lines();
     details.mx_host = policy.mx.clone();
     details
+}
+
+/// A message above this many bytes counts towards the room for large ones. Those
+/// below never wait for it.
+const LARGE: u64 = 1024 * 1024;
+
+/// Room for four messages of the largest size. Each is in memory up to three
+/// times while it is sent.
+fn large_kib(cfg: &Config) -> u32 {
+    let kib = cfg
+        .limits
+        .max_message_bytes
+        .div_ceil(1024)
+        .saturating_mul(4);
+    u32::try_from(kib).unwrap_or(u32::MAX).clamp(1, 1 << 28)
 }
 
 /// Messages of one tenant that wait for a turn at once. The rest stay in the

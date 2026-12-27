@@ -455,6 +455,17 @@ impl Spool {
         Err(SpoolError::NotFound(id.0.clone()))
     }
 
+    /// The length of a message in bytes, when it is there.
+    pub async fn size(&self, id: &MessageId) -> Option<u64> {
+        for state in STATES {
+            let path = self.state_dir(state).join(format!("{id}.eml"));
+            if let Ok(meta) = tokio::fs::metadata(path).await {
+                return Some(meta.len());
+            }
+        }
+        None
+    }
+
     pub async fn read_body(&self, id: &MessageId) -> Result<Vec<u8>> {
         let env = self.load(id).await?;
         let path = self.state_dir(env.state).join(format!("{}.eml", id));

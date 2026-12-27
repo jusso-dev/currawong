@@ -1063,3 +1063,47 @@ async fn waiting_mail_follows_once_a_server_is_back() {
     }
     assert_eq!(tried, 1);
 }
+
+/// Sixteen large messages in memory at once could end the gateway. A few go at
+/// a time, and small mail does not wait for them.
+#[tokio::test]
+async fn large_mail_takes_turns_and_small_mail_does_not_wait_for_it() {
+    let mut h = harness().await;
+    let silent = sink(Script {
+        greeting: None,
+        ..Script::ok()
+    })
+    .await;
+    let healthy = sink(Script::ok()).await;
+    // Room for four of these, and for two messages of twice the size.
+    h.cfg.limits.max_message_bytes = 1024 * 1024;
+    h.cfg.delivery.max_per_destination = 16;
+    route(&mut h.cfg, "slow.test", silent.addr);
+    route(&mut h.cfg, "example.test", healthy.addr);
+    let large = [b"Subject: large\r\n\r\n".to_vec(), vec![b'x'; 2_000_000]].concat();
+    for _ in 0..6 {
+        let env = envelope("a@outside.test", &["x@slow.test"]);
+        h.spool
+            .accept(env, std::io::Cursor::new(large.clone()))
+            .await
+            .unwrap();
+    }
+    let deliverer = Arc::new(Deliverer::new(
+        Arc::clone(&h.spool),
+        Arc::new(h.cfg.clone()),
+        Arc::new(MapDns::new()),
+    ));
+    deliverer.start_due().await.unwrap();
+    let small = queue(&h.spool, envelope("a@outside.test", &["b@example.test"])).await;
+    deliverer.start_now(small.id.clone()).await;
+    let arrived = async {
+        while healthy.hits.load(Ordering::SeqCst) < 1 || silent.hits.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), arrived)
+        .await
+        .expect("small mail goes, and two large ones");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(silent.hits.load(Ordering::SeqCst), 2);
+}
