@@ -112,7 +112,7 @@ async fn a_lost_gateway_starts_again_from_its_backup() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_backup_that_fails_leaves_nothing_behind() {
-    let gateway = gateway("enabled = false", 1).await;
+    let mut gateway = gateway("enabled = false", 1).await;
     let root = gateway.root().to_path_buf();
     let inside = root.join("spool/quarantine/backup");
     // It listens before it has made this.
@@ -122,7 +122,12 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
     assert!(refused.contains("choose a place outside it"), "{refused}");
     assert!(!inside.exists());
 
-    // A database that cannot be copied whole.
+    // A database that cannot be copied whole. The gateway is stopped, or it
+    // would go on with the good pages in its log.
+    gateway.stop();
+    for log in ["tls.sqlite-wal", "tls.sqlite-shm"] {
+        let _ = std::fs::remove_file(root.join("state").join(log));
+    }
     std::fs::write(
         root.join("state/tls.sqlite"),
         [&b"SQLite format 3\0"[..], &[7; 9000]].concat(),
