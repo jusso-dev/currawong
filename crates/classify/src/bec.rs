@@ -12,7 +12,10 @@ use regex::Regex;
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Deserialize;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicI64, Ordering},
+    Mutex, OnceLock,
+};
 
 pub const LEXICON_EN_AU: &str = include_str!("../../../rules/bec-lexicon-en-au.toml");
 
@@ -291,6 +294,9 @@ fn bank_details(text: &str) -> (bool, bool) {
 /// Who has had mail delivered to whom, per tenant.
 pub struct SenderHistory {
     conn: Mutex<Connection>,
+    /// When old rows were last removed, by the time given to `record`.
+    pruned_at: AtomicI64,
+    max_rows: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -333,6 +339,8 @@ impl SenderHistory {
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
+            pruned_at: AtomicI64::new(i64::MIN),
+            max_rows: MAX_HISTORY_ROWS,
         })
     }
 
@@ -380,22 +388,44 @@ impl SenderHistory {
                 ],
             )?;
         }
-        // Senders not seen for a year are forgotten, and each tenant keeps
-        // at most MAX_HISTORY_ROWS pairs (the least recently seen go first).
-        tx.execute(
-            "DELETE FROM sender_history WHERE last_seen < ?1",
-            params![now - HISTORY_TTL_SECS],
-        )?;
-        tx.execute(
-            "DELETE FROM sender_history WHERE tenant_id = ?1 AND rowid IN (
-                 SELECT rowid FROM sender_history WHERE tenant_id = ?1
-                 ORDER BY last_seen DESC LIMIT -1 OFFSET ?2)",
-            params![tenant, MAX_HISTORY_ROWS],
-        )?;
+        // Reads every row, so not for every message. The lock on `conn` is
+        // held, so only one caller finds it due.
+        let last = self.pruned_at.load(Ordering::Relaxed);
+        let due = now < last || now.saturating_sub(last) >= PRUNE_EVERY_SECS;
+        if due {
+            prune(&tx, now, self.max_rows)?;
+        }
         tx.commit()?;
+        if due {
+            self.pruned_at.store(now, Ordering::Relaxed);
+        }
         Ok(())
     }
 }
+
+/// Forget senders not seen for a year, and all but the `max_rows` most
+/// recently seen pairs of each tenant.
+fn prune(conn: &Connection, now: i64, max_rows: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM sender_history WHERE last_seen < ?1",
+        params![now.saturating_sub(HISTORY_TTL_SECS)],
+    )?;
+    let full: Vec<String> = conn
+        .prepare("SELECT tenant_id FROM sender_history GROUP BY tenant_id HAVING COUNT(*) > ?1")?
+        .query_map([max_rows], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for tenant in full {
+        conn.execute(
+            "DELETE FROM sender_history WHERE tenant_id = ?1 AND rowid IN (
+                 SELECT rowid FROM sender_history WHERE tenant_id = ?1
+                 ORDER BY last_seen DESC LIMIT -1 OFFSET ?2)",
+            params![tenant, max_rows],
+        )?;
+    }
+    Ok(())
+}
+
+const PRUNE_EVERY_SECS: i64 = 3600;
 
 const HISTORY_TTL_SECS: i64 = 365 * 24 * 3600;
 const MAX_HISTORY_ROWS: i64 = 200_000;
@@ -426,6 +456,40 @@ mod tests {
             &fold("b\u{0430}nk\u{00A0}details"),
             &fold("bank details")
         ));
+    }
+
+    #[test]
+    fn bec_sender_history_is_pruned_hourly_for_every_tenant() {
+        let mut history = SenderHistory::in_memory().unwrap();
+        history.max_rows = 2;
+        let start = 2 * HISTORY_TTL_SECS;
+        let to = ["ap@acme.test".to_string()];
+        let record = |tenant: &str, sender: &str, at: i64| {
+            history.record(tenant, sender, &to, at).unwrap();
+        };
+        let rows = || -> i64 {
+            let conn = history.conn.lock().unwrap();
+            conn.query_row("SELECT COUNT(*) FROM sender_history", [], |row| row.get(0))
+                .unwrap()
+        };
+        // Not seen for over a year.
+        record("a", "old@vendor.test", start - HISTORY_TTL_SECS - 1);
+        record("a", "s1@vendor.test", start);
+        assert!(!history.seen("a", "old@vendor.test").unwrap());
+        // Within the hour rows only add up.
+        for n in 2..=4 {
+            record("a", &format!("s{n}@vendor.test"), start + n);
+            record("b", &format!("s{n}@vendor.test"), start + n);
+        }
+        assert_eq!(rows(), 7);
+        // After it, each tenant keeps its latest, whoever the message is for.
+        record("c", "s1@vendor.test", start + PRUNE_EVERY_SECS);
+        assert_eq!(rows(), 5);
+        for tenant in ["a", "b"] {
+            assert!(!history.seen(tenant, "s2@vendor.test").unwrap());
+            assert!(history.seen(tenant, "s3@vendor.test").unwrap());
+            assert!(history.seen(tenant, "s4@vendor.test").unwrap());
+        }
     }
 
     #[test]
