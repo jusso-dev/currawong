@@ -377,6 +377,22 @@ pub async fn clamd_signatures(clamd: ClamdClient, shutdown: CancellationToken) {
     }
 }
 
+/// Remove finished mail from the spool once it has been there for long enough.
+/// Its content is with the recipient or in quarantine by then.
+pub async fn purge_finished(spool: Arc<Spool>, keep: Duration, shutdown: CancellationToken) {
+    loop {
+        match spool.purge_done(keep, crate::journal::is_copy).await {
+            Ok(0) => {}
+            Ok(messages) => tracing::info!(messages, "finished mail removed from the spool"),
+            Err(err) => tracing::error!(%err, "finished mail not removed, will retry"),
+        }
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(600)) => {}
+        }
+    }
+}
+
 pub async fn spool_depth(spool: Arc<Spool>, every: Duration, shutdown: CancellationToken) {
     loop {
         if let Err(err) = record_spool_depth(&spool).await {

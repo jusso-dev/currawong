@@ -267,7 +267,7 @@ Not run, and why: there is no Exchange server or Microsoft 365 tenant here. So t
 - Mail through the gateway for a monitored tenant is delivered with its body unchanged and one added header for would-be quarantine (EICAR), reject, discard, defer, encrypt, redirect and require TLS. On a message shared with an enforcing tenant, only that tenant's copy has rewritten links or is held.
 - Scanner outage: monitored mail is delivered at once; a journal copy waits, and is recorded as `defer` after the last try.
 - The fixture's SPF result comes from the host in Exchange's `Received` field: it passes with that address in the record and fails with Exchange's own.
-- Copies older than the retention are deleted, unreadable ones too, and other finished mail is not. The daily timer itself is not tested.
+- Copies older than the retention are deleted, unreadable ones too. Other finished mail has its own, shorter, retention (`spool.keep_finished_hours`). The daily timer itself is not tested.
 - PowerShell: as for #48, for a journal rule and for database journaling, including a database that already journals to an archive.
 
 Not run, and why: no Exchange server here. The fixture is written from Microsoft's description of a journal report, not captured, and translated labels are guesses at the form. Exchange Online journaling is not supported (`docs/integrations/exchange-journaling.md` says why). The trial report has no page yet; the library function is tested.

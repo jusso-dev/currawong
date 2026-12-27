@@ -180,3 +180,41 @@ async fn odd_mail_arrives_as_it_was_sent() {
         assert!(body(&got) == body(&sent), "{name} was changed on its way");
     }
 }
+
+/// Delivered mail does not pile up, on the disk or for somebody to read later.
+#[tokio::test]
+async fn finished_mail_is_deleted_after_a_day() {
+    let mut gateway = gateway("enabled = false", 3600).await;
+    for name in ["old", "new"] {
+        let message = format!("Subject: {name}\r\n\r\nprivate\r\n");
+        send(gateway.smtp, message.as_bytes()).await.unwrap();
+        gateway.next().await;
+        // Finished a moment after the mailbox has it.
+        let count = if name == "old" { 2 } else { 4 };
+        for _ in 0..600 {
+            if gateway.finished().len() == count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(gateway.finished().len(), count, "{}", gateway.log());
+        if name == "old" {
+            for file in gateway.finished() {
+                let day = std::time::SystemTime::now() - Duration::from_secs(25 * 3600);
+                let file = std::fs::File::options().write(true).open(file).unwrap();
+                file.set_modified(day).unwrap();
+            }
+        }
+    }
+    gateway.crash().await;
+    for _ in 0..600 {
+        if gateway.finished().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let left = gateway.finished();
+    assert_eq!(left.len(), 2, "{}", gateway.log());
+    let text = |file: &std::path::PathBuf| std::fs::read_to_string(file).unwrap();
+    assert!(left.iter().any(|file| text(file).contains("Subject: new")));
+}

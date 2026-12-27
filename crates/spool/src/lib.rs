@@ -387,6 +387,47 @@ impl Spool {
         sync_dir(&dir).await
     }
 
+    /// Delete messages that were finished longer than `keep` ago, but for those
+    /// that `spare` names. Returns how many went. Only what is old enough is
+    /// read, so a long queue of younger ones costs a look at the directory.
+    pub async fn purge_done(
+        &self,
+        keep: Duration,
+        spare: impl Fn(&Envelope) -> bool,
+    ) -> Result<usize> {
+        let dir = self.state_dir(SpoolState::Done);
+        let mut entries = tokio::fs::read_dir(&dir).await?;
+        let mut removed = 0;
+        while let Some(entry) = entries.next_entry().await? {
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+                continue;
+            };
+            // Written when the message was finished.
+            let changed = entry.metadata().await.and_then(|meta| meta.modified());
+            let age = changed.ok().and_then(|at| at.elapsed().ok());
+            if age.is_none_or(|age| age < keep) {
+                continue;
+            }
+            match read_envelope(&dir, id, SpoolState::Done).await {
+                Ok(env) if !spare(&env) => {}
+                Ok(_) => continue,
+                Err(err) => {
+                    tracing::warn!(%err, %id, "finished message not read, so not removed");
+                    continue;
+                }
+            }
+            // The eml first, as in `remove_done`.
+            remove_if_present(&dir.join(format!("{id}.eml"))).await?;
+            remove_if_present(&dir.join(format!("{id}.json"))).await?;
+            removed += 1;
+        }
+        if removed > 0 {
+            sync_dir(&dir).await?;
+        }
+        Ok(removed)
+    }
+
     pub async fn update(&self, env: &Envelope) -> Result<()> {
         if !is_safe_id(env.id.as_str()) {
             return Err(SpoolError::UnsafeId(env.id.0.clone()));

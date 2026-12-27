@@ -36,8 +36,12 @@ data_timeout_secs = 600
 spool_min_free_bytes = 1073741824
 
 # spool.dir: absolute path. The 250 reply is sent only after an fsync.
+# spool.keep_finished_hours: how long a message stays there once it was delivered,
+# bounced or quarantined. Until then a retry after a crash can tell that it was
+# sent. Its content is deleted with it.
 [spool]
 dir = "/var/spool/currawong"
+keep_finished_hours = 24
 
 # listeners.bind: host:port. Port 0 is rejected by --check-config.
 # listeners.mode: plain, starttls or implicit.

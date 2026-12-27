@@ -114,6 +114,14 @@ pub struct LimitsConfig {
 #[serde(deny_unknown_fields)]
 pub struct SpoolConfig {
     pub dir: PathBuf,
+    /// Hours that a message stays in the spool once it is finished: delivered,
+    /// bounced or quarantined. Until then a retry can tell that it was sent.
+    #[serde(default = "default_keep_finished_hours")]
+    pub keep_finished_hours: u64,
+}
+
+fn default_keep_finished_hours() -> u64 {
+    24
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1490,6 +1498,7 @@ impl Default for Config {
             limits: LimitsConfig::default(),
             spool: SpoolConfig {
                 dir: PathBuf::from("/var/spool/currawong"),
+                keep_finished_hours: default_keep_finished_hours(),
             },
             listeners: vec![
                 ListenerConfig {
@@ -1631,6 +1640,11 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.spool.keep_finished_hours == 0 {
+            return Err(ConfigError::Invalid(
+                "spool.keep_finished_hours must be at least 1".into(),
+            ));
+        }
         if !self.spool.dir.is_absolute() {
             return Err(ConfigError::Invalid(
                 "spool directory must be an absolute path".into(),
@@ -2540,6 +2554,9 @@ mod tests {
             ("data_timeout_secs", |c| c.limits.data_timeout_secs = 0),
             ("delivery.max_concurrent", |c| c.delivery.max_concurrent = 0),
             ("scanner.max_concurrent", |c| c.scanner.max_concurrent = 0),
+            ("spool.keep_finished_hours", |c| {
+                c.spool.keep_finished_hours = 0
+            }),
             ("delivery.max_per_destination", |c| {
                 c.delivery.max_per_destination = 0
             }),

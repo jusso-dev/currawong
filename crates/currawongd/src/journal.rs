@@ -276,6 +276,11 @@ pub fn start_monitoring(cfg: &Config, spool: &Arc<Spool>, shutdown: Cancellation
     });
 }
 
+/// A finished journal copy. It is kept for as long as quarantined mail.
+pub(crate) fn is_copy(env: &Envelope) -> bool {
+    env.pipeline == RECORDED || env.pipeline == UNREADABLE
+}
+
 /// Delete finished journal copies received before `before`.
 pub async fn purge_journal_copies(spool: &Spool, before: OffsetDateTime) -> Result<usize, String> {
     let done = spool
@@ -284,8 +289,7 @@ pub async fn purge_journal_copies(spool: &Spool, before: OffsetDateTime) -> Resu
         .map_err(|err| err.to_string())?;
     let mut removed = 0;
     for env in done {
-        let journal = env.pipeline == RECORDED || env.pipeline == UNREADABLE;
-        if journal && env.received_at < before {
+        if is_copy(&env) && env.received_at < before {
             spool
                 .remove_done(&env.id)
                 .await

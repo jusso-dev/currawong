@@ -14,9 +14,10 @@ use currawong_spool::Spool;
 use currawong_store::State;
 use currawongd::{
     admin::AdminParts, check_config, checks_for, classify_pending, handover::HandOver,
-    purge_messages, report_signing_key, residency_reports, send_dmarc_reports, spool_depth,
-    start_monitoring, supervise, BimiWorker, DirectoryLocator, DirectoryVerifier, LogDeliveries,
-    Pipeline, Recall, ReportHealth, SpoolMailer, ThreatIntel, BIMI_QUEUE, REPORT_CHECK,
+    purge_finished, purge_messages, report_signing_key, residency_reports, send_dmarc_reports,
+    spool_depth, start_monitoring, supervise, BimiWorker, DirectoryLocator, DirectoryVerifier,
+    LogDeliveries, Pipeline, Recall, ReportHealth, SpoolMailer, ThreatIntel, BIMI_QUEUE,
+    REPORT_CHECK,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
@@ -211,6 +212,11 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     tokio::spawn(spool_depth(
         Arc::clone(&spool),
         Duration::from_secs(cfg.delivery.poll_secs.max(1)),
+        shutdown.clone(),
+    ));
+    tokio::spawn(purge_finished(
+        Arc::clone(&spool),
+        Duration::from_secs(cfg.spool.keep_finished_hours.saturating_mul(3600)),
         shutdown.clone(),
     ));
     let clamd = &cfg.scanner.clamd.address;

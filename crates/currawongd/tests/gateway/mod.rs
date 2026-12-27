@@ -236,6 +236,12 @@ impl Gateway {
         self.listening().await;
     }
 
+    /// The files of finished messages.
+    pub fn finished(&self) -> Vec<PathBuf> {
+        let done = std::fs::read_dir(self.dir.path().join("spool/done")).unwrap();
+        done.map(|entry| entry.unwrap().path()).collect()
+    }
+
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("log")).unwrap()
     }
