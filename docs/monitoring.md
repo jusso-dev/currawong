@@ -1,0 +1,52 @@
+# Monitoring and shutdown
+
+`metrics.listen` (default `127.0.0.1:9090`) serves three paths. None needs a login, so keep the listener on loopback or a management network.
+
+| Path | Answer |
+| --- | --- |
+| `/healthz` | 200 while the process runs |
+| `/readyz` | 200 when mail can be accepted, otherwise 503 with the names of the failed checks. The reasons are in the log, not in the answer |
+| `/metrics` | Prometheus text format |
+
+## Metrics
+
+Metrics never carry an address, a subject or message content. The Exchange and feed metrics do name the servers, tenants and feeds from your configuration.
+
+| Metric | Meaning |
+| --- | --- |
+| `currawong_smtp_connections_total` | SMTP connections accepted |
+| `currawong_smtp_active_connections` | SMTP connections open now, across all listeners |
+| `currawong_messages_accepted_total` | Messages accepted after DATA |
+| `currawong_messages_rejected_total` | Refusals during the SMTP session |
+| `currawong_messages_verdict_total{verdict}` | Evaluations by verdict: `deliver`, `quarantine`, `reject`, `discard` or `defer`. A deferred message is evaluated again, and counted again |
+| `currawong_auth_results_total{method,result}` | SPF, DKIM, DMARC and ARC results. DKIM counts each signature, or one `none` when there is no signature |
+| `currawong_scan_duration_seconds` | Time to evaluate one message |
+| `currawong_spool_depth` | Messages waiting in the spool |
+| `currawong_delivery_outcomes_total{outcome}` | Changes in a recipient's delivery status: `delivered`, `temp`, `perm`, `bounced` or `recalled` |
+| `currawong_delivery_tls_fallback_total{reason}` | Clear-text deliveries ([outbound-tls.md](outbound-tls.md)) |
+| `currawong_scan_skipped_total` | Messages relayed on a valid scan stamp ([exchange-hybrid.md](integrations/exchange-hybrid.md)) |
+| `currawong_routing_loops_total` | Messages refused because they were looping |
+| `currawong_journal_unreadable_total` | Journal reports whose original message could not be read |
+| `currawong_events_dropped_total{sink}` | Events that a sink lost ([events.md](events.md)) |
+| `currawong_residency_report_failures_total` | Residency reports that could not be written ([residency.md](residency.md)) |
+| `currawong_llm_requests_total{outcome}` | Language model calls: `raised`, `unchanged` or `failed` ([llm.md](llm.md)) |
+| `currawong_sandbox_*` | See [sandbox.md](sandbox.md) |
+| `currawong_feed_*` | See [threat-feeds.md](integrations/threat-feeds.md) |
+| `currawong_exchange_*` | See [exchange-onprem.md](integrations/exchange-onprem.md) |
+
+Worth an alert:
+
+- `/readyz` answering 503 for more than a few minutes.
+- `currawong_spool_depth` rising for longer than your usual peak.
+- A jump in `currawong_auth_results_total{result="temperror"}`, which usually means that DNS is failing. A DMARC `temperror` defers the message.
+- `currawong_smtp_active_connections` close to `limits.max_connections`. New connections get a 421 at the limit.
+
+## Shutdown
+
+On SIGTERM or Ctrl-C the gateway:
+
+1. Stops accepting SMTP connections. Idle sessions get a 421, and a transaction in progress has 30 seconds to finish. `/readyz` answers `not ready: draining`, while `/healthz` and `/metrics` carry on until the process ends.
+2. Gives classification, open portal pages and link clicks another 15 seconds.
+3. Sends queued events for up to 10 seconds. The rest are kept for the next start.
+
+That is 55 seconds at most. The systemd unit and the Helm chart both allow 60 before the process is killed, so do not lower `TimeoutStopSec` or `terminationGracePeriodSeconds`. Accepted mail is on disk before the sender gets its 250, so a killed process loses none of it.

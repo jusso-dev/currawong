@@ -24,7 +24,8 @@ pub use encrypt::SpoolMailer;
 pub use feeds::ThreatIntel;
 
 pub use health::{
-    checks_for, reload_certificates, ClamdReady, SignaturesReady, SpoolWritable, WorkerReady,
+    checks_for, reload_certificates, ClamdReady, NotDraining, SignaturesReady, SpoolWritable,
+    WorkerReady,
 };
 pub use hybrid::DirectoryLocator;
 pub use journal::{purge_journal_copies, start_monitoring};

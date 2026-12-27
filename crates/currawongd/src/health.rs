@@ -10,6 +10,25 @@ use std::{
         Arc,
     },
 };
+use tokio_util::sync::CancellationToken;
+
+/// Fails once shutdown starts, so a load balancer stops sending new mail while
+/// open sessions finish. `/metrics` and `/healthz` answer until the process ends.
+pub struct NotDraining(pub CancellationToken);
+
+#[async_trait]
+impl ReadinessCheck for NotDraining {
+    fn name(&self) -> &'static str {
+        "draining"
+    }
+
+    async fn check(&self) -> Result<(), String> {
+        if self.0.is_cancelled() {
+            return Err("shutting down".into());
+        }
+        Ok(())
+    }
+}
 
 static PROBE: AtomicU64 = AtomicU64::new(0);
 

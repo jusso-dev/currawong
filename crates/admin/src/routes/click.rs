@@ -26,6 +26,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
 
 /// A token with no recipient list was sent to more than fit in it.
 const UNLISTED_RECIPIENTS: u32 = 50;
@@ -167,31 +168,10 @@ impl ClickState {
     }
 
     /// The clicking client: the peer, or when the peer is a trusted proxy,
-    /// the nearest untrusted address in `X-Forwarded-For`.
+    /// the nearest untrusted address in `X-Forwarded-For` (stopping at any
+    /// malformed entry).
     fn client(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
-        let trusted = |ip: &IpAddr| {
-            self.limits
-                .trusted_proxies
-                .iter()
-                .any(|net| net.contains(ip))
-        };
-        if !trusted(&peer) {
-            return peer;
-        }
-        let chain: Vec<IpAddr> = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .filter_map(|hop| hop.trim().parse().ok())
-            .collect();
-        chain
-            .iter()
-            .rev()
-            .find(|ip| !trusted(ip))
-            .or(chain.first())
-            .copied()
-            .unwrap_or(peer)
+        super::portal::client_ip(peer, headers, &self.limits.trusted_proxies)
     }
 }
 
@@ -279,8 +259,19 @@ pub fn router(state: ClickState) -> Router {
 }
 
 pub async fn serve(listener: tokio::net::TcpListener, state: ClickState) {
+    serve_with_shutdown(listener, state, CancellationToken::new()).await;
+}
+
+pub async fn serve_with_shutdown(
+    listener: tokio::net::TcpListener,
+    state: ClickState,
+    shutdown: CancellationToken,
+) {
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
-    if let Err(err) = axum::serve(listener, app).await {
+    if let Err(err) = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown.cancelled_owned())
+        .await
+    {
         tracing::error!(%err, "click service stopped");
     }
 }

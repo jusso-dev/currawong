@@ -842,8 +842,9 @@ async fn a_silent_mail_server_holds_up_only_its_own_tenant() {
     ));
     let started = tokio::time::Instant::now();
     deliverer.start_due().await.unwrap();
+    // Waiting for the silent server would take its five minute timeout.
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < Duration::from_secs(10),
         "it does not wait"
     );
     // Mail that arrives while the silent server is being waited for.

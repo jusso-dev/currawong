@@ -22,6 +22,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
 
 /// How often in-memory limiter keys, reputation entries and old greylist rows are pruned.
 const HOUSEKEEPING_EVERY: Duration = Duration::from_secs(60);
@@ -302,12 +303,24 @@ impl CheckStack {
     /// Run `housekeeping` every minute on its own task until the stack is
     /// dropped, so the connect path never pays for it.
     pub fn spawn_housekeeping(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        self.spawn_housekeeping_with_shutdown(CancellationToken::new())
+    }
+
+    /// Run `housekeeping` every minute until `shutdown` is cancelled or the
+    /// stack is dropped.
+    pub fn spawn_housekeeping_with_shutdown(
+        self: &Arc<Self>,
+        shutdown: CancellationToken,
+    ) -> tokio::task::JoinHandle<()> {
         let stack = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(HOUSEKEEPING_EVERY);
             tick.tick().await;
             loop {
-                tick.tick().await;
+                tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    _ = tick.tick() => {}
+                }
                 let Some(stack) = stack.upgrade() else {
                     return;
                 };

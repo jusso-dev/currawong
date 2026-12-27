@@ -1616,8 +1616,28 @@ impl Config {
                 "at least one listener is required".into(),
             ));
         }
+        let gateway_host = normalise_domain(&self.gateway.hostname);
+        if self.gateway.hostname.trim() != self.gateway.hostname || !is_host_name(&gateway_host) {
+            return Err(ConfigError::Invalid(format!(
+                "gateway.hostname {:?} must be a valid host name",
+                self.gateway.hostname
+            )));
+        }
         let mut needs_tls = false;
+        let mut seen_listener_names = std::collections::HashSet::new();
+        let mut seen_listener_addrs = std::collections::HashSet::new();
         for listener in &self.listeners {
+            if listener.name.trim().is_empty() {
+                return Err(ConfigError::Invalid(
+                    "listener name must not be empty".into(),
+                ));
+            }
+            if !seen_listener_names.insert(listener.name.as_str()) {
+                return Err(ConfigError::Invalid(format!(
+                    "listener name '{}' is defined more than once",
+                    listener.name
+                )));
+            }
             let addr: SocketAddr = listener.bind.parse().map_err(|_| {
                 ConfigError::Invalid(format!(
                     "listener {} bind address '{}' is not a socket address",
@@ -1628,6 +1648,12 @@ impl Config {
                 return Err(ConfigError::Invalid(format!(
                     "listener {} port must be non-zero",
                     listener.name
+                )));
+            }
+            if !seen_listener_addrs.insert(addr) {
+                return Err(ConfigError::Invalid(format!(
+                    "listener {} bind address '{}' is already used by another listener",
+                    listener.name, listener.bind
                 )));
             }
             if matches!(
@@ -1710,12 +1736,54 @@ impl Config {
                 "limits.smtp_command_timeout_secs",
                 self.limits.smtp_command_timeout_secs,
             ),
+            (
+                "limits.tls_handshake_timeout_secs",
+                self.limits.tls_handshake_timeout_secs,
+            ),
+            ("limits.data_timeout_secs", self.limits.data_timeout_secs),
             ("scanner.job_timeout_secs", self.scanner.job_timeout_secs),
             ("delivery.poll_secs", self.delivery.poll_secs),
+            ("delivery.max_age_days", self.delivery.max_age_days),
+            (
+                "checks.reputation_half_life_secs",
+                self.checks.reputation_half_life_secs,
+            ),
         ] {
             if secs == 0 {
                 return Err(ConfigError::Invalid(format!("{name} must be at least 1")));
             }
+        }
+        if self.delivery.max_concurrent == 0 {
+            return Err(ConfigError::Invalid(
+                "delivery.max_concurrent must be at least 1".into(),
+            ));
+        }
+        if self.delivery.max_per_destination == 0 {
+            return Err(ConfigError::Invalid(
+                "delivery.max_per_destination must be at least 1".into(),
+            ));
+        }
+        if self.dlp.min_confidence > 100 {
+            return Err(ConfigError::Invalid(
+                "dlp.min_confidence must be between 0 and 100".into(),
+            ));
+        }
+        if !self.checks.reputation_reject_score.is_finite()
+            || self.checks.reputation_reject_score <= 0.0
+        {
+            return Err(ConfigError::Invalid(
+                "checks.reputation_reject_score must be a positive number".into(),
+            ));
+        }
+        if let Some(bad) = self
+            .checks
+            .allow_cidrs
+            .iter()
+            .find(|cidr| cidr.parse::<ipnet::IpNet>().is_err())
+        {
+            return Err(ConfigError::Invalid(format!(
+                "checks.allow_cidrs entry '{bad}' is not a CIDR"
+            )));
         }
         if !self.scanner.clamd.address.is_empty() {
             parse_clamd_address(&self.scanner.clamd.address)?;
@@ -1798,18 +1866,34 @@ impl Config {
                     "url_rewrite.ttl_days must be at least 1".into(),
                 ));
             }
+            if urls.max_message_bytes < 1024 {
+                return Err(ConfigError::Invalid(
+                    "url_rewrite.max_message_bytes must be at least 1024".into(),
+                ));
+            }
+            if let Some(bad) = urls.trusted_proxies.iter().find(|entry| {
+                entry.parse::<ipnet::IpNet>().is_err() && entry.parse::<std::net::IpAddr>().is_err()
+            }) {
+                return Err(ConfigError::Invalid(format!(
+                    "url_rewrite.trusted_proxies entry '{bad}' is not an address or CIDR"
+                )));
+            }
         }
-        // An empty tenant id would share the platform's policy namespace.
-        if let Some(tenant) = self
-            .relay
-            .tenants
-            .iter()
-            .find(|t| t.id.trim().is_empty() || t.id.trim() != t.id)
-        {
-            return Err(ConfigError::Invalid(format!(
-                "relay tenant id {:?} must be non-empty with no surrounding spaces",
-                tenant.id
-            )));
+        // An empty or duplicate tenant id would corrupt per-tenant isolation.
+        let mut seen_tenants = std::collections::HashSet::new();
+        for tenant in &self.relay.tenants {
+            if tenant.id.trim().is_empty() || tenant.id.trim() != tenant.id {
+                return Err(ConfigError::Invalid(format!(
+                    "relay tenant id {:?} must be non-empty with no surrounding spaces",
+                    tenant.id
+                )));
+            }
+            if !seen_tenants.insert(tenant.id.as_str()) {
+                return Err(ConfigError::Invalid(format!(
+                    "relay tenant id '{}' is defined more than once",
+                    tenant.id
+                )));
+            }
         }
         self.validate_monitor()?;
         self.validate_quarantine()?;
@@ -2395,5 +2479,89 @@ mod tests {
         cfg.spool.dir = PathBuf::from("relative/spool");
         let err = cfg.validate().unwrap_err();
         assert!(err.to_string().contains("absolute"));
+    }
+
+    #[test]
+    fn extended_limits_delivery_hostname_listeners_checks_and_tenants_are_validated() {
+        type Case = (&'static str, fn(&mut Config));
+        let cases: Vec<Case> = vec![
+            ("gateway.hostname", |c| c.gateway.hostname.clear()),
+            ("gateway.hostname", |c| {
+                c.gateway.hostname = "bad host".into()
+            }),
+            ("listener name", |c| c.listeners[0].name.clear()),
+            ("defined more than once", |c| {
+                let dup = c.listeners[0].clone();
+                c.listeners.push(ListenerConfig {
+                    bind: "0.0.0.0:2525".into(),
+                    ..dup
+                });
+            }),
+            ("already used by another listener", |c| {
+                let dup = c.listeners[0].clone();
+                c.listeners.push(ListenerConfig {
+                    name: "inbound-dup".into(),
+                    ..dup
+                });
+            }),
+            ("tls_handshake_timeout_secs", |c| {
+                c.limits.tls_handshake_timeout_secs = 0
+            }),
+            ("data_timeout_secs", |c| c.limits.data_timeout_secs = 0),
+            ("delivery.max_concurrent", |c| c.delivery.max_concurrent = 0),
+            ("delivery.max_per_destination", |c| {
+                c.delivery.max_per_destination = 0
+            }),
+            ("delivery.max_age_days", |c| c.delivery.max_age_days = 0),
+            ("dlp.min_confidence", |c| c.dlp.min_confidence = 101),
+            ("checks.reputation_half_life_secs", |c| {
+                c.checks.reputation_half_life_secs = 0
+            }),
+            ("checks.reputation_reject_score", |c| {
+                c.checks.reputation_reject_score = 0.0
+            }),
+            ("checks.allow_cidrs", |c| {
+                c.checks.allow_cidrs = vec!["not-a-cidr".into()]
+            }),
+            ("url_rewrite.trusted_proxies", |c| {
+                c.url_rewrite.enabled = true;
+                c.url_rewrite.base_url = "https://links.example.test".into();
+                c.url_rewrite.trusted_proxies = vec!["bad-cidr".into()];
+            }),
+            ("url_rewrite.max_message_bytes", |c| {
+                c.url_rewrite.enabled = true;
+                c.url_rewrite.base_url = "https://links.example.test".into();
+                c.url_rewrite.max_message_bytes = 128;
+            }),
+            ("defined more than once", |c| {
+                let t = TenantConfig {
+                    id: "acme".into(),
+                    domains: vec!["acme.test".into()],
+                    trusted_cidrs: Vec::new(),
+                    ..Default::default()
+                };
+                c.relay.tenants.push(t.clone());
+                c.relay.tenants.push(t);
+            }),
+        ];
+        for (needle, mutate) in cases {
+            let mut cfg = Config::default();
+            mutate(&mut cfg);
+            let err = cfg.validate().unwrap_err().to_string();
+            assert!(err.contains(needle), "{needle}: {err}");
+        }
+    }
+
+    #[test]
+    fn click_service_proxies_may_be_plain_addresses() {
+        let mut cfg = Config::default();
+        cfg.url_rewrite.enabled = true;
+        cfg.url_rewrite.base_url = "https://links.example.test".into();
+        cfg.url_rewrite.trusted_proxies = vec![
+            "192.0.2.7".into(),
+            "2001:db8::1".into(),
+            "10.0.0.0/8".into(),
+        ];
+        cfg.validate().unwrap();
     }
 }

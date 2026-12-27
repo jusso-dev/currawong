@@ -40,7 +40,7 @@ It runs as a VM, a container or an appliance image. Think FortiMail, Proofpoint 
 
 ## Architecture
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the ADRs in [docs/adr](docs/adr).
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the ADRs in [docs/adr](docs/adr). Metrics, health checks and shutdown are in [docs/monitoring.md](docs/monitoring.md).
 
 ```
 internet -> [smtp listener] -> [spool (durable queue)] -> [pipeline workers]

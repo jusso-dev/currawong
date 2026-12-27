@@ -144,3 +144,63 @@ async fn a_timed_out_spool_probe_leaves_no_file() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn evaluation_records_verdict_and_auth_metrics_and_never_logs_bodies_or_identifiers() {
+    let _ = metrics_body();
+    let buf = MemWriter(Arc::new(Mutex::new(Vec::new())));
+    let log = LogConfig {
+        format: "json".into(),
+        level: "debug".into(),
+    };
+    let _default = tracing::subscriber::set_default(subscriber(&log, None, buf.clone()));
+    let mut cfg = Config::default();
+    cfg.scanner.enabled = false;
+    cfg.scanner.clamd.address.clear();
+    cfg.scanner.worker_binary = None;
+    cfg.dlp.scan_inbound = true;
+    let auth = AuthChecker::offline("currawong.example.test").unwrap();
+    let mut pipeline = Pipeline::new(Arc::new(cfg), auth);
+    let mut env = envelope("01ARZ3NDEKTSV4RRFFQ69G5FB1");
+    env.direction = Direction::Outbound;
+    let raw = b"From: staff@example.test\r\n\
+To: external@partner.test\r\n\
+Subject: Payroll sheet\r\n\
+\r\n\
+TOP-SECRET-BODY-PHRASE-987654\r\n\
+TFN 123 456 782\r\n\
+Medicare 2123 45670 1\r\n\
+Card 4111 1111 1111 1111\r\n";
+    let (report, _verdict) = pipeline.evaluate(&env, raw, None).await;
+    assert!(report.dlp.is_some());
+
+    let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    for line in text.lines() {
+        let _: serde_json::Value = serde_json::from_str(line).expect("valid json log line");
+    }
+    for forbidden in [
+        "TOP-SECRET-BODY-PHRASE-987654",
+        "123 456 782",
+        "123456782",
+        "2123 45670 1",
+        "2123456701",
+        "4111 1111 1111 1111",
+        "4111111111111111",
+    ] {
+        assert!(!text.contains(forbidden), "log leaked {forbidden}:\n{text}");
+    }
+
+    let body = metrics_body();
+    assert!(
+        body.contains("currawong_messages_verdict_total"),
+        "missing verdict metric:\n{body}"
+    );
+    assert!(
+        body.contains("currawong_auth_results_total"),
+        "missing auth metric:\n{body}"
+    );
+    assert!(
+        body.contains("currawong_smtp_active_connections"),
+        "missing active connections metric:\n{body}"
+    );
+}

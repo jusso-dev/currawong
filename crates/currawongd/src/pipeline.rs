@@ -7,7 +7,9 @@ use currawong_classify::{
     spam::Feedback,
     Classifier, TenantContext,
 };
-use currawong_core::telemetry::SCAN_DURATION_SECONDS;
+use currawong_core::telemetry::{
+    AUTH_RESULTS_TOTAL, MESSAGES_VERDICT_TOTAL, SCAN_DURATION_SECONDS,
+};
 use currawong_core::{
     config::Config, AuthResults, Direction, EngineFinding, PartFlag, ScanReport, UrlSource, Verdict,
 };
@@ -489,7 +491,10 @@ impl Pipeline {
             let started = std::time::Instant::now();
             let (report, decision, rewritten) = self.assess_inner(env, raw, body_path).await;
             metrics::histogram!(SCAN_DURATION_SECONDS).record(started.elapsed().as_secs_f64());
-            tracing::info!(verdict = ?decision.verdict(), "message evaluated");
+            let verdict = decision.verdict();
+            metrics::counter!(MESSAGES_VERDICT_TOTAL, "verdict" => verdict_label(&verdict))
+                .increment(1);
+            tracing::info!(verdict = ?verdict, "message evaluated");
             (report, decision, rewritten)
         }
         .instrument(span)
@@ -519,6 +524,7 @@ impl Pipeline {
             }
         }
         let auth = auth.results;
+        record_auth_metrics(&auth);
         // The DMARC record could not be fetched, so its policy is unknown:
         // retry rather than deliver a possible p=reject spoof.
         if auth.dmarc.result == "temperror" {
@@ -1084,4 +1090,60 @@ fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or(0)
+}
+
+fn verdict_label(verdict: &Verdict) -> &'static str {
+    match verdict {
+        Verdict::Deliver => "deliver",
+        Verdict::Quarantine { .. } => "quarantine",
+        Verdict::Reject { .. } => "reject",
+        Verdict::Discard => "discard",
+        Verdict::Defer { .. } => "defer",
+    }
+}
+
+fn auth_result_label(result: &str) -> &'static str {
+    match result {
+        "pass" => "pass",
+        "fail" => "fail",
+        "softfail" => "softfail",
+        "neutral" => "neutral",
+        "temperror" => "temperror",
+        "permerror" => "permerror",
+        "none" => "none",
+        _ => "other",
+    }
+}
+
+fn record_auth_metrics(auth: &AuthResults) {
+    metrics::counter!(
+        AUTH_RESULTS_TOTAL,
+        "method" => "spf",
+        "result" => auth_result_label(&auth.spf.result),
+    )
+    .increment(1);
+    metrics::counter!(
+        AUTH_RESULTS_TOTAL,
+        "method" => "dmarc",
+        "result" => auth_result_label(&auth.dmarc.result),
+    )
+    .increment(1);
+    metrics::counter!(
+        AUTH_RESULTS_TOTAL,
+        "method" => "arc",
+        "result" => auth_result_label(&auth.arc.result),
+    )
+    .increment(1);
+    if auth.dkim.is_empty() {
+        metrics::counter!(AUTH_RESULTS_TOTAL, "method" => "dkim", "result" => "none").increment(1);
+    } else {
+        for sig in &auth.dkim {
+            metrics::counter!(
+                AUTH_RESULTS_TOTAL,
+                "method" => "dkim",
+                "result" => auth_result_label(&sig.result),
+            )
+            .increment(1);
+        }
+    }
 }

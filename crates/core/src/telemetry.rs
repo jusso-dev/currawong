@@ -11,8 +11,12 @@ use std::{
 use tracing_subscriber::{fmt::MakeWriter, util::SubscriberInitExt, EnvFilter};
 
 pub const SMTP_CONNECTIONS_TOTAL: &str = "currawong_smtp_connections_total";
+pub const SMTP_ACTIVE_CONNECTIONS: &str = "currawong_smtp_active_connections";
 pub const MESSAGES_ACCEPTED_TOTAL: &str = "currawong_messages_accepted_total";
 pub const MESSAGES_REJECTED_TOTAL: &str = "currawong_messages_rejected_total";
+pub const MESSAGES_VERDICT_TOTAL: &str = "currawong_messages_verdict_total";
+pub const AUTH_RESULTS_TOTAL: &str = "currawong_auth_results_total";
+pub const DELIVERY_OUTCOMES_TOTAL: &str = "currawong_delivery_outcomes_total";
 pub const SPOOL_DEPTH: &str = "currawong_spool_depth";
 pub const SCAN_DURATION_SECONDS: &str = "currawong_scan_duration_seconds";
 /// Messages relayed on a valid scan stamp instead of being scanned again.
@@ -102,8 +106,24 @@ fn describe_metrics() {
         SMTP_CONNECTIONS_TOTAL,
         "SMTP connections accepted by the gateway"
     );
+    metrics::describe_gauge!(
+        SMTP_ACTIVE_CONNECTIONS,
+        "SMTP connections currently open across all listeners"
+    );
     metrics::describe_counter!(MESSAGES_ACCEPTED_TOTAL, "Messages accepted after DATA");
     metrics::describe_counter!(MESSAGES_REJECTED_TOTAL, "Messages rejected before accept");
+    metrics::describe_counter!(
+        MESSAGES_VERDICT_TOTAL,
+        "Evaluated messages by pipeline verdict"
+    );
+    metrics::describe_counter!(
+        AUTH_RESULTS_TOTAL,
+        "Email authentication checks by method and result"
+    );
+    metrics::describe_counter!(
+        DELIVERY_OUTCOMES_TOTAL,
+        "Per-recipient outbound delivery outcomes"
+    );
     metrics::describe_gauge!(SPOOL_DEPTH, "Messages waiting in the spool");
     metrics::describe_histogram!(
         SCAN_DURATION_SECONDS,
@@ -137,6 +157,7 @@ fn describe_metrics() {
         metrics::counter!(name).increment(0);
     }
     metrics::gauge!(SPOOL_DEPTH).increment(0.0);
+    metrics::gauge!(SMTP_ACTIVE_CONNECTIONS).increment(0.0);
 }
 
 pub fn metrics_body() -> String {

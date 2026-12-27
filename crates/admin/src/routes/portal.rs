@@ -26,6 +26,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
 
 /// Sends the one-time code to the recipient, by mail, along the held
 /// message's route.
@@ -137,16 +138,31 @@ pub fn router(state: PortalState) -> Router {
 }
 
 pub async fn serve(listener: tokio::net::TcpListener, state: PortalState) {
+    serve_with_shutdown(listener, state, CancellationToken::new()).await;
+}
+
+pub async fn serve_with_shutdown(
+    listener: tokio::net::TcpListener,
+    state: PortalState,
+    shutdown: CancellationToken,
+) {
     let pruned = state.clone();
+    let prune_stop = shutdown.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = prune_stop.cancelled() => return,
+                _ = tick.tick() => {}
+            }
             pruned.prune();
         }
     });
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
-    if let Err(err) = axum::serve(listener, app).await {
+    if let Err(err) = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown.cancelled_owned())
+        .await
+    {
         tracing::error!(%err, "portal stopped");
     }
 }

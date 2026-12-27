@@ -21,8 +21,19 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+/// How long background work gets to finish once the SMTP listeners have
+/// drained. The 30 s listener drain, this and [`EVENT_FLUSH`] have to fit in
+/// the 60 s that the systemd unit and the Helm chart allow before SIGKILL.
+const BACKGROUND_DRAIN: Duration = Duration::from_secs(15);
+/// How long events still in the export queue get to go out.
+const EVENT_FLUSH: Duration = Duration::from_secs(10);
+
 #[derive(Parser)]
-#[command(name = "currawongd")]
+#[command(
+    name = "currawongd",
+    version,
+    about = "Email security gateway for Australian organisations"
+)]
 struct Args {
     /// Path to the TOML configuration.
     #[arg(long, default_value = "/etc/currawong/currawong.toml")]
@@ -206,6 +217,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let emit = Arc::new(currawong_integrations::export::emit);
     let exchange = currawongd::exchange::ExchangeMonitor::from_config(&cfg, &state, dns, emit);
     readiness.extend(exchange.iter().map(|monitor| monitor.readiness()));
+    readiness.push(Arc::new(currawongd::NotDraining(shutdown.clone())));
     currawong_core::telemetry::serve(
         cfg.metrics_addr().map_err(|err| err.to_string())?,
         readiness,
@@ -222,7 +234,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         return Err("parser worker binary not found: set scanner.worker_binary".into());
     }
     let auth = AuthChecker::new(&cfg.auth.authserv_id)?;
-    checks.spawn_housekeeping();
+    checks.spawn_housekeeping_with_shutdown(shutdown.clone());
     let mut pipeline = Pipeline::new(Arc::clone(&cfg), auth)
         .with_checks(Arc::clone(&checks))
         .with_threat_intel(intel.clone())
@@ -251,6 +263,8 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         tracing::warn!(database = %cfg.dkim.database.display(), "no DKIM key store; outbound mail is not signed");
     }
     let brands = Brands::new(state.branding.clone());
+    // Work that shutdown lets finish, for up to `BACKGROUND_DRAIN`.
+    let mut background = Vec::new();
     let portal = &cfg.encrypt.portal;
     if portal.enabled {
         let store = Arc::new(
@@ -279,11 +293,17 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             .await
             .map_err(|err| format!("encrypt.portal.listen {}: {err}", portal.listen))?;
         tracing::info!(bind = %portal.listen, "encryption portal listening");
-        tokio::spawn(currawong_admin::routes::portal::serve(listener, state));
+        background.push(tokio::spawn(
+            currawong_admin::routes::portal::serve_with_shutdown(listener, state, shutdown.clone()),
+        ));
+        let portal_purge_stop = shutdown.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(3600));
             loop {
-                tick.tick().await;
+                tokio::select! {
+                    _ = portal_purge_stop.cancelled() => break,
+                    _ = tick.tick() => {}
+                }
                 let store = Arc::clone(&store);
                 let now = time_now();
                 match tokio::task::spawn_blocking(move || store.purge_expired(now)).await {
@@ -306,7 +326,9 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             .await
             .map_err(|err| format!("{}: {err}", cfg.url_rewrite.listen))?;
         tracing::info!(bind = %cfg.url_rewrite.listen, "click service listening");
-        tokio::spawn(currawong_admin::routes::click::serve(listener, clicks));
+        background.push(tokio::spawn(
+            currawong_admin::routes::click::serve_with_shutdown(listener, clicks, shutdown.clone()),
+        ));
     }
     pipeline.reload_policies().await?;
     tracing::info!(count = pipeline.policies.policies.len(), "policies loaded");
@@ -388,7 +410,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     // slow or failing one cannot hold up the others.
     let pipeline = Arc::new(tokio::sync::Mutex::new((pipeline, quarantine)));
     let spool_loop = Arc::clone(&spool);
-    every("pipeline", poll, shutdown.clone(), move || {
+    background.push(every("pipeline", poll, shutdown.clone(), move || {
         let pipeline = Arc::clone(&pipeline);
         let spool = Arc::clone(&spool_loop);
         async move {
@@ -417,14 +439,14 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             }
             classify_pending(&spool, pipeline, quarantine).await
         }
-    });
+    }));
     let delivery = Arc::clone(&deliverer);
-    every("delivery", poll, shutdown.clone(), move || {
+    background.push(every("delivery", poll, shutdown.clone(), move || {
         let deliverer = Arc::clone(&delivery);
         async move { deliverer.start_due().await }
-    });
+    }));
     let reports = Arc::clone(&deliverer);
-    every(
+    background.push(every(
         "TLS-RPT",
         Duration::from_secs(600),
         shutdown.clone(),
@@ -432,7 +454,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             let deliverer = Arc::clone(&reports);
             async move { deliverer.send_tls_reports().await.map(|_| ()) }
         },
-    );
+    ));
     let tls_reload = tls.clone();
     let shutdown_signal = shutdown.clone();
     tokio::spawn(async move {
@@ -461,8 +483,17 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
         });
     }
     while set.join_next().await.is_some() {}
+    // A pass cut short is safe, since its mail is still in the spool, but one
+    // that finishes does not have to be repeated on the next start.
+    let finish = futures::future::join_all(background);
+    if tokio::time::timeout(BACKGROUND_DRAIN, finish)
+        .await
+        .is_err()
+    {
+        tracing::warn!("background work was still running at shutdown");
+    }
     // Events not sent by now stay in the overflow and go out on the next start.
-    currawong_integrations::export::flush(Duration::from_secs(10)).await;
+    currawong_integrations::export::flush(EVENT_FLUSH).await;
     Ok(())
 }
 
@@ -585,7 +616,12 @@ async fn spawn_quarantine(
 
 /// Run `pass` every `period` until shutdown. Each pass is its own task, so
 /// an error or a panic is logged and the next pass still runs.
-fn every<F, Fut>(name: &'static str, period: Duration, shutdown: CancellationToken, pass: F)
+fn every<F, Fut>(
+    name: &'static str,
+    period: Duration,
+    shutdown: CancellationToken,
+    pass: F,
+) -> tokio::task::JoinHandle<()>
 where
     F: Fn() -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
@@ -602,7 +638,7 @@ where
                 _ = tokio::time::sleep(period) => {}
             }
         }
-    });
+    })
 }
 
 /// Wait for `signal`, or for ever when it could not be registered: a missing

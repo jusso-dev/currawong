@@ -24,6 +24,7 @@ use crate::tlsrpt::{PolicyDetails, PolicyType, ResultType};
 use client::{HostFailure, Sent, Starttls, Transaction};
 use currawong_core::{
     config::{Config, MailboxPlatform},
+    telemetry::DELIVERY_OUTCOMES_TOTAL,
     MessageId, TlsRequirement,
 };
 use currawong_spool::{next_retry, Envelope, RcptStatus, Spool, SpoolError, SpoolState};
@@ -235,9 +236,18 @@ impl<D: DnsLookup> Deliverer<D> {
     /// bring `seen` up to date. Called straight after each save, so a later
     /// step that fails cannot lose a result already on disk.
     fn observe(&self, env: &Envelope, seen: &mut Vec<RcptStatus>) {
-        if let Some(observer) = &self.observer {
-            for status in &env.rcpt_status {
-                if status.status != PENDING && !seen.contains(status) {
+        for status in &env.rcpt_status {
+            if status.status != PENDING && !seen.contains(status) {
+                let outcome = match status.status.as_str() {
+                    DELIVERED => DELIVERED,
+                    TEMP => TEMP,
+                    PERM => PERM,
+                    BOUNCED => BOUNCED,
+                    RECALLED => RECALLED,
+                    _ => "other",
+                };
+                metrics::counter!(DELIVERY_OUTCOMES_TOTAL, "outcome" => outcome).increment(1);
+                if let Some(observer) = &self.observer {
                     observer.delivery(env, &status.address, &status.status, &status.detail);
                 }
             }

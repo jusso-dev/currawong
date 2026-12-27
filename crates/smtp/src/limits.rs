@@ -1,4 +1,5 @@
 //! Per-IP and process-wide connection caps. The guard releases the slot on drop.
+use currawong_core::telemetry::SMTP_ACTIVE_CONNECTIONS;
 use dashmap::DashMap;
 use std::{
     net::IpAddr,
@@ -59,6 +60,7 @@ impl ConnectionLimits {
             self.global.fetch_sub(1, Ordering::AcqRel);
             return None;
         }
+        metrics::gauge!(SMTP_ACTIVE_CONNECTIONS).increment(1.0);
         Some(ConnGuard {
             limits: Arc::clone(self),
             ip,
@@ -69,6 +71,7 @@ impl ConnectionLimits {
 impl Drop for ConnGuard {
     fn drop(&mut self) {
         self.limits.global.fetch_sub(1, Ordering::AcqRel);
+        metrics::gauge!(SMTP_ACTIVE_CONNECTIONS).decrement(1.0);
         if let dashmap::mapref::entry::Entry::Occupied(mut entry) =
             self.limits.per_ip.entry(self.ip)
         {

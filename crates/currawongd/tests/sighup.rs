@@ -1,5 +1,6 @@
 //! End to end: the real `currawongd` binary swaps its TLS certificate on
-//! SIGHUP while the listener keeps accepting and open sessions carry on.
+//! SIGHUP while the listener keeps accepting and open sessions carry on, and
+//! on SIGTERM finishes the open transaction before it exits.
 #![cfg(unix)]
 use rcgen::generate_simple_self_signed;
 use std::{
@@ -10,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
 };
 use tokio_rustls::client::TlsStream;
@@ -158,10 +159,28 @@ impl Session {
     }
 }
 
-fn hangup(daemon: &Daemon) {
+fn signal(daemon: &Daemon, signal: libc::c_int) {
     // Safety: plain kill(2) on our own child's pid.
-    let rc = unsafe { libc::kill(daemon.0.id() as libc::pid_t, libc::SIGHUP) };
-    assert_eq!(rc, 0, "kill -HUP failed");
+    let rc = unsafe { libc::kill(daemon.0.id() as libc::pid_t, signal) };
+    assert_eq!(rc, 0, "kill {signal} failed");
+}
+
+/// The whole response from the metrics and health server.
+async fn http_get(addr: SocketAddr, path: &str) -> String {
+    let mut sock = TcpStream::connect(addr)
+        .await
+        .expect("metrics server is up");
+    sock.write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut body = String::new();
+    tokio::time::timeout(WAIT, sock.read_to_string(&mut body))
+        .await
+        .expect("metrics server answered")
+        .unwrap();
+    body
 }
 
 /// Connect until the daemon presents `want`. Every attempt must connect and
@@ -181,15 +200,15 @@ async fn wait_for_leaf(addr: SocketAddr, want: &[u8], daemon: &mut Daemon) -> Se
     }
 }
 
-#[tokio::test]
-async fn sighup_swaps_the_certificate_without_dropping_the_listener() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+fn logs(root: &Path) -> String {
+    std::fs::read_to_string(root.join("currawongd.log")).unwrap_or_default()
+}
+
+/// Start the real binary with one implicit TLS listener on `smtps`, its state
+/// under `root`, and wait for the first session.
+async fn start(root: &Path, smtps: SocketAddr, metrics: SocketAddr) -> (Daemon, Session) {
     let state = root.join("state");
     std::fs::create_dir_all(&state).unwrap();
-    let cert_a = install_cert(root);
-    let smtps: SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
-    let metrics = format!("127.0.0.1:{}", free_port());
     let s = |name: &str| state.join(name).display().to_string();
     let config = format!(
         r#"
@@ -265,26 +284,80 @@ key_path = "{state_key}"
             .spawn()
             .unwrap(),
     );
-    let logs = || std::fs::read_to_string(root.join("currawongd.log")).unwrap_or_default();
-
-    // Wait for the listener.
     let deadline = Instant::now() + WAIT;
-    let mut held = loop {
+    loop {
         if let Some(status) = daemon.0.try_wait().unwrap() {
-            panic!("currawongd exited with {status}:\n{}", logs());
+            panic!("currawongd exited with {status}:\n{}", logs(root));
         }
         if let Ok(session) = Session::open(smtps).await {
-            break session;
+            return (daemon, session);
         }
-        assert!(Instant::now() < deadline, "no listener:\n{}", logs());
+        assert!(Instant::now() < deadline, "no listener:\n{}", logs(root));
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn free_addr() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], free_port()))
+}
+
+#[tokio::test]
+async fn sigterm_finishes_the_open_transaction_and_reports_draining() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    install_cert(root);
+    let (smtps, metrics) = (free_addr(), free_addr());
+    let (mut daemon, mut held) = start(root, smtps, metrics).await;
+    assert!(held.cmd("EHLO client.test").await.starts_with("250"));
+    assert!(held.cmd("MAIL FROM:<>").await.starts_with("250"));
+    let ready = http_get(metrics, "/readyz").await;
+    assert!(!ready.contains("draining"), "{ready}");
+
+    signal(&daemon, libc::SIGTERM);
+    let deadline = Instant::now() + WAIT;
+    while TcpStream::connect(smtps).await.is_ok() {
+        assert!(Instant::now() < deadline, "listener never closed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Still observable while the open transaction holds the process up.
+    let ready = http_get(metrics, "/readyz").await;
+    assert!(ready.contains(" 503 "), "{ready}");
+    assert!(ready.contains("draining"), "{ready}");
+    let body = http_get(metrics, "/metrics").await;
+    assert!(
+        body.lines()
+            .any(|line| line == "currawong_smtp_active_connections 1"),
+        "{body}"
+    );
+
+    // The transaction carries on; once it is over the session closes and the
+    // process ends by itself, well inside the 60 s before SIGKILL.
+    assert!(held.cmd("RSET").await.starts_with("250"));
+    assert!(held.reply().await.starts_with("421"));
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let status = loop {
+        if let Some(status) = daemon.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "still running:\n{}", logs(root));
+        tokio::time::sleep(Duration::from_millis(50)).await;
     };
+    assert!(status.success(), "{status}:\n{}", logs(root));
+}
+
+#[tokio::test]
+async fn sighup_swaps_the_certificate_without_dropping_the_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cert_a = install_cert(root);
+    let (smtps, metrics) = (free_addr(), free_addr());
+    let (mut daemon, mut held) = start(root, smtps, metrics).await;
     assert_eq!(held.leaf, cert_a);
 
     // New pair on disk, then SIGHUP: new handshakes see it.
     let cert_b = install_cert(root);
     assert_ne!(cert_a, cert_b);
-    hangup(&daemon);
+    signal(&daemon, libc::SIGHUP);
     let mut fresh = wait_for_leaf(smtps, &cert_b, &mut daemon).await;
     assert!(fresh.cmd("EHLO client.test").await.starts_with("250"));
 
@@ -295,13 +368,13 @@ key_path = "{state_key}"
 
     // A broken file is refused and the loaded certificate stays in use.
     std::fs::write(root.join("cert.pem"), "not a certificate").unwrap();
-    hangup(&daemon);
+    signal(&daemon, libc::SIGHUP);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !logs().contains("SIGHUP certificate reload failed") {
+    while !logs(root).contains("SIGHUP certificate reload failed") {
         assert!(
             Instant::now() < deadline,
             "no reload error logged:\n{}",
-            logs()
+            logs(root)
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
