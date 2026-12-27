@@ -370,9 +370,7 @@ where
     }
     let data = command(&mut conn, "DATA\r\n").await?;
     let end = if data.code == 354 {
-        let mut wire = dot_stuff(&[received, tx.message].concat());
-        wire.extend_from_slice(b".\r\n");
-        write_timed(&mut conn, &wire, DATA_END_TIMEOUT).await?;
+        write_message(&mut conn, &[received, tx.message]).await?;
         read_reply_timed(&mut conn, DATA_END_TIMEOUT).await?
     } else if data.code < 400 {
         // Nothing was sent, so a stray 2xx must not count as delivery.
@@ -570,32 +568,79 @@ pub fn valid_path(addr: &str) -> bool {
             .all(|byte| byte > b' ' && byte != 0x7f && byte != b'<' && byte != b'>')
 }
 
-/// Dot-stuff, write CRLF line endings (a lone CR or LF becomes CRLF, so no
-/// bare line end reaches the next hop), and leave the buffer ending in CRLF
-/// so the terminator is just `.` CRLF.
-pub fn dot_stuff(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len() + 8);
-    let mut at_line = true;
-    for (index, &byte) in bytes.iter().enumerate() {
-        if at_line && byte == b'.' {
-            out.push(b'.');
-        }
-        match byte {
-            b'\r' if bytes.get(index + 1) != Some(&b'\n') => {
-                out.extend_from_slice(b"\r\n");
-                at_line = true;
-                continue;
+/// The body of `DATA`, and the dot that ends it. It is encoded a piece at a
+/// time, so that a large message is not in memory once more.
+async fn write_message<S>(conn: &mut BufReader<S>, parts: &[&[u8]]) -> Result<(), HostFailure>
+where
+    S: tokio::io::AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let write = async {
+        let mut stuffer = Stuffer::default();
+        let mut wire = Vec::new();
+        for piece in parts.iter().flat_map(|part| part.chunks(PIECE)) {
+            stuffer.push(piece, &mut wire);
+            // A small message goes out whole, with its end.
+            if wire.len() >= PIECE {
+                conn.get_mut().write_all(&wire).await?;
+                wire.clear();
             }
-            b'\n' if index == 0 || bytes[index - 1] != b'\r' => out.push(b'\r'),
-            _ => {}
         }
-        out.push(byte);
-        at_line = byte == b'\n';
+        stuffer.finish(&mut wire);
+        wire.extend_from_slice(b".\r\n");
+        conn.get_mut().write_all(&wire).await?;
+        conn.get_mut().flush().await
+    };
+    bounded(DATA_END_TIMEOUT, write)
+        .await
+        .map_err(|err| HostFailure::temp(format!("4.4.2 write: {err}")))
+}
+
+const PIECE: usize = 64 * 1024;
+
+/// Dot-stuffs, writes CRLF line endings (a lone CR or LF becomes CRLF, so no
+/// bare line end reaches the next hop), and leaves the text ending in CRLF so
+/// the terminator is just `.` CRLF. The text may come in pieces.
+#[derive(Default)]
+struct Stuffer {
+    /// Something came that was not the end of a line.
+    in_line: bool,
+    /// The last piece ended in a CR, whose LF may come with the next.
+    cr: bool,
+}
+
+impl Stuffer {
+    fn push(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+        for &byte in bytes {
+            if std::mem::take(&mut self.cr) {
+                self.end_line(out);
+                if byte == b'\n' {
+                    continue;
+                }
+            }
+            match byte {
+                b'\r' => self.cr = true,
+                b'\n' => self.end_line(out),
+                _ => {
+                    if byte == b'.' && !self.in_line {
+                        out.push(b'.');
+                    }
+                    out.push(byte);
+                    self.in_line = true;
+                }
+            }
+        }
     }
-    if !out.is_empty() && !out.ends_with(b"\r\n") {
+
+    fn end_line(&mut self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"\r\n");
+        self.in_line = false;
     }
-    out
+
+    fn finish(&mut self, out: &mut Vec<u8>) {
+        if self.cr || self.in_line {
+            self.end_line(out);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -660,6 +705,25 @@ mod tests {
 
     #[test]
     fn dot_stuffing_and_terminator() {
+        // Whole, and cut at every place.
+        let dot_stuff = |text: &[u8]| {
+            let stuffed = |pieces: &[&[u8]]| {
+                let (mut stuffer, mut out) = (Stuffer::default(), Vec::new());
+                for piece in pieces {
+                    stuffer.push(piece, &mut out);
+                }
+                stuffer.finish(&mut out);
+                out
+            };
+            let whole = stuffed(&[text]);
+            for at in 0..=text.len() {
+                let (one, two) = text.split_at(at);
+                assert_eq!(stuffed(&[one, two]), whole, "cut at {at}");
+            }
+            whole
+        };
+        assert_eq!(dot_stuff(b""), b"");
+        assert_eq!(dot_stuff(b"\r"), b"\r\n");
         assert_eq!(dot_stuff(b"a\r\n.b\r\n"), b"a\r\n..b\r\n");
         assert_eq!(dot_stuff(b"a\n.\n"), b"a\r\n..\r\n");
         assert_eq!(dot_stuff(b"no newline"), b"no newline\r\n");

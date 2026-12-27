@@ -1075,13 +1075,13 @@ async fn large_mail_takes_turns_and_small_mail_does_not_wait_for_it() {
     })
     .await;
     let healthy = sink(Script::ok()).await;
-    // Room for four of these, and for two messages of twice the size.
+    // Room for eight of these, and for four messages of twice the size.
     h.cfg.limits.max_message_bytes = 1024 * 1024;
     h.cfg.delivery.max_per_destination = 16;
     route(&mut h.cfg, "slow.test", silent.addr);
     route(&mut h.cfg, "example.test", healthy.addr);
     let large = [b"Subject: large\r\n\r\n".to_vec(), vec![b'x'; 2_000_000]].concat();
-    for _ in 0..6 {
+    for _ in 0..10 {
         let env = envelope("a@outside.test", &["x@slow.test"]);
         h.spool
             .accept(env, std::io::Cursor::new(large.clone()))
@@ -1097,13 +1097,13 @@ async fn large_mail_takes_turns_and_small_mail_does_not_wait_for_it() {
     let small = queue(&h.spool, envelope("a@outside.test", &["b@example.test"])).await;
     deliverer.start_now(small.id.clone()).await;
     let arrived = async {
-        while healthy.hits.load(Ordering::SeqCst) < 1 || silent.hits.load(Ordering::SeqCst) < 2 {
+        while healthy.hits.load(Ordering::SeqCst) < 1 || silent.hits.load(Ordering::SeqCst) < 4 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
     tokio::time::timeout(Duration::from_secs(20), arrived)
         .await
-        .expect("small mail goes, and two large ones");
+        .expect("small mail goes, and four large ones");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(silent.hits.load(Ordering::SeqCst), 2);
+    assert_eq!(silent.hits.load(Ordering::SeqCst), 4);
 }

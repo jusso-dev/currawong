@@ -172,7 +172,10 @@ enum Plan {
 struct Outbound {
     received_tls: Vec<u8>,
     received_clear: Vec<u8>,
+    /// The pipeline's headers, then the message.
     rest: Vec<u8>,
+    /// Where the message itself begins in `rest`.
+    start: usize,
     /// A TLS-RPT report: its own delivery is not reported (RFC 8460 5.3).
     is_report: bool,
 }
@@ -339,12 +342,12 @@ impl<D: DnsLookup> Deliverer<D> {
                 pending.retain(|rcpt| *rcpt != status.address);
             }
         }
+        let message = outbound(&env, body, &self.cfg.gateway.hostname);
         if !pending.is_empty() {
-            let message = outbound(&env, &body, &self.cfg.gateway.hostname);
             let deadline = Instant::now() + DELIVER_TIMEOUT;
             let mut groups = Vec::new();
             for (domain, rcpts) in group_by_domain(&pending) {
-                for (online, rcpts) in self.halves(&env, &body, &domain, rcpts).await {
+                for (online, rcpts) in self.halves(&env, message.body(), &domain, rcpts).await {
                     groups.push((domain.clone(), online, rcpts));
                 }
             }
@@ -394,7 +397,7 @@ impl<D: DnsLookup> Deliverer<D> {
             .await
             .map_err(|err| err.to_string())?;
         self.observe(&env, &mut seen);
-        if let Some(detail) = self.bounce(&mut env, &body).await? {
+        if let Some(detail) = self.bounce(&mut env, message.body()).await? {
             if outcome == DeliveryOutcome::Delivered {
                 outcome = DeliveryOutcome::PermFail(detail);
             }
@@ -1148,14 +1151,13 @@ fn sts_policy(domain: &str, policy: &mta_sts::Policy) -> PolicyDetails {
 /// below never wait for it.
 const LARGE: u64 = 1024 * 1024;
 
-/// Room for four messages of the largest size. Each is in memory up to three
-/// times while it is sent.
+/// Room for eight messages of the largest size.
 fn large_kib(cfg: &Config) -> u32 {
     let kib = cfg
         .limits
         .max_message_bytes
         .div_ceil(1024)
-        .saturating_mul(4);
+        .saturating_mul(8);
     u32::try_from(kib).unwrap_or(u32::MAX).clamp(1, 1 << 28)
 }
 
@@ -1320,26 +1322,37 @@ fn sanitise_token(value: &str) -> String {
 /// headers, then the message. A clear-text session differs only by a
 /// comment in `Received`.
 pub fn outbound_bytes(env: &Envelope, body: &[u8], hostname: &str) -> Vec<u8> {
-    let message = outbound(env, body, hostname);
+    let message = outbound(env, body.to_vec(), hostname);
     [message.received_tls, message.rest].concat()
 }
 
-fn outbound(env: &Envelope, body: &[u8], hostname: &str) -> Outbound {
-    let mut rest = Vec::new();
+impl Outbound {
+    fn body(&self) -> &[u8] {
+        &self.rest[self.start..]
+    }
+}
+
+/// Takes the message, so that there is one of it in memory and not two.
+fn outbound(env: &Envelope, mut body: Vec<u8>, hostname: &str) -> Outbound {
+    let is_report =
+        is_null_sender(&env.mail_from) && !header_values(&body, "tls-report-domain").is_empty();
+    let mut headers = Vec::new();
     for header in &env.prepend_headers {
-        rest.extend_from_slice(header.as_bytes());
+        headers.extend_from_slice(header.as_bytes());
         if !header.ends_with("\r\n") {
-            rest.extend_from_slice(b"\r\n");
+            headers.extend_from_slice(b"\r\n");
         }
     }
-    rest.extend_from_slice(body);
+    let start = headers.len();
+    body.reserve_exact(start);
+    body.splice(0..0, headers);
     Outbound {
         received_tls: received_header(env, hostname, "").into_bytes(),
         received_clear: received_header(env, hostname, "\r\n\t(relayed onward without TLS)")
             .into_bytes(),
-        rest,
-        is_report: is_null_sender(&env.mail_from)
-            && !header_values(body, "tls-report-domain").is_empty(),
+        rest: body,
+        start,
+        is_report,
     }
 }
 

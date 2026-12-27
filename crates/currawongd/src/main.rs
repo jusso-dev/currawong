@@ -72,8 +72,20 @@ enum Command {
     Exchange(currawongd::exchange::ExchangeCommand),
 }
 
+/// glibc keeps large buffers that were freed for the next ones, and after some
+/// large mail that was most of the memory the gateway had. From this size on
+/// they come from the system, and go back to it.
+fn give_back_large_buffers() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: it sets a parameter of malloc, and nothing else.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+    }
+}
+
 #[tokio::main]
 async fn main() {
+    give_back_large_buffers();
     let args = Args::parse();
     let command = match args.command {
         // An auditor has a report and a key, and no gateway.
