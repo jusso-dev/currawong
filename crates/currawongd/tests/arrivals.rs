@@ -34,8 +34,8 @@ async fn new_mail_does_not_wait_for_the_retry_timer() {
 
 /// A clamd that finds nothing, and takes its time over a message with "slow"
 /// in it.
-async fn clamd() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+async fn clamd(at: &str) -> SocketAddr {
+    let listener = TcpListener::bind(at).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
@@ -71,7 +71,7 @@ async fn mail_that_takes_long_to_scan_holds_up_nobody_elses() {
     let scanner = format!(
         "worker_binary = \"{}\"\nclamd = {{ address = \"tcp:{}\", required = true }}",
         worker.display(),
-        clamd().await
+        clamd("127.0.0.1:0").await
     );
     let mut gateway = gateway(&scanner, 3600).await;
     // Six at once, with two parser workers.
@@ -86,4 +86,24 @@ async fn mail_that_takes_long_to_scan_holds_up_nobody_elses() {
     for _ in 0..6 {
         assert!(has_subject(&gateway.next().await, "slow-"));
     }
+}
+
+/// Nobody has to do anything after clamd was restarted, and nobody waits long.
+#[tokio::test]
+async fn mail_goes_on_soon_after_clamd_comes_back() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+    let worker = currawong_scan::pool::worker_binary_from_exe().unwrap();
+    let scanner = format!(
+        "worker_binary = \"{}\"\nclamd = {{ address = \"tcp:{address}\", required = true }}",
+        worker.display(),
+    );
+    let mut gateway = gateway(&scanner, 1).await;
+    post(gateway.smtp, "patient").await;
+    while !gateway.log().contains("scan deferred") {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    clamd(&address).await;
+    assert!(has_subject(&gateway.next().await, "patient"));
 }

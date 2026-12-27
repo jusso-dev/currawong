@@ -557,6 +557,8 @@ async fn act(
                 env.prepend_headers.extend(stamp);
             }
             env.pipeline = "deliver".into();
+            // These were tries at a scan. Delivery counts its own.
+            env.attempts = 0;
             // Logged before the envelope says `deliver`: from then on the
             // delivery loop may finish it, and its result needs these rows.
             let event = verdict_event(&env, decision, &recipients, verdict);
@@ -572,7 +574,7 @@ async fn act(
                 std::time::Duration::from_secs(cfg.sandbox.poll_secs)
             } else {
                 env.attempts = env.attempts.saturating_add(1);
-                std::time::Duration::from_secs(300)
+                scan_retry(env.attempts)
             };
             env.next_attempt_at = Some(OffsetDateTime::now_utc() + wait);
             tracing::info!(id = %env.id, %reason, "scan deferred");
@@ -651,6 +653,14 @@ async fn act(
     }
     export::emit(event);
     Ok(())
+}
+
+/// When to scan again after so many tries. A clamd that restarts or a name
+/// server that missed one question costs a moment, and a long outage no more
+/// than a scan every five minutes.
+fn scan_retry(attempts: u32) -> std::time::Duration {
+    let doubled = 15u64.saturating_mul(1 << attempts.saturating_sub(1).min(10));
+    std::time::Duration::from_secs(doubled.min(300))
 }
 
 /// The floor deferred this message until the sandbox has results. Told by the

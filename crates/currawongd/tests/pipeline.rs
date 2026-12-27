@@ -204,6 +204,44 @@ async fn repeated_scan_deferrals_end_in_quarantine() {
     assert_eq!(items[0].queue, "scan-failed");
 }
 
+/// A short fault costs a moment, and tries at a scan are not tries at a
+/// delivery, which waits longer after each.
+#[tokio::test]
+async fn a_scan_is_tried_again_soon_and_delivery_starts_afresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = scan_config(&dir);
+    let mut broken = cfg.clone();
+    broken.scanner.worker_binary = Some(dir.path().join("no-such-worker"));
+    let spool = Spool::open(&cfg.spool.dir).await.unwrap();
+    let held = QuarantineStore::open(dir.path().join("held")).unwrap();
+    let pass = async |cfg: &Config, env: &Envelope| {
+        let auth = AuthChecker::offline("currawong.example.test").unwrap();
+        let pipeline = Pipeline::new(Arc::new(cfg.clone()), auth);
+        classify_pending(&spool, &pipeline, &held).await.unwrap();
+        spool.load(&env.id).await.unwrap()
+    };
+    let env = envelope("a@example.test");
+    spool
+        .accept(env.clone(), Cursor::new(text_message()))
+        .await
+        .unwrap();
+    let mut env = pass(&broken, &env).await;
+    for (tries, least, most) in [(1, 5, 15), (2, 15, 30), (20, 200, 300)] {
+        assert_eq!((env.pipeline.as_str(), env.attempts), ("scan_defer", tries));
+        let wait = env.next_attempt_at.unwrap() - time::OffsetDateTime::now_utc();
+        let secs = wait.whole_seconds();
+        assert!((least..=most).contains(&secs), "try {tries}: {secs}");
+        env.next_attempt_at = None;
+        env.attempts = if tries == 1 { 1 } else { 19 };
+        spool.update(&env).await.unwrap();
+        if tries < 20 {
+            env = pass(&broken, &env).await;
+        }
+    }
+    let env = pass(&cfg, &env).await;
+    assert_eq!((env.pipeline.as_str(), env.attempts), ("deliver", 0));
+}
+
 /// Windows ignores trailing dots and spaces; the block list must too.
 #[tokio::test]
 async fn blocked_extension_with_trailing_dot_is_caught() {
