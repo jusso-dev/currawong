@@ -28,6 +28,7 @@ pub mod removals;
 pub mod reports;
 pub mod settings;
 pub mod setup;
+pub mod smtp_logins;
 pub mod tenants;
 pub mod ui;
 pub mod users;
@@ -114,6 +115,11 @@ pub fn api() -> Vec<Route> {
         patch "/api/v1/users/{id}" UsersWrite users::update;
         delete "/api/v1/users/{id}" UsersWrite users::delete;
         post "/api/v1/users/{id}/reset" UsersWrite users::reset;
+
+        get "/api/v1/smtp-logins" UsersRead smtp_logins::list;
+        post "/api/v1/smtp-logins" UsersWrite smtp_logins::create;
+        post "/api/v1/smtp-logins/{username}/reset" UsersWrite smtp_logins::reset;
+        delete "/api/v1/smtp-logins/{username}" UsersWrite smtp_logins::delete;
 
         get "/api/v1/tenants" TenantsRead tenants::list;
         post "/api/v1/tenants" TenantsWrite tenants::create;

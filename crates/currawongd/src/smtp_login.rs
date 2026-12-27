@@ -1,10 +1,7 @@
 //! `currawongd smtp-login`: the logins that mail servers, devices and
 //! applications use to send mail out through ports 587 and 465.
 use crate::admin::publish_tenants;
-use currawong_admin::{
-    auth::users::{normalise_email, valid_email},
-    routes::users::one_time_password,
-};
+use currawong_admin::routes::{smtp_logins::prepare, users::one_time_password};
 use currawong_core::config::{Config, ListenerRole};
 use currawong_smtp::relay::{Relay, RelayLogin, Senders};
 use currawong_store::{AuditEntry, State};
@@ -75,16 +72,7 @@ pub fn run(cfg: &Config, command: SmtpLoginCommand) -> Result<String, String> {
                 .tenants
                 .get(&tenant)
                 .map_err(|err| format!("{tenant}: {err}"))?;
-            let login = RelayLogin {
-                senders: if any_sender {
-                    Senders::Domains
-                } else {
-                    Senders::Listed(send_as.iter().map(|one| normalise_email(one)).collect())
-                },
-                username: checked_username(&username)?,
-                tenant_id: tenant,
-            };
-            check_senders(&relay, &login)?;
+            let login = prepare(&relay, &tenant, &username, &send_as, any_sender)?;
             let password = one_time_password();
             if !relay.add_login(&login, &password)? {
                 return Err(format!(
@@ -120,55 +108,6 @@ pub fn run(cfg: &Config, command: SmtpLoginCommand) -> Result<String, String> {
                 .collect())
         }
     }
-}
-
-fn checked_username(username: &str) -> Result<String, String> {
-    let username = username.trim();
-    if username.contains('@') {
-        let address = normalise_email(username);
-        return if valid_email(&address) {
-            Ok(address)
-        } else {
-            Err(format!("{username:?} is not an email address"))
-        };
-    }
-    let ok = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-    if username.is_empty() || username.len() > 64 || !username.chars().all(ok) {
-        return Err(
-            "a user name is an email address, or up to 64 letters, digits, dots, hyphens and \
-             underscores"
-                .into(),
-        );
-    }
-    Ok(username.into())
-}
-
-/// The gateway refuses mail from a domain the tenant does not own, so a login
-/// that could only ever be refused is a mistake to point out now.
-fn check_senders(relay: &Relay, login: &RelayLogin) -> Result<(), String> {
-    let Senders::Listed(listed) = &login.senders else {
-        return Ok(());
-    };
-    let own = login.username.contains('@').then_some(&login.username);
-    if listed.is_empty() && own.is_none() {
-        return Err(format!(
-            "say what {} may send as: --send-as with an address, or --any-sender for a mail server",
-            login.username
-        ));
-    }
-    for address in listed.iter().chain(own) {
-        if !valid_email(address) {
-            return Err(format!("{address:?} is not an email address"));
-        }
-        let domain = address.rsplit('@').next().unwrap_or_default();
-        if !relay.owns_domain(&login.tenant_id, domain) {
-            return Err(format!(
-                "{} cannot send from {domain}: add the domain to the tenant and verify it first",
-                login.tenant_id
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn may_send_as(login: &RelayLogin) -> String {
@@ -308,12 +247,20 @@ mod tests {
         let cfg = config(dir.path());
         add(&cfg, "printer", &["print@acme.test"], false).unwrap();
         for (username, send_as, why) in [
-            ("scanner", &[][..], "say what scanner may send as"),
-            ("ada@globex.test", &[], "acme cannot send from globex.test"),
+            (
+                "scanner",
+                &[][..],
+                "say which addresses scanner may send from",
+            ),
+            (
+                "ada@globex.test",
+                &[],
+                "globex.test is not an active domain",
+            ),
             (
                 "scanner",
                 &["a@outside.test"],
-                "cannot send from outside.test",
+                "outside.test is not an active domain",
             ),
             ("scanner", &["*"], "not an email address"),
             ("ada@acme", &[], "not an email address"),

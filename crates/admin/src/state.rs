@@ -11,7 +11,10 @@ use async_trait::async_trait;
 use currawong_core::config::{Config, DomainRoute};
 use currawong_integrations::{directory_sync::DirectorySync, remediation::Remediator};
 use currawong_quarantine::QuarantineStore;
-use currawong_smtp::exchange_health::{DomainCheck, HealthBoard};
+use currawong_smtp::{
+    exchange_health::{DomainCheck, HealthBoard},
+    relay::Relay,
+};
 use currawong_spool::Spool;
 use currawong_store::State as Store;
 use ipnet::IpNet;
@@ -52,6 +55,8 @@ pub struct Inner {
     /// Removes delivered mail when an administrator asks.
     pub remediator: Arc<Remediator>,
     pub directory: Arc<DirectorySync>,
+    /// The logins that the SMTP listeners check.
+    pub relay: Arc<Relay>,
     /// The last Exchange health checks. Empty when they are off.
     pub exchange: HealthBoard,
     /// `None` when no feed is configured.
@@ -85,6 +90,7 @@ pub struct Parts {
     pub dns: Arc<dyn TxtLookup>,
     pub remediator: Arc<Remediator>,
     pub directory: Arc<DirectorySync>,
+    pub relay: Arc<Relay>,
     pub exchange: HealthBoard,
     pub feeds: Option<Arc<dyn FeedImport>>,
     pub route_check: Option<Arc<dyn RouteCheck>>,
@@ -124,6 +130,7 @@ impl AppState {
             dns: parts.dns,
             remediator: parts.remediator,
             directory: parts.directory,
+            relay: parts.relay,
             exchange: parts.exchange,
             feeds: parts.feeds,
             route_check: parts.route_check,

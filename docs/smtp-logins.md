@@ -5,7 +5,7 @@ Mail servers, devices and applications can send mail out through Currawong in tw
 - From an address in the tenant's `trusted_cidrs`, with no password.
 - With a user name and password (SMTP AUTH), on a listener with `role = "submission"`. That is port 587 with STARTTLS, or 465 with TLS from the start. A password is never accepted without TLS.
 
-This page covers the second. The commands work while the gateway runs, and count at once. Run them as the user the gateway runs as.
+This page covers the second. With the admin UI on, the easiest way is **Users**, then **SMTP logins**. Administrators of a tenant or an MSP can manage the logins of their own tenants there. The commands below do the same without the UI. They work while the gateway runs, and count at once. Run them as the user the gateway runs as.
 
 ## Create a login
 
@@ -37,8 +37,8 @@ Either way, the domain has to belong to the tenant, in `relay.tenants` or as a v
 | `smtp-login reset --username …` | Prints a new password. The old one stops working |
 | `smtp-login remove --username …` | Removes the login |
 
-A connection that has already signed in carries on until it closes. To change what a login may send as, remove it and create it again. Each change is in the audit log, as `command line`.
+A connection that has already signed in carries on until it closes. To change what a login may send as, remove it and create it again. Deleting a tenant removes its logins. Each change is in the audit log, with `command line` as the person for the commands.
 
 ## Failed logins
 
-Ten failures in 15 minutes from one address (an IPv6 /64 counts as one), or on one user name, lock it for the rest of the 15 minutes. A new password does not lift that. The log has each failure with its address, and a lock-out is sent to your SIEM as [`login_locked`](events.md). `currawong_smtp_logins_total` counts them ([monitoring.md](monitoring.md)).
+Ten failures in 15 minutes from one address (an IPv6 /64 counts as one), or on one user name, lock it for the rest of the 15 minutes. A new password from the admin UI unlocks the user name at once, and one from the command line does not. The address stays locked either way, so correct the password on the device first. The log has each failure with its address, and a lock-out is sent to your SIEM as [`login_locked`](events.md). `currawong_smtp_logins_total` counts them ([monitoring.md](monitoring.md)).

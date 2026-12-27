@@ -1,0 +1,25 @@
+{% extends "ui/base.html" %}
+{% import "ui/parts.html" as p %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/users">Users</a></div><h1>SMTP logins</h1><p>For mail servers, devices and applications that send mail out through Currawong.{% if let Some(server) = connect.as_ref() %} They connect to {{ server }}.{% endif %}</p></div></div>
+<div class="stack">
+{% if connect.is_none() %}<div class="note wait"><p>There is no port to use a login on yet. Whoever runs this gateway can add a listener with the role <code>submission</code>.</p></div>{% endif %}
+{% if can_write %}<details class="panel"{% if error.is_some() %} open{% endif %}><summary>Add a login</summary><form class="fields" method="post" action="/smtp-logins"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+{% if let Some(error) = error.as_ref() %}<div class="note bad" role="alert"><p>{{ error }}</p></div>{% endif %}
+<div class="row"><div><label for="username">User name</label><input id="username" type="text" name="username" value="{{ typed.username }}" maxlength="254" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="username-hint"><p class="hint" id="username-hint">An email address, which it can then send from, or a plain name such as <code>agency-exchange</code>. No two logins on this gateway can share a name.</p></div>
+{% if !tenants.is_empty() %}<div><label for="tenant_id">Tenant</label><select id="tenant_id" name="tenant_id" required><option value="">Choose a tenant</option>
+{% for tenant in tenants %}<option value="{{ tenant.id }}"{% if tenant.id == typed.tenant_id %} selected{% endif %}>{{ tenant.name }}</option>
+{% endfor %}</select></div>{% endif %}</div>
+<div><label for="send_as">Addresses it may send from</label><input id="send_as" type="text" name="send_as" value="{{ typed.send_as }}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="send-hint"><p class="hint" id="send-hint">Separate them with commas. Each has to be in an active domain of the tenant. Leave this empty if the user name is the only address, or if you tick the box below.</p></div>
+<div class="check"><input id="any_sender" type="checkbox" name="any_sender" value="1"{% if typed.any_sender.is_some() %} checked{% endif %} aria-describedby="any-hint"><div><label for="any_sender">Let it send from any address in the tenant's domains</label><p class="hint" id="any-hint">Only for a mail server such as Exchange, which sends for everyone.</p></div></div>
+<div class="buttons"><button class="main">Add login</button></div></form></details>{% endif %}
+{% if rows.is_empty() %}<div class="scroll empty"><p>No logins yet. A server whose address is in one of the tenant's trusted networks does not need one.</p></div>
+{% else %}<div class="scroll cards"><table><thead><tr><th scope="col">User name</th><th scope="col">Tenant</th><th scope="col">Sends from</th><th scope="col">State</th>{% if can_write %}<th scope="col"><span class="hidden">Actions</span></th>{% endif %}</tr></thead><tbody>
+{% for row in rows %}<tr><td class="wrap">{{ row.login.username }}</td><td class="wrap" data-label="Tenant">{{ row.tenant }}</td>
+<td class="wrap" data-label="Sends from">{% if row.login.any_sender %}Any address in the tenant's domains{% else %}{{ row.login.send_as.join(", ") }}{% endif %}</td>
+<td>{% if row.login.locked %}<span class="tag bad">Locked</span><span class="sub">Too many wrong passwords. Set the right one on the device, then wait up to 15 minutes. A new password unlocks the login, but not the device's address.</span>{% else %}<span class="tag good">Active</span>{% endif %}</td>
+{% if can_write %}<td class="actions">{% call p::ask(format!("{}/reset", row.path), ctx.csrf, "New password", "small", format!("Give {} a new password? The old one stops working as soon as you do.", row.login.username), "Make new password", format!("for {}", row.login.username)) %}{% endcall %}
+{% call p::ask(format!("{}/remove", row.path), ctx.csrf, "Remove", "small danger", format!("Remove {}? Whatever uses it cannot sign in again.", row.login.username), "Remove it", row.login.username) %}{% endcall %}</td>{% endif %}</tr>
+{% endfor %}</tbody></table></div>{% endif %}
+</div>
+{% endblock %}

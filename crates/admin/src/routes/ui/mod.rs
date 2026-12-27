@@ -3,6 +3,7 @@
 pub mod access;
 pub mod mail;
 pub mod manage;
+pub mod sending;
 pub mod setup;
 pub mod sign_in;
 pub mod watch;
@@ -76,6 +77,10 @@ pub fn table() -> Vec<Route> {
         post "/users/{id}/disable" UsersWrite access::disable_user;
         post "/users/{id}/reset" UsersWrite access::reset_user;
         post "/users/{id}/delete" UsersWrite access::delete_user;
+        get "/smtp-logins" UsersRead sending::logins;
+        post "/smtp-logins" UsersWrite sending::add;
+        post "/smtp-logins/{username}/reset" UsersWrite sending::reset;
+        post "/smtp-logins/{username}/remove" UsersWrite sending::remove;
         get "/audit" AuditRead access::audit;
         get "/settings" PlatformRead access::settings;
         get "/account" OwnAccount access::account;

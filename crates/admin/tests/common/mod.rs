@@ -25,7 +25,10 @@ use currawong_integrations::{
     remediation::{Options, Remediator},
 };
 use currawong_quarantine::{Hold, QuarantineStore, Role};
-use currawong_smtp::exchange_health::{DomainCheck, HealthBoard, ProbeResult};
+use currawong_smtp::{
+    exchange_health::{DomainCheck, HealthBoard, ProbeResult},
+    relay::Relay,
+};
 use currawong_spool::Spool;
 use currawong_store::{NewTenant, State, TenantKind};
 use std::{
@@ -171,6 +174,11 @@ pub async fn admin_with(change: impl FnOnce(&mut Config)) -> Admin {
     let state = AppState::new(Parts {
         remediator: Remediator::new(store.clone(), Arc::clone(&mailboxes), options).unwrap(),
         directory: DirectorySync::new(store.clone(), mailboxes, None).unwrap(),
+        relay: Arc::new(
+            Relay::open(&dir.path().join("relay.sqlite"), &cfg.relay.tenants)
+                .unwrap()
+                .with_live(cfg.overlay.clone()),
+        ),
         exchange: board.clone(),
         feeds: None,
         cfg: Arc::new(cfg),

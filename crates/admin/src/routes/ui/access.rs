@@ -98,16 +98,16 @@ pub async fn users(State(state): State<AppState>, actor: Actor, Query(at): Query
     }))
 }
 
-/// A one-time password or API token, shown on this page only.
+/// A password or API token, shown on this page only.
 #[derive(Template)]
 #[template(path = "ui/secret.html")]
-struct SecretPage {
-    ctx: Ctx,
-    what: &'static str,
-    who: String,
-    secret: String,
-    advice: &'static str,
-    back: String,
+pub struct SecretPage {
+    pub ctx: Ctx,
+    pub what: &'static str,
+    pub who: String,
+    pub secret: String,
+    pub advice: String,
+    pub back: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -141,7 +141,7 @@ pub async fn add_user(
         what: "One-time password",
         who: made.user.email,
         secret,
-        advice: "Give it to them in person or by phone, not by email. They choose their own password and set up an authenticator app when they first sign in.",
+        advice: "Give it to them in person or by phone, not by email. They choose their own password and set up an authenticator app when they first sign in.".into(),
         back: "/users".into(),
     }))
 }
@@ -235,7 +235,7 @@ pub async fn reset_user(
         what: "One-time password",
         who: made.user.email,
         secret: made.one_time_password.unwrap_or_default(),
-        advice: "Their old password, authenticator and sessions no longer work. Give them this in person or by phone, not by email.",
+        advice: "Their old password, authenticator and sessions no longer work. Give them this in person or by phone, not by email.".into(),
         back: format!("/users/{}", segment(&id)),
     }))
 }
@@ -532,7 +532,7 @@ pub async fn add_token(
         what: "API token",
         who: made.record.name,
         secret: made.token,
-        advice: "Send it as Authorization: Bearer. Keep it in a secret store: anyone who has it can act as you until it expires or you revoke it.",
+        advice: "Send it as Authorization: Bearer. Keep it in a secret store: anyone who has it can act as you until it expires or you revoke it.".into(),
         back: "/account".into(),
     }))
 }

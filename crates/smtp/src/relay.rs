@@ -320,6 +320,22 @@ impl Relay {
         })
     }
 
+    /// Remove every login of a tenant that is no more.
+    pub fn forget(&self, tenant: &str) -> Result<(), String> {
+        self.write(|conn| {
+            conn.execute(
+                "DELETE FROM relay_addresses WHERE username IN
+                     (SELECT username FROM relay_credentials WHERE tenant_id = ?1)",
+                params![tenant],
+            )?;
+            conn.execute(
+                "DELETE FROM relay_credentials WHERE tenant_id = ?1",
+                params![tenant],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Every login, by tenant and then name.
     pub fn logins(&self) -> Result<Vec<RelayLogin>, String> {
         let found: Vec<(String, String)> = self.read(|conn| {
@@ -458,6 +474,15 @@ impl Relay {
     /// True when `ip` (or its IPv6 /64) has used up its failed AUTH attempts.
     pub fn auth_locked(&self, ip: IpAddr) -> bool {
         self.locked(&ip_key(ip))
+    }
+
+    pub fn username_locked(&self, username: &str) -> bool {
+        self.locked(&user_key(username))
+    }
+
+    /// End the lock-out of a username, once it has a new password.
+    pub fn unlock(&self, username: &str) {
+        self.failures.remove(&user_key(username));
     }
 
     pub fn record_auth_failure(&self, ip: IpAddr) {

@@ -430,6 +430,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             tls: tls.clone(),
             remediator: Arc::clone(&remediation.remediator),
             directory: Arc::clone(&remediation.directory),
+            relay: Arc::clone(&relay),
             exchange: board,
             feeds: intel.clone(),
         },

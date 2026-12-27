@@ -21,6 +21,7 @@ fn concrete(path: &str) -> String {
         .replace("{domain}", "nothing.example")
         .replace("{platform}", "m365")
         .replace("{name}", "nothing")
+        .replace("{username}", "nothing")
 }
 
 async fn everyone() -> (Admin, Vec<(Role, Browser)>) {

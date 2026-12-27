@@ -13,6 +13,7 @@ use currawong_quarantine::{QuarantineStore, Role};
 use currawong_smtp::{
     dns::{DnsLookup, HickoryDns},
     exchange_health::HealthBoard,
+    relay::Relay,
     tls::TlsManager,
 };
 use currawong_spool::Spool;
@@ -51,6 +52,7 @@ pub struct AdminParts {
     pub tls: Option<Arc<TlsManager>>,
     pub remediator: Arc<Remediator>,
     pub directory: Arc<DirectorySync>,
+    pub relay: Arc<Relay>,
     /// Empty when the scheduled Exchange checks are off.
     pub exchange: HealthBoard,
     pub feeds: Option<Arc<ThreatIntel>>,
@@ -78,6 +80,7 @@ pub async fn start(parts: AdminParts, shutdown: CancellationToken) -> Result<(),
         dns: Arc::new(Txt(HickoryDns::system().map_err(|err| err.to_string())?)),
         remediator: parts.remediator,
         directory: parts.directory,
+        relay: parts.relay,
         exchange: parts.exchange,
         feeds: parts.feeds.map(|feeds| feeds as Arc<dyn FeedImport>),
         route_check: Some(Arc::new(probers)),

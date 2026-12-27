@@ -12,7 +12,10 @@ use currawong_core::{
 };
 use currawong_integrations::credentials::m365_secret;
 use currawong_quarantine::{ListQuery, Principal, Role};
-use currawong_smtp::exchange_health::{FlowHealth, HostHealth};
+use currawong_smtp::{
+    exchange_health::{FlowHealth, HostHealth},
+    relay::{RelayLogin, Senders},
+};
 use currawong_store::{
     AuditEntry, AuditQuery, Branding, MessageQuery, NewMessage, Recipient, Scope, TenantKind,
 };
@@ -146,6 +149,12 @@ async fn world() -> World {
         .usage
         .roll_up(time::OffsetDateTime::now_utc())
         .unwrap();
+    let login = RelayLogin {
+        tenant_id: "bravo".into(),
+        username: format!("{MARK}-scanner"),
+        senders: Senders::Domains,
+    };
+    assert!(admin.state.relay.add_login(&login, "x").unwrap());
     let user = admin
         .user("boss@bravo.example", Role::TenantAdmin, Some("bravo"))
         .id;
@@ -195,6 +204,7 @@ impl World {
             "tenants" => "bravo",
             "policies" => "BRAVO-policy",
             "domains" => "bravo-secret.example",
+            "smtp-logins" => "BRAVO-scanner",
             "me" | "account" => "not-a-token",
             "feeds" => "nothing",
             other if !path.contains('{') => other,
@@ -203,6 +213,7 @@ impl World {
         path.replace("{id}", id)
             .replace("{domain}", id)
             .replace("{name}", id)
+            .replace("{username}", id)
             .replace("{platform}", "m365")
     }
 
@@ -215,7 +226,8 @@ impl World {
         )
         .unwrap();
         format!(
-            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+            self.admin.state.relay.logins().unwrap(),
             store.tenants.get("bravo").unwrap(),
             store.tenants.domains(&bravo).unwrap(),
             store.branding.own("bravo").unwrap(),
@@ -256,6 +268,7 @@ fn body(path: &str) -> String {
         Some("users") => {
             r#"{"email":"new@bravo.example","name":"N","role":"end_user","tenant_id":"bravo"}"#
         }
+        Some("smtp-logins") => r#"{"tenant_id":"bravo","username":"new","any_sender":true}"#,
         Some("tenants") => r#"{"id":"new","name":"New","parent_id":"msp-b"}"#,
         Some("me/tokens") => r#"{"name":"t","days":1}"#,
         Some("removals") => {
@@ -284,7 +297,7 @@ fn body(path: &str) -> String {
             return "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"r.csv\"\r\n\r\nnew@bravo-secret.example\r\n--b--\r\n".into()
         }
         None => {
-            return "confirmed=1&sender=sender%40outside.example&secret=taken&gateway_ips=203.0.113.1&reason=because&name=Taken&email=new%40bravo.example&role=end_user&tenant_id=bravo\
+            return "confirmed=1&username=new&any_sender=1&sender=sender%40outside.example&secret=taken&gateway_ips=203.0.113.1&reason=because&name=Taken&email=new%40bravo.example&role=end_user&tenant_id=bravo\
                     &tenant=bravo&domain=new.example&id=BRAVO-policy&was=BRAVO-policy&parent_id=msp-b\
                     &platform=smtp&next_hop=evil.example&suspended=1&disabled=1&days=1\
                     &toml=id%3D%22BRAVO-policy%22%0Ascope%3D%22tenant%22\

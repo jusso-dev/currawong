@@ -70,7 +70,8 @@ pub async fn one(state: &AppState, actor: &Actor, id: &str) -> Result<Tenant, Ap
 fn check_networks(actor: &Actor, asked: bool) -> Result<(), ApiError> {
     if asked && actor.role != Role::PlatformAdmin {
         return Err(ApiError::Invalid(
-            "only a platform administrator can set trusted networks. Use SMTP AUTH instead".into(),
+            "only a platform administrator can set trusted networks. Add an SMTP login instead"
+                .into(),
         ));
     }
     Ok(())
@@ -167,6 +168,7 @@ pub async fn erase(state: &AppState, actor: &Actor, id: &str) -> Result<(), ApiE
             // messages, held mail and audit log go when theirs do.
             s.store.secrets.forget(&id)?;
             s.store.recipients.forget(&id)?;
+            s.relay.forget(&id).map_err(ApiError::internal)?;
             super::policies::forget(s, &id)
         })
     };

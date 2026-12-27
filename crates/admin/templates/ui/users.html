@@ -1,6 +1,6 @@
 {% extends "ui/base.html" %}
 {% block main %}
-<div class="head"><div><h1>Users</h1></div></div>
+<div class="head"><div><h1>Users</h1><p>People who sign in here. Mail servers, scanners and applications use SMTP logins instead.</p></div><a class="button" href="/smtp-logins">SMTP logins</a></div>
 <div class="stack">
 {% if can_write %}<details class="panel"><summary>Add a user</summary><form class="fields" method="post" action="/users"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
 <div class="row"><div><label for="name">Name</label><input id="name" type="text" name="name" maxlength="120" required autocomplete="off"></div>
