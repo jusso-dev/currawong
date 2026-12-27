@@ -1,8 +1,8 @@
 //! Secure message portal. `GET /portal/{token}` shows the page, `POST
 //! /portal/{token}/code` mails the recipient a six digit code and `POST
 //! /portal/{token}/open` returns the message for the right code. Codes last
-//! ten minutes and five wrong ones lock the message (see
-//! `currawong_dlp::encrypt::portal`). Both POSTs are rate limited per client
+//! ten minutes and five wrong ones in a row lock the message, until
+//! `currawongd portal unlock` (see `currawong_dlp::encrypt::portal`). Both POSTs are rate limited per client
 //! address and per message. Plain HTTP: run it behind the TLS proxy that
 //! serves `encrypt.portal.base_url`. The client address comes from
 //! `X-Forwarded-For` only when the peer is one of `trusted_proxies`.
@@ -243,7 +243,12 @@ async fn open(
     }
     let look = state.look(&token).await;
     let opened = blocking(&state, move |store| {
-        store.open_message(&token, &form.code, now())
+        let opened = store.open_message(&token, &form.code, now());
+        if opened == Err(PortalError::Locked) {
+            let tenant = store.tenant(&token);
+            tracing::warn!(?tenant, "portal message locked after too many wrong codes");
+        }
+        opened
     })
     .await;
     match opened {
@@ -278,7 +283,14 @@ fn failure(look: &Branding, err: PortalError) -> Response {
     let status = match &err {
         PortalError::NotFound => StatusCode::NOT_FOUND,
         PortalError::Expired => StatusCode::GONE,
-        PortalError::Locked => StatusCode::LOCKED,
+        PortalError::Locked => {
+            return page(
+                StatusCode::LOCKED,
+                look,
+                "<p>The message is locked after too many wrong codes. Send this link to the \
+                 person who wrote to you, and ask for it to be unlocked.</p>",
+            )
+        }
         PortalError::WrongCode { .. } => StatusCode::FORBIDDEN,
         PortalError::NoCode => StatusCode::BAD_REQUEST,
         PortalError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,

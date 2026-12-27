@@ -359,6 +359,7 @@ pub fn action_text(action: &str) -> String {
         "mailbox.secret" => "entered the mailbox secret for".into(),
         "user.password" => "changed the password of".into(),
         "user.reset" => "reset the sign-in of".into(),
+        "portal.unlock" => "unlocked the secure message for".into(),
         "smtp_login.create" => "added the SMTP login".into(),
         "smtp_login.reset" => "changed the SMTP password of".into(),
         "smtp_login.remove" => "removed the SMTP login".into(),

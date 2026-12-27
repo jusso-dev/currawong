@@ -57,6 +57,12 @@ enum Command {
     /// Manage the logins that servers and devices send mail out with.
     #[command(subcommand)]
     SmtpLogin(currawongd::smtp_login::SmtpLoginCommand),
+    /// Unlock messages held in the secure portal.
+    #[command(subcommand)]
+    Portal(currawongd::portal::PortalCommand),
+    /// Verify a signed residency report. Needs no gateway or configuration.
+    #[command(subcommand)]
+    Residency(currawongd::residency::ResidencyCommand),
     /// Check Exchange servers, and read their certificates.
     #[command(subcommand)]
     Exchange(currawongd::exchange::ExchangeCommand),
@@ -65,6 +71,13 @@ enum Command {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
+    let command = match args.command {
+        // An auditor has a report and a key, and no gateway.
+        Some(Command::Residency(command)) => {
+            return finish(currawongd::residency::run(command), Ok(()))
+        }
+        other => other,
+    };
     let cfg = match check_config(&args.config) {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -94,11 +107,24 @@ async fn main() {
         println!("configuration ok");
         return;
     }
-    if let Some(command) = args.command {
+    if let Some(command) = command {
         let (dkim, state) = (&cfg.dkim, &cfg.state);
         let handover = match &command {
             Command::Dkim(_) => {
                 HandOver::prepare(&dkim.database, &[&dkim.database, &dkim.kek_path])
+            }
+            Command::Portal(command) => {
+                let portal = &cfg.encrypt.portal;
+                HandOver::prepare(
+                    &state.database,
+                    &[
+                        &state.database,
+                        &state.key_path,
+                        &portal.dir,
+                        &portal.key_path,
+                    ],
+                )
+                .replacing(command.record(&cfg))
             }
             _ => HandOver::prepare(
                 &state.database,
@@ -112,30 +138,35 @@ async fn main() {
             },
             Command::Admin(command) => currawongd::admin::run(&cfg, command),
             Command::SmtpLogin(command) => currawongd::smtp_login::run(&cfg, command),
+            Command::Portal(command) => currawongd::portal::run(&cfg, command),
+            Command::Residency(command) => currawongd::residency::run(command),
             Command::Exchange(command) => match HickoryDns::system() {
                 Ok(dns) => currawongd::exchange::run(&cfg, command, Arc::new(dns)).await,
                 Err(err) => Err(err.to_string()),
             },
         };
-        let handed = handover.finish();
-        // Printed whatever became of the files: it may be a password that is
-        // shown once.
-        if let Ok(out) = &result {
-            print!("{out}");
-        }
-        let errors: Vec<String> = [result.err(), handed.err()].into_iter().flatten().collect();
-        for err in &errors {
-            eprintln!("currawongd: {err}");
-        }
-        if !errors.is_empty() {
-            std::process::exit(1);
-        }
-        return;
+        return finish(result, handover.finish());
     }
     currawongd::install_tracing(&cfg);
     currawong_core::telemetry::install_metrics();
     if let Err(err) = run(cfg).await {
         tracing::error!(%err, "currawongd stopped");
+        std::process::exit(1);
+    }
+}
+
+/// Print what a command had to say, and exit with 1 if anything failed.
+fn finish(result: Result<String, String>, handed: Result<(), String>) {
+    // Printed whatever became of the files: it may be a password that is
+    // shown once.
+    if let Ok(out) = &result {
+        print!("{out}");
+    }
+    let errors: Vec<String> = [result.err(), handed.err()].into_iter().flatten().collect();
+    for err in &errors {
+        eprintln!("currawongd: {err}");
+    }
+    if !errors.is_empty() {
         std::process::exit(1);
     }
 }

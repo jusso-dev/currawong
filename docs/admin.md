@@ -83,6 +83,17 @@ Deleting a tenant removes its recipients, policies and mailbox secrets at once. 
 
 **Messages → Remove delivered mail** finds messages by sender, recipient, subject or `Message-ID`, shows what it found, and removes them once you give a reason. Copies still waiting for delivery are held in quarantine instead. The result for each mailbox is on the same page. The mailbox platforms are described in [m365.md](integrations/m365.md), [google-workspace.md](integrations/google-workspace.md) and [exchange-remediation.md](integrations/exchange-remediation.md). Their secrets can be entered on the tenant's page: they are sealed in the state database and never shown again.
 
+## Messages held in the secure portal
+
+A recipient who types five wrong codes in a row locks the message, and the page tells them to send its link back to the sender. Make sure that it is the recipient who asks, then unlock it on the gateway:
+
+```bash
+sudo -u currawong currawongd --config /etc/currawong/currawong.toml \
+  portal unlock --link "https://secure.example.com.au/portal/..."
+```
+
+They can then ask for a new code from the same link. The audit log has the unlock as `portal.unlock`.
+
 ## API
 
 The API is under `/api/v1`, and its OpenAPI document is at `/api/v1/openapi.json`. Create a token under **Account** and send it as a bearer token:

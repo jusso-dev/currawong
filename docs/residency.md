@@ -72,4 +72,10 @@ The signing key is created atomically: a temporary `0600` file, synced, then lin
 
 Without `residency.signing_key_path` no report is written, and `currawongd` logs a warning at startup.
 
-An auditor verifies a report with `verify_report(&signed, &trusted_key)`, where `trusted_key` is the public key they pinned out of band (for example from `residency-signing.pub` at install time). The key embedded in a report is informational only. A report re-signed with any other key fails.
+An auditor checks a report on any machine that has the `currawongd` program. It needs no gateway and no configuration:
+
+```bash
+currawongd residency verify --report residency-report-2026-10-17T031500Z.json --key pinned.pub
+```
+
+`pinned.pub` is a copy of `residency-signing.pub` that the auditor was given when the gateway was set up. A key that arrives together with the report proves nothing. The command prints `valid`, when the report was made, the mode and the number of destinations and overrides. It prints `NOT VALID` and exits with 1 when the report was changed, has entries that the signature does not cover, or was signed with another key. The key inside a report is informational only.

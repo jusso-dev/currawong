@@ -1,7 +1,7 @@
 //! Secure pull portal store. A held message is sealed with AES-256-GCM under
 //! the portal key and bound to its token. The recipient asks for a six digit
 //! code, which is mailed to them and is valid for ten minutes; five wrong
-//! codes lock the message for good.
+//! codes in a row lock the message until an administrator unlocks it.
 //!
 //! Files per message in `dir`: `<token>.json` (recipient, route, expiry,
 //! code hash and failure count), written first, and `<token>.bin` (nonce
@@ -164,6 +164,11 @@ impl PortalStore {
         Ok(record.recipient)
     }
 
+    /// The file that says who `token` is for. Every change replaces it.
+    pub fn record_path(dir: &Path, token: &str) -> PathBuf {
+        dir.join(format!("{token}.json"))
+    }
+
     /// The tenant whose mail is held under `token`, if there is any.
     pub fn tenant(&self, token: &str) -> Option<String> {
         self.load(token).ok()?.route.tenant_id
@@ -227,7 +232,9 @@ impl PortalStore {
                 remaining: MAX_FAILURES - record.failures,
             });
         }
+        // Typing errors from earlier visits must not add up to a lock.
         record.code_hash = None;
+        record.failures = 0;
         self.save(token, &record)?;
         let blob = fs::read(self.path(token, "bin")).map_err(store_err)?;
         if blob.len() < 12 {
@@ -352,8 +359,8 @@ pub fn notice(
         "{sender} sent you a message that is held securely.\r\n\r\n\
          Open it here: {link}\r\n\r\n\
          When you open the link you can ask for a one-time code. It is emailed to\r\n\
-         this address and works for ten minutes. After five wrong codes the\r\n\
-         message is locked.\r\n"
+         this address and works for ten minutes. After five wrong codes in a row\r\n\
+         the message is locked, and only the sender's organisation can unlock it.\r\n"
     ));
     out.into_bytes()
 }
@@ -488,6 +495,16 @@ mod tests {
             Err(PortalError::WrongCode { remaining: 4 })
         );
         assert_eq!(store.open_message(&token, &code, NOW + 5).unwrap(), MESSAGE);
+        // The wrong code is forgotten: there are five tries again.
+        let again = store.issue_code(&token, NOW + 90).unwrap().code;
+        assert_eq!(
+            store.open_message(&token, &wrong(&again), NOW + 91),
+            Err(PortalError::WrongCode { remaining: 4 })
+        );
+        assert_eq!(
+            store.open_message(&token, &again, NOW + 92).unwrap(),
+            MESSAGE
+        );
         // One time: the same code does not open it again.
         assert_eq!(
             store.open_message(&token, &code, NOW + 6),
@@ -523,7 +540,7 @@ mod tests {
             store.open_message(&token, &wrong(&code), NOW),
             Err(PortalError::Locked)
         );
-        // Locked for good: the right code and a fresh code do not help.
+        // Locked until `unlock`: the right code and a fresh code do not help.
         assert_eq!(
             store.open_message(&token, &code, NOW),
             Err(PortalError::Locked)

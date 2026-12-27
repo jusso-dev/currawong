@@ -469,8 +469,8 @@ min_confidence = 50
 # encrypt.portal: held messages are sealed with AES-256-GCM under key_path
 # (created on first start; back it up). The recipient gets a link to
 # base_url; opening it takes a six digit code mailed to them, valid for ten
-# minutes. Five wrong codes lock the message. listen is plain HTTP for a TLS
-# reverse proxy.
+# minutes. Five wrong codes in a row lock the message, until
+# `currawongd portal unlock`. listen is plain HTTP for a TLS reverse proxy.
 [encrypt.portal]
 enabled = false
 dir = "/var/lib/currawong/portal"

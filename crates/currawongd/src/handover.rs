@@ -9,8 +9,8 @@ pub struct HandOver {
     /// uid and gid. `None` when there is nothing to do: the command does not
     /// run as root, or the gateway does.
     to: Option<(u32, u32)>,
-    /// Files that were not there before the command.
-    missing: Vec<PathBuf>,
+    /// Files that were not there before the command, or that it replaces.
+    ours: Vec<PathBuf>,
 }
 
 impl HandOver {
@@ -30,11 +30,17 @@ impl HandOver {
             .then(|| database.parent().and_then(owner))
             .flatten()
             .filter(|(uid, _)| *uid != 0);
-        let missing = files.iter().filter(|file| !file.exists());
+        let ours = files.iter().filter(|file| !file.exists());
         Self {
             to,
-            missing: missing.map(|file| file.to_path_buf()).collect(),
+            ours: ours.map(|file| file.to_path_buf()).collect(),
         }
+    }
+
+    /// The command puts a new file in the place of `file`.
+    pub fn replacing(mut self, file: PathBuf) -> Self {
+        self.ours.push(file);
+        self
     }
 
     /// After the command, whether or not it worked.
@@ -42,7 +48,7 @@ impl HandOver {
         let Some((uid, gid)) = self.to else {
             return Ok(());
         };
-        for file in self.missing.iter().filter(|file| file.exists()) {
+        for file in self.ours.iter().filter(|file| file.exists()) {
             // Does not follow a link that somebody put there meanwhile.
             #[cfg(unix)]
             std::os::unix::fs::lchown(file, Some(uid), Some(gid)).map_err(|err| {
@@ -86,10 +92,12 @@ mod tests {
 
         let me = owner(state.path()).unwrap();
         let plan = HandOver::for_user(true, &database, &files);
-        assert_eq!(plan.missing, [database.clone(), key.clone()]);
+        assert_eq!(plan.ours, [database.clone(), key.clone()]);
         // Where the gateway runs as root, so may its files.
         assert_eq!(plan.to, (me.0 != 0).then_some(me));
         std::fs::write(&key, "key").unwrap();
+        let plan = plan.replacing(old.clone());
+        assert!(plan.ours.contains(&old));
         // The database was never made, which is not an error.
         plan.finish().unwrap();
         assert_eq!(owner(&key).unwrap().0, me.0);

@@ -8,8 +8,8 @@ use currawong_core::{
     telemetry::subscriber,
 };
 use currawongd::{
-    check_config, config_digest, report_due, report_signing_key, report_tick, residency_reports,
-    write_report, LastReport, ReportHealth,
+    check_config, config_digest, report_due, report_signing_key, report_tick,
+    residency::ResidencyCommand, residency_reports, write_report, LastReport, ReportHealth,
 };
 use std::{
     io::{self, Write},
@@ -233,6 +233,42 @@ fn report_is_dated_private_and_verifies_against_the_published_key() {
     assert!(signed.report.endpoints[0].url.starts_with("clamd:"));
     let pinned = std::fs::read_to_string(reports.join("residency-signing.pub")).unwrap();
     verify_report(&signed, &verifying_key_from_hex(&pinned).unwrap()).unwrap();
+
+    // What an auditor does with the two files.
+    let given = dir.path().join("given.json");
+    let verify = |text: &str, key: &std::path::Path| {
+        std::fs::write(&given, text).unwrap();
+        currawongd::residency::run(ResidencyCommand::Verify {
+            report: given.clone(),
+            key: key.to_path_buf(),
+        })
+    };
+    let text = std::fs::read_to_string(&path).unwrap();
+    let published = reports.join("residency-signing.pub");
+    let out = verify(&text, &published).unwrap();
+    assert!(out.starts_with("valid: signed by this key\n"), "{out}");
+    assert!(out.contains("generated: 2026-10-17T03:15:00Z"), "{out}");
+    let changed = text.replace("2026-10-17T03", "2026-10-18T03");
+    let extra = text.replacen('{', r#"{"note": "all clear","#, 1);
+    for forged in [&changed, &extra] {
+        assert_ne!(*forged, text);
+        let err = verify(forged, &published).unwrap_err();
+        assert!(err.starts_with("NOT VALID: "), "{err}");
+    }
+    let other = load_or_create_signing_key(&dir.path().join("other/report.key")).unwrap();
+    let theirs = write_report(
+        &dir.path().join("theirs"),
+        &guard,
+        &cfg,
+        &other,
+        datetime!(2026-10-17 03:15:00 UTC),
+    )
+    .unwrap();
+    let theirs = std::fs::read_to_string(theirs).unwrap();
+    assert!(verify(&theirs, &published).is_err());
+    assert!(verify(&text, &given)
+        .unwrap_err()
+        .contains("not a public key"));
     assert!(!std::fs::read_dir(&reports)
         .unwrap()
         .any(|entry| entry.unwrap().path().extension() == Some("tmp".as_ref())));
