@@ -144,3 +144,53 @@ async fn a_certificate_of_somebody_else_needs_a_second_word() {
     let left = admin.get(&kit, "/api/v1/certificates").await.json();
     assert_eq!(left, serde_json::json!([]));
 }
+
+#[tokio::test]
+async fn the_overview_warns_the_tenants_own_administrators() {
+    let (admin, jo, sam, _) = world().await;
+    let store = &admin.state.store;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let put = |address: &str, days: i64| {
+        let new = currawong_store::NewCertificate {
+            tenant_id: "acme".into(),
+            address: address.into(),
+            pem: "x".into(),
+            names: Vec::new(),
+            issuer: "CA".into(),
+            fingerprint: "AB".into(),
+            expires_at: now + days * 86_400,
+            added_by: "jo@acme.example".into(),
+        };
+        store.certificates.put(&new).unwrap();
+    };
+    put("late@partner.example", -1);
+    put("soon@partner.example", 9);
+    put("sooner@partner.example", 3);
+    put("fine@partner.example", 90);
+    store.tenants.add_domain("acme", "acme.example").unwrap();
+    currawong_core::vitals::update(|seen| {
+        seen.dkim = Some(currawong_core::vitals::Dkim {
+            missing: vec!["cw202612._domainkey.acme.example".into()],
+            ..Default::default()
+        })
+    });
+    let page = admin.get(&jo, "/").await.body;
+    let late = "The S/MIME certificate of late@partner.example has expired";
+    let soon = "2 S/MIME certificates of recipients expire within 30 days";
+    let key = "DNS does not have the DKIM key that mail from acme.example is signed with";
+    for said in [late, soon, key] {
+        assert!(page.contains(said), "{said}\n{page}");
+    }
+    // Somebody else's.
+    let page = admin.get(&sam, "/").await.body;
+    assert!(!page.contains("S/MIME") && !page.contains("DKIM"), "{page}");
+
+    // What is broken is not pushed out by what waits.
+    for n in 0..9 {
+        let domain = format!("d{n}.example");
+        store.tenants.add_domain("acme", &domain).unwrap();
+    }
+    let page = admin.get(&jo, "/").await.body;
+    assert!(page.contains(late) && page.contains(key), "{page}");
+    assert!(page.contains("And 5 more"), "{page}");
+}

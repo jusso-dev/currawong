@@ -6,7 +6,7 @@ use super::{
 use crate::{
     auth::Actor,
     rbac::Permission,
-    routes::{domains, health, messages, policies, quarantine, refusals},
+    routes::{certificates, domains, health, messages, policies, quarantine, refusals},
     state::AppState,
 };
 use askama::Template;
@@ -36,6 +36,9 @@ struct Tally {
     share: i64,
 }
 
+/// Things that need attention on the overview.
+const MOST: usize = 8;
+
 struct Attention {
     /// Something is broken, rather than waiting for somebody.
     failed: bool,
@@ -60,7 +63,28 @@ struct HomePage {
     outbound: Vec<Tally>,
     held: String,
     attention: Vec<Attention>,
+    /// How many more there are than fit.
+    more: usize,
     recent: Vec<AuditLine>,
+}
+
+/// Those of the tenants' own, for people who do not get [`health::gateway`].
+fn certificates_due(all: &[certificates::Certificate]) -> Vec<Attention> {
+    let due = |state: &str, one: &str, many: &str| {
+        let mut found = all.iter().filter(|one| one.state == state);
+        let first = found.next()?;
+        Some(Attention {
+            failed: state == "expired",
+            text: match found.count() {
+                0 => format!("The S/MIME certificate of {} {one}", first.row.address),
+                others => format!("{} S/MIME certificates of recipients {many}", others + 1),
+            },
+            href: "/certificates".into(),
+        })
+    };
+    let expired = due("expired", "has expired", "have expired");
+    let soon = due("soon", "expires within 30 days", "expire within 30 days");
+    expired.into_iter().chain(soon).collect()
 }
 
 pub async fn home(State(state): State<AppState>, actor: Actor) -> Page {
@@ -125,6 +149,25 @@ pub async fn home(State(state): State<AppState>, actor: Actor) -> Page {
             });
         }
     }
+    let domains = domains::all(&state, actor.scope.clone()).await.on(&actor)?;
+    if !actor.can(Permission::PlatformRead) {
+        let all = certificates::all(&state, actor.scope.clone()).await;
+        attention.extend(certificates_due(&all.on(&actor)?));
+        let dkim = currawong_core::vitals::read().dkim.unwrap_or_default();
+        for domain in &domains {
+            let record = format!("._domainkey.{}", domain.domain);
+            if dkim.missing.iter().any(|name| name.ends_with(&record)) {
+                attention.push(Attention {
+                    failed: true,
+                    text: format!(
+                        "DNS does not have the DKIM key that mail from {} is signed with",
+                        domain.domain
+                    ),
+                    href: format!("/domains/{}/records#records", segment(&domain.domain)),
+                });
+            }
+        }
+    }
     match policies::unseen(&state, &actor).await {
         Ok(new) if new.is_empty() || !actor.can(Permission::PlatformWrite) => {}
         Ok(new) => attention.push(Attention {
@@ -164,7 +207,7 @@ pub async fn home(State(state): State<AppState>, actor: Actor) -> Page {
             });
         }
     }
-    for domain in domains::all(&state, actor.scope.clone()).await.on(&actor)? {
+    for domain in domains {
         if domain.active {
             continue;
         }
@@ -186,7 +229,10 @@ pub async fn home(State(state): State<AppState>, actor: Actor) -> Page {
             ),
         });
     }
-    attention.truncate(8);
+    // What is broken comes first, so that it is not what is left out.
+    attention.sort_by_key(|item| !item.failed);
+    let more = attention.len().saturating_sub(MOST);
+    attention.truncate(MOST);
     let page_of = held.items.len();
     Ok(page(&HomePage {
         ctx: Ctx::new(&actor, "Overview", "/"),
@@ -198,6 +244,7 @@ pub async fn home(State(state): State<AppState>, actor: Actor) -> Page {
             page_of.to_string()
         },
         attention,
+        more,
         recent: recent
             .into_iter()
             .map(|row| AuditLine {

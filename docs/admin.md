@@ -113,7 +113,7 @@ Get the certificate from the recipient, as a `.pem`, `.crt` or `.cer` file with 
 
 The gateway can also have certificates that apply to every tenant, as files in `encrypt.smime_certs_dir`, one `<address>.pem` for each recipient. The page does not list them. They are used for a recipient that the tenant has no certificate for, so when a key was stolen, whoever runs the gateway has to delete the file as well. A tenant's own certificate that has expired is not replaced by the file: the mail goes through the portal or is held, as the policy says.
 
-The **Health** page tells platform administrators when a certificate of either kind expires within 30 days, and looks every hour. Tenant and MSP administrators see it on the certificates page only.
+The **Health** page tells platform administrators when a certificate of either kind expires within 30 days, and looks every hour. Tenant and MSP administrators see on **Overview** when one of their own tenants' does.
 
 ## Messages held in the secure portal
 

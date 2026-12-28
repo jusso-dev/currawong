@@ -11,7 +11,7 @@
 <div class="stack">
 {% if !attention.is_empty() %}<section class="panel"><h2>Needs attention</h2><ul class="plain">
 {% for item in attention %}<li><span class="tag {% if item.failed %}bad{% else %}wait{% endif %}">{% if item.failed %}Failed{% else %}To do{% endif %}</span> <a href="{{ item.href }}">{{ item.text }}</a></li>
-{% endfor %}</ul></section>{% endif %}
+{% endfor %}</ul>{% if more > 0 %}<p class="hint">And {{ more }} more, which show here as these are dealt with.</p>{% endif %}</section>{% endif %}
 <div class="two">
 {% call tally("Inbound mail", inbound, "No inbound mail in the last 24 hours.") %}{% endcall %}
 {% call tally("Outbound mail", outbound, "No outbound mail in the last 24 hours.") %}{% endcall %}
