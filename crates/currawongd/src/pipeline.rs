@@ -100,6 +100,9 @@ fn room_kib(cfg: &Config) -> u32 {
         .min(1 << 28)
 }
 
+/// Set on mail that a tenant sends out with another tenant's address in From.
+const OTHER_TENANT: &str = "sender.other_tenant";
+
 /// Sender domains remembered for the log.
 const MAX_TOLD: usize = 1000;
 
@@ -595,6 +598,26 @@ impl Pipeline {
         .await
     }
 
+    /// The tenant whose address is in the From header of mail that another one
+    /// sends out. Not when DMARC passes: then it is that tenant's own message,
+    /// which the sender's server forwards.
+    fn names_another_tenant(
+        &self,
+        env: &Envelope,
+        raw: &[u8],
+        auth: &AuthResults,
+    ) -> Option<String> {
+        let sender = env.tenant_id.as_ref()?;
+        if env.direction != Direction::Outbound || auth.dmarc.result == "pass" {
+            return None;
+        }
+        let live = self.cfg.live();
+        currawong_auth::from_domains(raw)
+            .iter()
+            .filter_map(|domain| live.owner(domain))
+            .find(|owner| owner != sender)
+    }
+
     async fn assess_inner(
         &self,
         env: &Envelope,
@@ -626,6 +649,12 @@ impl Pipeline {
             report
                 .notes
                 .push("dmarc temperror: policy DNS unreachable".into());
+        }
+        if let Some(owner) = self.names_another_tenant(env, raw, &auth) {
+            report.flags.push(OTHER_TENANT.into());
+            report.notes.push(format!(
+                "From is an address of the tenant {owner}, not of the sender's"
+            ));
         }
         report.auth = Some(auth);
         report.marking = Some(currawong_dlp::pspf::inspect(raw));

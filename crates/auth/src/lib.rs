@@ -13,7 +13,7 @@ pub use dmarc_report::{DmarcEvent, DmarcEventStore, OutgoingReport};
 pub use keys::{
     generate, now_secs, publishable, KeyStore, StoredKey, GATEWAY_TENANT, RETIRED_PUBLISH_SECS,
 };
-pub use sign::{from_domain, sign, sign_message, sign_outbound};
+pub use sign::{from_domain, from_domains, sign, sign_message, sign_outbound};
 pub use strip::strip_forged;
 
 use currawong_core::{AuthMethodResult, AuthResults};

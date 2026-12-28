@@ -71,11 +71,18 @@ pub fn sign_message(raw: &[u8], key: &StoredKey) -> Result<Vec<u8>, String> {
 /// The domain in the From header, which is the one that is signed for.
 pub fn from_domain(raw: &[u8]) -> Result<Option<String>, String> {
     let message = AuthenticatedMessage::parse(raw).ok_or("outbound message did not parse")?;
-    Ok(message
-        .from
-        .first()
-        .and_then(|from| from.rsplit_once('@'))
-        .map(|(_, domain)| domain.to_ascii_lowercase()))
+    Ok(domains(&message).into_iter().next())
+}
+
+/// Every domain in the From header: it may have more than one address. Empty
+/// when the message cannot be read.
+pub fn from_domains(raw: &[u8]) -> Vec<String> {
+    AuthenticatedMessage::parse(raw).map_or_else(Vec::new, |message| domains(&message))
+}
+
+fn domains(message: &AuthenticatedMessage<'_>) -> Vec<String> {
+    let domain = |from: &String| Some(from.rsplit_once('@')?.1.to_ascii_lowercase());
+    message.from.iter().filter_map(domain).collect()
 }
 
 /// DKIM-Signature headers for an outbound message, signed with every active

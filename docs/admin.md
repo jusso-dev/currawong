@@ -131,4 +131,5 @@ Someone who holds both the database and `state.key_path` can forge the chain, an
 - Forms are refused unless they come from the UI's own pages with that session's token. The pages allow no inline script, no outside content and no framing.
 - Only hashes of session and API tokens are stored. Tokens work on the API only, not on the pages.
 - The listener takes 512 connections, 64 from one address, and closes one that sends nothing for 30 seconds.
+- A tenant cannot write as another one. SMTP refuses an envelope sender whose domain is not the tenant's. Mail with another tenant's address in the From header, which is what people see, gets the flag `sender.other_tenant`, and the policy `sender-other-tenant` of the default pack holds it. Mail of theirs that is only forwarded passes DMARC and is left alone. If your policies are in a database (`policy.database`), that policy is not added to it by an update: add one with that flag as its condition that quarantines to `bec`.
 - What one tenant can do to the others' mail is limited: half of the delivery places (`delivery.max_per_tenant`), 32 servers in a route, and 500 policies, 2,000 conditions and 50,000 group members.

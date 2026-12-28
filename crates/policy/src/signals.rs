@@ -20,7 +20,10 @@
 //!   Classify adds `lookalike` when a sender or link domain imitates a
 //!   protected one, and passes on report flags such as `classify_skipped`
 //!   and `link_scan_truncated`. Link rewriting adds `url_rewrite.skipped`
-//!   when some links were left without a click-time check. The sandbox adds
+//!   when some links were left without a click-time check.
+//!   `sender.other_tenant`: a tenant sends this mail out with an address of
+//!   another tenant in From, and nothing shows that it is a message of theirs
+//!   that is being forwarded (DMARC does not pass). The sandbox adds
 //!   `sandbox_pending` while a message is held for results, `sandbox.no_result`
 //!   when it is handled without one and `sandbox.skipped` when an attachment
 //!   was too large to submit.
@@ -69,6 +72,7 @@ const FLAGS: &[&str] = &[
     "classify_skipped",
     "link_scan_truncated",
     "url_rewrite.skipped",
+    "sender.other_tenant",
     "sandbox_pending",
     "sandbox.no_result",
     "sandbox.skipped",

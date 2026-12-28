@@ -165,6 +165,15 @@ priority = 56
 conditions = [{ direction = "inbound" }, { flag = "bec.display_name_spoof" }]
 actions = [{ add_header = { name = "X-Currawong-Warning", value = "possible impersonation of a colleague" } }]
 
+# A tenant of this gateway sends mail that shows an address of another tenant
+# as its sender. For tenants that may send for each other, add a `deliver`
+# policy with a lower priority number and this flag as its condition.
+[[policy]]
+id = "sender-other-tenant"
+priority = 57
+conditions = [{ flag = "sender.other_tenant" }]
+actions = [{ quarantine = "bec" }]
+
 [[policy]]
 id = "spam-quarantine"
 priority = 60

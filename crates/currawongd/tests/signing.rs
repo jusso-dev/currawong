@@ -420,3 +420,58 @@ async fn a_key_left_behind_does_not_sign_for_the_new_owner_of_the_domain() {
     let signed = pipeline.dkim_headers(&env, &message()).await.unwrap();
     assert!(signed.is_empty(), "{signed:?}");
 }
+
+/// SMTP checks whose the envelope sender is. People see the From header.
+#[tokio::test]
+async fn mail_that_shows_another_tenants_address_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    let tenant = |id: &str, domain: &str| currawong_core::config::TenantConfig {
+        id: id.into(),
+        domains: vec![domain.into()],
+        ..Default::default()
+    };
+    cfg.relay.tenants = vec![
+        tenant("local", "example.test"),
+        tenant("other", "other.test"),
+    ];
+    let keys = KeyStore::open(&cfg.dkim.database, &cfg.dkim.kek_path).unwrap();
+    let theirs = active("other", "other.test", "s1", "rsa");
+    let auth = checker();
+    let record = "s1._domainkey.other.test";
+    seed_txt(auth.cache(), record, &theirs.public_txt).unwrap();
+    seed_txt(auth.cache(), "_dmarc.other.test", "v=DMARC1; p=none").unwrap();
+    seed_txt(auth.cache(), "_dmarc.example.test", "v=DMARC1; p=none").unwrap();
+    let pipeline = Pipeline::new(Arc::new(cfg), auth).with_keys(keys);
+    let mail = |from: &str| {
+        let text = String::from_utf8(message()).unwrap();
+        text.replace("From: user@example.test", &format!("From: {from}"))
+            .into_bytes()
+    };
+    let env = envelope("user@example.test", Direction::Outbound);
+    let held = |verdict: &Verdict| matches!(verdict, Verdict::Quarantine { .. });
+    for (from, stopped) in [
+        ("user@example.test", false),
+        ("Boss <boss@OTHER.test>", true),
+        ("user@example.test, boss@other.test", true),
+        ("someone@elsewhere.test", false),
+    ] {
+        let (report, verdict) = pipeline.evaluate(&env, &mail(from), None).await;
+        assert_eq!(
+            held(&verdict),
+            stopped,
+            "{from}: {verdict:?} {:?}",
+            report.notes
+        );
+        let flagged = report
+            .flags
+            .iter()
+            .any(|flag| flag == "sender.other_tenant");
+        assert_eq!(flagged, stopped, "{from}");
+    }
+    // Their own message, which the sender's server passes on.
+    let forwarded = currawong_auth::sign_message(&mail("boss@other.test"), &theirs).unwrap();
+    let (report, verdict) = pipeline.evaluate(&env, &forwarded, None).await;
+    assert_eq!(report.auth.unwrap().dmarc.result, "pass");
+    assert!(!held(&verdict), "{verdict:?}");
+}
