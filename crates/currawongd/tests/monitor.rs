@@ -428,6 +428,64 @@ async fn verdict_events_carry_the_protective_marking() {
     }
 }
 
+/// Tried policies change nothing, and what they would have done is written down
+/// for each recipient, once, also when recipients go separate ways.
+#[tokio::test]
+async fn a_policy_in_a_dry_run_leaves_a_record_of_its_matches() {
+    let mut gw = gateway(|_, _| {}).await;
+    let mut set = policy(
+        "tried",
+        Vec::new(),
+        vec![Action::Quarantine("review".into())],
+    );
+    for policy in set.policies.iter_mut().filter(|p| p.id == "tried") {
+        policy.dry_run = true;
+    }
+    // Runs only after another has decided, and so would change nothing.
+    let late = Policy {
+        id: "late".into(),
+        priority: 90,
+        ..set
+            .policies
+            .iter()
+            .find(|p| p.id == "tried")
+            .unwrap()
+            .clone()
+    };
+    let decides = Policy {
+        id: "decides".into(),
+        priority: 80,
+        dry_run: false,
+        actions: vec![Action::Deliver],
+        ..late.clone()
+    };
+    let trial = |policy: &Policy| currawong_store::Trial {
+        owner: None,
+        policy: policy.id.clone(),
+        version: policy.version(),
+    };
+    let tried = trial(set.policies.iter().find(|p| p.id == "tried").unwrap());
+    let too_late = trial(&late);
+    set.policies.extend([late, decides]);
+    gw.pipeline.set_policies(set);
+    // One of the two is only watched, so the message is split.
+    let to = ["sam@agency.example", "pat@globex.example"];
+    let env = gw.send(envelope(&to), PLAIN).await;
+    assert!(currawongd::ready_to_deliver(&env), "{env:?}");
+    assert_eq!(gw.held(), 0);
+    let trials = &gw.state.trials;
+    let count = trials.count(&tried).unwrap().unwrap();
+    assert_eq!(count.matches, 2);
+    assert_eq!(trials.count(&too_late).unwrap(), None);
+    let rows = trials
+        .examples(&currawong_store::Scope::All, &tried, 10)
+        .unwrap();
+    let mut seen: Vec<&str> = rows.iter().map(|row| row.recipient.as_str()).collect();
+    seen.sort_unstable();
+    assert_eq!(seen, ["pat@globex.example", "sam@agency.example"]);
+    assert!(rows.iter().all(|row| row.verdict == "deliver"), "{rows:?}");
+}
+
 /// One message, one tenant watching and one enforcing.
 #[tokio::test]
 async fn enforced_recipients_of_the_same_message_are_still_protected() {

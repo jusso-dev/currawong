@@ -1,6 +1,7 @@
 //! Policy model. The same types load from TOML, store as rows and export back to TOML.
 use currawong_core::Direction;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::OnceLock,
@@ -262,6 +263,14 @@ pub fn valid_tenant(tenant: &str) -> bool {
 }
 
 impl Policy {
+    /// Changes with anything in the policy. For results that hold for one
+    /// version of it only.
+    pub fn version(&self) -> String {
+        let text = serde_json::to_vec(self).unwrap_or_default();
+        let digest = Sha256::digest(text);
+        digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+    }
+
     pub fn validate(&self) -> Result<(), PolicyError> {
         let bad = |msg: String| Err(PolicyError::Invalid(format!("{}: {msg}", self.id)));
         if !valid_name(&self.id) {

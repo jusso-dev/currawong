@@ -3,6 +3,7 @@
 use crate::{recall, Pipeline};
 use currawong_core::{MessageId, Verdict, VerdictChange, VerdictSink};
 use currawong_integrations::export::{Event, EventKind};
+use currawong_policy::{Decision, PolicySet};
 use currawong_quarantine::Hold;
 use currawong_smtp::{
     checks::{RecipientVerdict, RecipientVerifier},
@@ -12,7 +13,7 @@ use currawong_spool::Envelope;
 use currawong_store::{
     recipients::normalise,
     refusals::{MAX_ROWS, MAX_TENANT_ROWS},
-    Lookup, MessageLog, NewMessage, RecipientDirectory, State,
+    Lookup, MessageLog, NewMessage, RecipientDirectory, State, Trial,
 };
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -30,6 +31,59 @@ pub(crate) fn header_summary(raw: &[u8]) -> (String, String) {
         format!("<{}>", id.trim_matches(['<', '>']))
     };
     (subject, id)
+}
+
+/// Write down which policies in a dry run would have acted on message `id`. A
+/// failure is logged and does not hold up mail.
+pub(crate) async fn record_trials(pipeline: &Pipeline, id: &MessageId, decisions: &[&Decision]) {
+    let found: Vec<(Trial, String)> = decisions
+        .iter()
+        .flat_map(|decision| {
+            let tried = decision.matched.iter().filter(|matched| matched.would_act);
+            tried.map(|matched| {
+                let trial = Trial {
+                    owner: matched.owner.clone(),
+                    policy: matched.id.clone(),
+                    version: matched.version.clone(),
+                };
+                (trial, decision.recipient.clone())
+            })
+        })
+        .collect();
+    let (Some(state), false) = (pipeline.state.clone(), found.is_empty()) else {
+        return;
+    };
+    let (id, now) = (
+        id.to_string(),
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+    );
+    match tokio::task::spawn_blocking(move || state.trials.record(&id, &found, now)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => tracing::error!(%err, "dry run of a policy not recorded"),
+        Err(err) => tracing::error!(%err, "dry run of a policy not recorded"),
+    }
+}
+
+/// Start the count of each policy that `set` tries, and drop the results of
+/// those it does not.
+pub(crate) async fn begin_trials(state: &State, set: &PolicySet) {
+    let tried = set.policies.iter().filter(|p| p.dry_run && p.enabled);
+    let trials: Vec<Trial> = tried
+        .map(|policy| Trial {
+            owner: policy.tenant_id.clone(),
+            policy: policy.id.clone(),
+            version: policy.version(),
+        })
+        .collect();
+    let (log, now) = (
+        state.trials.clone(),
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+    );
+    match tokio::task::spawn_blocking(move || log.begin(&trials, now)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => tracing::error!(%err, "dry runs of policies not started"),
+        Err(err) => tracing::error!(%err, "dry runs of policies not started"),
+    }
 }
 
 /// Log the verdict in `event`. A failure is logged and does not hold up mail.
@@ -228,10 +282,15 @@ pub async fn purge_messages(state: State, retention_days: u64, shutdown: Cancell
         let before = time::OffsetDateTime::now_utc()
             .unix_timestamp()
             .saturating_sub(keep);
-        let (log, refusals) = (state.messages.clone(), state.refusals.clone());
+        let (log, refusals, trials) = (
+            state.messages.clone(),
+            state.refusals.clone(),
+            state.trials.clone(),
+        );
         let purge = move || {
             let refused = refusals.purge(before, MAX_TENANT_ROWS, MAX_ROWS)?;
-            log.purge(before).map(|rows| rows + refused)
+            let tried = trials.purge(before)?;
+            log.purge(before).map(|rows| rows + refused + tried)
         };
         match tokio::task::spawn_blocking(purge).await {
             Ok(Ok(0)) => {}

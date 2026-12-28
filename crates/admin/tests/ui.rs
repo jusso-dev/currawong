@@ -873,3 +873,78 @@ async fn ui_new_default_policies_are_offered_to_the_platform() {
     let page = admin.get(&root, "/policies").await;
     assert!(!page.body.contains("you do not have"));
 }
+
+#[tokio::test]
+async fn ui_a_dry_run_shows_the_mail_it_would_have_acted_on() {
+    let (admin, jo) = acme().await;
+    let policy = |dry: bool, queue: &str| {
+        format!(
+            r#"{{"id":"hold-it","scope":"tenant","dry_run":{dry},
+            "conditions":[],"actions":[{{"quarantine":"{queue}"}}]}}"#
+        )
+    };
+    let path = "/api/v1/policies/hold-it";
+    let tried = policy(true, "policy");
+    let saved = admin.call(Some(&jo), Method::PUT, path, &tried).await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{}", saved.body);
+    let edit = "/policies/edit?id=hold-it";
+    let page = admin.get(&jo, edit).await;
+    let waits = "has not read this policy yet";
+    assert!(page.body.contains(waits), "{}", page.body);
+
+    // What the pipeline does when it has read the policy, and with mail.
+    let trials = &admin.state.store.trials;
+    let database = admin.state.cfg.policy.database.as_ref().unwrap();
+    let store = currawong_policy::PolicyStore::open(database).unwrap();
+    let saved = store.get(Some("acme"), "hold-it").unwrap().unwrap();
+    let trial = currawong_store::Trial {
+        owner: Some("acme".into()),
+        policy: "hold-it".into(),
+        version: saved.version(),
+    };
+    trials
+        .begin(std::slice::from_ref(&trial), 1_798_000_000)
+        .unwrap();
+    let page = admin.get(&jo, edit).await;
+    let none = "It would have acted on no mail since";
+    assert!(page.body.contains(none), "{}", page.body);
+    admin.message("m1", Some("acme"), "sam@acme.example", "Lunch on Friday");
+    let hit = [(trial, "sam@acme.example".to_string())];
+    trials.record("m1", &hit, 1_798_000_100).unwrap();
+    let page = admin.get(&jo, edit).await;
+    for shown in [
+        "It would have acted 1 time,",
+        "quarantine policy",
+        "Lunch on Friday",
+    ] {
+        assert!(page.body.contains(shown), "no {shown}: {}", page.body);
+    }
+    let list = admin.get(&jo, "/policies").await;
+    assert!(list.body.contains("1 match"), "{}", list.body);
+    let results = format!("{path}/trial");
+    let found = admin.get(&jo, &results).await.json();
+    assert_eq!(found["running"], true);
+    assert_eq!(found["matches"], 1);
+    assert_eq!(found["examples"][0]["id"], "m1");
+    // Another tenant has the very same policy, and nothing to see here.
+    admin.tenant("globex", TenantKind::Customer, None);
+    let pat = admin.browser(admin.user("pat@globex.example", Role::TenantAdmin, Some("globex")));
+    let missing = admin.get(&pat, &results).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    admin.call(Some(&pat), Method::PUT, path, &tried).await;
+    let theirs = admin.get(&pat, &results).await.json();
+    assert_eq!(
+        (&theirs["running"], &theirs["matches"]),
+        (&true.into(), &0.into())
+    );
+
+    // It starts again when the policy is changed, and is over when it acts.
+    let changed = policy(true, "spam");
+    admin.call(Some(&jo), Method::PUT, path, &changed).await;
+    assert_eq!(admin.get(&jo, &results).await.json()["matches"], 0);
+    let live = policy(false, "spam");
+    admin.call(Some(&jo), Method::PUT, path, &live).await;
+    assert_eq!(admin.get(&jo, &results).await.json()["running"], false);
+    let page = admin.get(&jo, edit).await;
+    assert!(!page.body.contains("What it would have done"));
+}

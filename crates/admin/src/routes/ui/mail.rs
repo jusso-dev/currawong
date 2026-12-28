@@ -266,18 +266,18 @@ fn some(value: &str) -> Option<String> {
     text(&Some(value.to_string()))
 }
 
-struct MessageLine {
-    href: String,
-    at: When,
-    sender: String,
-    recipient: String,
-    subject: String,
-    verdict: String,
-    verdict_label: &'static str,
-    reason: String,
-    delivery: String,
+pub struct MessageLine {
+    pub href: String,
+    pub at: When,
+    pub sender: String,
+    pub recipient: String,
+    pub subject: String,
+    pub verdict: String,
+    pub verdict_label: &'static str,
+    pub reason: String,
+    pub delivery: String,
     /// Condemned after it was delivered, and not taken out yet.
-    exposed: bool,
+    pub exposed: bool,
 }
 
 fn exposed(row: &MessageRow) -> bool {
@@ -309,7 +309,7 @@ fn delivery_text(row: &MessageRow) -> String {
     }
 }
 
-fn message_line(row: MessageRow) -> MessageLine {
+pub fn message_line(row: MessageRow) -> MessageLine {
     MessageLine {
         href: format!("/messages/{}", segment(&row.id)),
         at: when(row.received_at),

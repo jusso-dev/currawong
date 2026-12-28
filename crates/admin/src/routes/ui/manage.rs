@@ -53,6 +53,8 @@ struct PolicyLine {
     priority: i64,
     enabled: bool,
     dry_run: bool,
+    /// How often it would have acted, in a dry run.
+    matches: Option<String>,
     actions: String,
     /// Conditions that can never be true.
     warnings: Vec<String>,
@@ -95,14 +97,15 @@ struct NewPolicy {
     warnings: Vec<String>,
 }
 
+/// What a policy takes away, said wherever somebody decides about it.
+fn lifts(policy: &Policy) -> Option<String> {
+    let rules = policy.override_floor.join(", ");
+    (!rules.is_empty()).then(|| format!("It lifts a built-in protection: {rules}"))
+}
+
 fn new_policy((policy, mut warnings): (Policy, Vec<String>)) -> NewPolicy {
     let when: Vec<String> = policy.conditions.iter().map(|c| c.text()).collect();
-    if !policy.override_floor.is_empty() {
-        warnings.push(format!(
-            "It lifts a built-in protection: {}",
-            policy.override_floor.join(", ")
-        ));
-    }
+    warnings.extend(lifts(&policy));
     NewPolicy {
         path: format!("/policies/new/{}", segment(&policy.id)),
         about: currawong_policy::about(&policy).unwrap_or_default(),
@@ -151,6 +154,7 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
     let mut found = policies::all(&state, &actor, &owner).await.on(&actor)?;
     found.sort_by(|a, b| (a.priority, &a.id).cmp(&(b.priority, &b.id)));
     let warnings = policies::warnings(&state, found.clone()).await.on(&actor)?;
+    let tried = policies::trial_counts(&state, &found).await.on(&actor)?;
     let shown = owner.tenant.clone().or(actor.tenant_id.clone());
     let editable = policies::editable(&state);
     let unseen = match &shown {
@@ -168,7 +172,9 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
         rows: found
             .iter()
             .zip(warnings)
-            .map(|(policy, warnings)| PolicyLine {
+            .zip(tried)
+            .map(|((policy, warnings), tried)| PolicyLine {
+                matches: tried.map(grouped),
                 id: policy.id.clone(),
                 href: link(
                     "/policies/edit",
@@ -220,6 +226,15 @@ pub struct EditQuery {
     pub tenant: String,
 }
 
+/// What a policy in a dry run would have acted on.
+struct Trial {
+    matches: String,
+    since: Option<When>,
+    then: String,
+    lifts: Option<String>,
+    rows: Vec<super::mail::MessageLine>,
+}
+
 #[derive(Template)]
 #[template(path = "ui/policy.html")]
 struct PolicyPage {
@@ -232,6 +247,7 @@ struct PolicyPage {
     error: Option<String>,
     /// Conditions of the saved policy that can never be true.
     warnings: Vec<String>,
+    trial: Option<Trial>,
 }
 
 const NEW_POLICY: &str = r#"id = "hold-one-sender"
@@ -291,7 +307,7 @@ pub async fn edit_policy(
         tenant: text(&Some(query.tenant.clone())),
     };
     let new = query.id.is_empty();
-    let mut warnings = Vec::new();
+    let (mut warnings, mut trial) = (Vec::new(), None);
     let toml = if new {
         match owner.tenant.is_none() && actor.tenant_id.is_none() {
             true => NEW_POLICY.replace("scope = \"tenant\"", "scope = \"global\""),
@@ -303,6 +319,23 @@ pub async fn edit_policy(
             .on(&actor)?;
         let checked = policies::warnings(&state, vec![policy.clone()]).await;
         warnings = checked.on(&actor)?.concat();
+        let found = policies::trial_of(&state, &actor, &policy, 20)
+            .await
+            .on(&actor)?;
+        if found.running {
+            let then: Vec<String> = policy.actions.iter().map(words).collect();
+            trial = Some(Trial {
+                matches: grouped(found.matches),
+                since: found.since.map(when),
+                then: then.join("; "),
+                lifts: lifts(&policy),
+                rows: found
+                    .examples
+                    .into_iter()
+                    .map(super::mail::message_line)
+                    .collect(),
+            });
+        }
         // Implied by whose policy it is.
         policy.tenant_id = None;
         let text = toml::to_string_pretty(&policy).map_err(ApiError::internal);
@@ -321,6 +354,7 @@ pub async fn edit_policy(
         can_write: policies::editable(&state) && actor.can(Permission::PoliciesWrite),
         error: None,
         warnings,
+        trial,
     }))
 }
 
@@ -380,6 +414,7 @@ pub async fn save_policy(
                 can_write: true,
                 error: Some(err.message()),
                 warnings: Vec::new(),
+                trial: None,
             },
         )),
         Err(err) => Err(err).on(&actor),

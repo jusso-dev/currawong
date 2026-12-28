@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+sha2 = { workspace = true }
 currawong-core = { path = "../core" }
 serde = { workspace = true }
 serde_json = { workspace = true }

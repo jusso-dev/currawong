@@ -427,11 +427,11 @@ const FLOWED: &str = "(monitor = 0 OR delivery IS NOT NULL)";
 /// The message `?1` stands for: itself, unless it is a copy.
 const ORIGINAL: &str = "COALESCE((SELECT id FROM message_copies WHERE copy = ?1), ?1)";
 
-const COLUMNS: &str = "id, recipient, tenant_id, direction, mail_from, subject, \
+pub(crate) const COLUMNS: &str = "id, recipient, tenant_id, direction, mail_from, subject, \
      internet_message_id, verdict, reason, monitor, score, received_at, decided_at, delivery, \
      delivery_detail, delivered_at, remediated_at";
 
-fn row_from(row: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
+pub(crate) fn row_from(row: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
     Ok(MessageRow {
         id: row.get(0)?,
         recipient: row.get(1)?,

@@ -1478,3 +1478,56 @@ fn a_seeded_database_is_told_of_new_default_policies_once() {
     assert!(store.settle(now, "spam-tag", Decided::Try).unwrap());
     assert!(store.get(None, "spam-tag").unwrap().unwrap().dry_run);
 }
+
+#[test]
+fn a_dry_run_says_whether_it_would_have_changed_anything() {
+    let base = default_pack().policies[0].clone();
+    let make = |id: &str, priority, dry_run, actions: Vec<Action>| Policy {
+        id: id.into(),
+        scope: Scope::Global,
+        priority,
+        dry_run,
+        conditions: Vec::new(),
+        actions,
+        ..base.clone()
+    };
+    let hold = || vec![Action::Quarantine("policy".into())];
+    let header = || {
+        vec![Action::AddHeader {
+            name: "X-Seen".into(),
+            value: "yes".into(),
+        }]
+    };
+    let policies = vec![
+        make("first", 1, true, hold()),
+        make("decides", 2, false, vec![Action::Deliver]),
+        make("late", 3, true, hold()),
+        Policy {
+            mandatory: true,
+            ..make("mandatory", 4, true, header())
+        },
+        Policy {
+            override_floor: vec!["malware".into()],
+            ..make("lifts", 5, true, vec![Action::Deliver])
+        },
+    ];
+    let set = PolicySet {
+        policies,
+        ..PolicySet::default()
+    };
+    let acts = |scanned: &ScanReport| -> Vec<String> {
+        let ctx = ctx("sam@example.com.au");
+        let decision = evaluate(&Signals::from_report(scanned), &ctx, &set);
+        let acts = decision.matched.into_iter().filter(|m| m.would_act);
+        acts.map(|m| m.id).collect()
+    };
+    assert_eq!(acts(&report()), ["first", "mandatory"]);
+    // Held by the floor: only what lifts that rule would change it.
+    let mut infected = report();
+    infected.malware = true;
+    assert_eq!(acts(&infected), ["mandatory", "lifts"]);
+    let (one, mut other) = (&set.policies[0], set.policies[0].clone());
+    assert_eq!(one.version(), other.version());
+    other.priority = 9;
+    assert_ne!(one.version(), other.version());
+}

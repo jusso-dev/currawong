@@ -10,6 +10,7 @@ use axum::{
 };
 use currawong_policy::{load_pack, Decided, Policy, PolicyStore};
 use currawong_quarantine::Role;
+use currawong_store::{MessageRow, Trial};
 use serde::{Deserialize, Serialize};
 use utoipa::{
     openapi::{schema::Schema, ObjectBuilder, RefOr},
@@ -216,6 +217,82 @@ pub async fn save(
         .await
 }
 
+/// What a policy in a dry run would have acted on.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TrialResult {
+    /// It is on, and in a dry run.
+    pub running: bool,
+    /// Unix seconds: when the gateway began to try the policy as it is now.
+    /// Absent for the moment until it has read it.
+    pub since: Option<i64>,
+    /// One for each recipient of a message. Not counted is mail that another
+    /// policy or a built-in protection had decided about already.
+    pub matches: i64,
+    /// The latest of them, as far as they are in the message log and yours to
+    /// see. Their verdict is what happened without this policy.
+    pub examples: Vec<MessageRow>,
+}
+
+fn trial(policy: &Policy) -> Option<Trial> {
+    (policy.dry_run && policy.enabled).then(|| Trial {
+        owner: policy.tenant_id.clone(),
+        policy: policy.id.clone(),
+        version: policy.version(),
+    })
+}
+
+pub async fn trial_of(
+    state: &AppState,
+    actor: &Actor,
+    policy: &Policy,
+    limit: usize,
+) -> Result<TrialResult, ApiError> {
+    let Some(trial) = trial(policy) else {
+        return Ok(TrialResult {
+            running: false,
+            since: None,
+            matches: 0,
+            examples: Vec::new(),
+        });
+    };
+    let scope = actor.scope.clone();
+    state
+        .run(move |s| {
+            let trials = &s.store.trials;
+            let count = trials.count(&trial)?;
+            Ok(TrialResult {
+                running: true,
+                since: count.map(|count| count.since),
+                matches: count.map_or(0, |count| count.matches),
+                examples: trials.examples(&scope, &trial, limit)?,
+            })
+        })
+        .await
+}
+
+/// How often each of `policies` that is in a dry run would have acted, in the
+/// same order.
+pub async fn trial_counts(
+    state: &AppState,
+    policies: &[Policy],
+) -> Result<Vec<Option<i64>>, ApiError> {
+    let tried: Vec<Option<Trial>> = policies.iter().map(trial).collect();
+    state
+        .run(move |s| {
+            let matches = |trial: Trial| -> Result<i64, ApiError> {
+                Ok(s.store
+                    .trials
+                    .count(&trial)?
+                    .map_or(0, |count| count.matches))
+            };
+            tried
+                .into_iter()
+                .map(|trial| trial.map(matches).transpose())
+                .collect()
+        })
+        .await
+}
+
 pub async fn erase(
     state: &AppState,
     actor: &Actor,
@@ -300,6 +377,23 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// What a policy would have done
+///
+/// For a policy with `dry_run`: how often it would have acted, and on which
+/// messages last. Starts again when the policy is changed.
+#[utoipa::path(get, path = "/api/v1/policies/{id}/trial", tag = "policies",
+    params(("id" = String, Path, description = "Policy id"), Owner),
+    responses((status = 200, description = "Up to 100 examples", body = TrialResult), Errors))]
+pub async fn get_trial(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Query(asked): Query<Owner>,
+) -> Result<Json<TrialResult>, ApiError> {
+    let policy = one(&state, &actor, &asked, &id).await?;
+    trial_of(&state, &actor, &policy, 100).await.map(Json)
+}
+
 /// Export policies and groups as a TOML pack
 #[utoipa::path(get, path = "/api/v1/policy-pack", tag = "policies", params(Owner),
     responses((status = 200, description = "The pack", body = String,
@@ -365,22 +459,22 @@ pub async fn list_new(
 #[derive(Debug, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 #[serde(default)]
-pub struct Trial {
+pub struct AddAs {
     /// Add it as a dry run, which explains what it would do and does nothing.
     pub dry_run: bool,
 }
 
 /// Add a default policy
 #[utoipa::path(post, path = "/api/v1/policy-pack/new/{id}", tag = "policies",
-    params(("id" = String, Path, description = "Policy id"), Trial),
+    params(("id" = String, Path, description = "Policy id"), AddAs),
     responses((status = 204, description = "Added"), Errors))]
 pub async fn add_new(
     State(state): State<AppState>,
     actor: Actor,
     Path(id): Path<String>,
-    Query(trial): Query<Trial>,
+    Query(add): Query<AddAs>,
 ) -> Result<StatusCode, ApiError> {
-    let decision = if trial.dry_run {
+    let decision = if add.dry_run {
         Decided::Try
     } else {
         Decided::Add

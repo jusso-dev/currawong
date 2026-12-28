@@ -68,6 +68,7 @@ pub(crate) async fn process(
     for group in decision.split() {
         let recipients: Vec<String> = group.iter().map(|d| d.recipient.clone()).collect();
         let verdict = &group[0].verdict;
+        crate::state::record_trials(pipeline, &env.id, &group).await;
         tracing::info!(
             id = %env.id, ?verdict, explanation = %group[0].explanation.join("; "),
             "journal copy scanned"

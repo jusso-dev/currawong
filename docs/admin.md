@@ -85,9 +85,13 @@ Deleting a tenant removes its recipients, policies and mailbox secrets at once. 
 
 ## Default policies you do not have
 
-A policy database (`policy.database`) is filled from the policy pack once, and an update does not change it: your policies are yours. Policies that the pack has and your database never had are listed on the **Policies** page for platform administrators, and the overview says so. **Try it first** adds one as a dry run, which says in the log what it would do. **Add** makes it act at once. **Leave out** takes it off the list for good. The API has them at `/api/v1/policy-pack/new`.
+A policy database (`policy.database`) is filled from the policy pack once, and an update does not change it: your policies are yours. Policies that the pack has and your database never had are listed on the **Policies** page for platform administrators, and the overview says so. **Try it first** adds one as a dry run, which does nothing. **Add** makes it act at once. **Leave out** takes it off the list for good. The API has them at `/api/v1/policy-pack/new`.
 
 The list goes by name. A database made before this was recorded also lists default policies that you deleted or renamed: leave those out once. Changes to a default policy you already have are not listed. With a pack file of your own (`policy.pack`), the list comes from that file.
+
+## Trying a policy
+
+A policy with `dry_run = true` does nothing. Its page shows how often it would have acted since the gateway began to try it, and on which messages last, with the verdict they got without it. The Policies page has the count. Mail that another policy or a built-in protection had decided about already is not counted, because the policy would have changed nothing there. Mail of tenants that are only watched is. Any change to the policy, in the UI or in a pack file, starts the count again. When you like what you see, set `dry_run = false`. The API has the same at `/api/v1/policies/{id}/trial`. The latest 1,000 matches are kept, for as long as the message log.
 
 ## Removing delivered mail
 

@@ -184,7 +184,7 @@ impl Ctx {
                 "removed" => "Removed.",
                 "added" => "Added.",
                 "dismissed" => "Left out. It is not offered again.",
-                "trying" => "Added as a dry run. It says in the log what it would do. Edit it to make it act.",
+                "trying" => "Added as a dry run. Its page shows which mail it would act on. Edit it there to make it act.",
                 "removal" => "Removal queued. Each mailbox's result appears here when it is done.",
                 "unlocked" => "Unlocked. They can ask for a new code from the same link.",
                 "withdrawn" => "Withdrawn. The link no longer opens the message. See below whether it was opened before.",

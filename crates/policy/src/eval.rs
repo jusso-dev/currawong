@@ -36,6 +36,16 @@ pub struct Context<'a> {
 pub struct Matched {
     pub id: String,
     pub dry_run: bool,
+    /// The tenant whose policy it is. `None` for the platform's and the floor.
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// In a dry run: which version of the policy matched, and whether it would
+    /// have changed anything. When another policy had decided already, one that
+    /// acts is not even looked at.
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub would_act: bool,
 }
 
 /// The outcome for one recipient.
@@ -141,6 +151,7 @@ fn evaluate_ordered(
                 .all(|c| holds(c, policy, signals, ctx, set))
     };
 
+    let mut floor: Option<&str> = None;
     // Each set floor rule applies unless a platform policy lifts that rule.
     for (flag, rule, queue) in FLOOR {
         if !signals.flags.contains(flag) {
@@ -165,7 +176,11 @@ fn evaluate_ordered(
         matched.push(Matched {
             id: format!("floor:{rule}"),
             dry_run: false,
+            owner: None,
+            version: String::new(),
+            would_act: false,
         });
+        floor = Some(rule);
         verdict = Some(to_verdict(&action, rule));
         actions.push(action);
         enforced.push(true);
@@ -181,9 +196,21 @@ fn evaluate_ordered(
         if !matches(policy) {
             continue;
         }
+        let lifts = |rule: &str| {
+            policy.tenant_id.is_none()
+                && policy.scope == Scope::Global
+                && policy.override_floor.iter().any(|r| r == rule)
+        };
+        let adds = policy.mandatory && policy.actions.iter().any(|a| !a.is_terminal());
         matched.push(Matched {
             id: policy.id.clone(),
             dry_run: policy.dry_run,
+            owner: policy.tenant_id.clone(),
+            version: match policy.dry_run {
+                true => policy.version(),
+                false => String::new(),
+            },
+            would_act: policy.dry_run && (verdict.is_none() || adds || floor.is_some_and(lifts)),
         });
         let summary: Vec<String> = policy.actions.iter().map(describe).collect();
         let label = format!(

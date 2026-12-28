@@ -405,6 +405,7 @@ async fn classify_one(
             if let Some(sandbox) = &pipeline.sandbox {
                 sandbox.copied(env.id.as_str(), id.as_str()).await;
             }
+            note_trials(pipeline, &env, &id, group).await;
             if let Ok(existing) = spool.load(&id).await {
                 // A crash between making the copy and acting on it left it
                 // marked `split`: finish it from the plan. It is never
@@ -444,6 +445,7 @@ async fn classify_one(
     }
     let id = env.id.clone();
     let first = &plan.groups[0][0];
+    note_trials(pipeline, &env, &id, &plan.groups[0]).await;
     let quarantined = matches!(first.applied(), Verdict::Quarantine { .. });
     let rewritten = rewritten_body.as_deref().filter(|_| takes_rewritten(first));
     act(
@@ -465,6 +467,17 @@ async fn classify_one(
         pipeline.record_delivery(&env, &sender, delivered).await;
     }
     Ok(())
+}
+
+/// What policies in a dry run would have done, once the message is through with
+/// scanning: a later pass may find something else, and splits it anew.
+async fn note_trials(pipeline: &Pipeline, env: &Envelope, id: &MessageId, group: &[Decision]) {
+    let again = |d: &&Decision| {
+        matches!(d.applied(), Verdict::Defer { .. })
+            && (waits_for_sandbox(d) || env.attempts < pipeline.cfg.scanner.max_scan_deferrals)
+    };
+    let done: Vec<&Decision> = group.iter().filter(|d| !again(d)).collect();
+    crate::state::record_trials(pipeline, id, &done).await;
 }
 
 /// Delivered copies carry rewritten links. Monitored mail is left as it came.

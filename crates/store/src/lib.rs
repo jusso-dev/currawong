@@ -13,6 +13,7 @@ pub mod refusals;
 pub mod seal;
 pub mod tenants;
 pub mod trial;
+pub mod trials;
 pub mod usage;
 
 pub use audit::{AuditEntry, AuditLog, AuditQuery, AuditRow, ChainError};
@@ -24,6 +25,7 @@ pub use refusals::{NewRefusal, RefusalLog, RefusalQuery, RefusalRow};
 pub use seal::{Sealer, SecretStore};
 pub use tenants::{Domain, NewTenant, Tenant, TenantError, TenantKind, TenantStore};
 pub use trial::{trial_report, TrialReport};
+pub use trials::{Trial, TrialCount, TrialLog};
 pub use usage::{Usage, UsageStore};
 
 use currawong_core::config::StateConfig;
@@ -208,6 +210,7 @@ pub struct State {
     pub sealer: Sealer,
     pub messages: MessageLog,
     pub refusals: RefusalLog,
+    pub trials: TrialLog,
     pub recipients: RecipientDirectory,
     pub audit: AuditLog,
     pub secrets: SecretStore,
@@ -232,6 +235,7 @@ impl State {
         Ok(Self {
             messages: MessageLog::new(db.clone())?,
             refusals: RefusalLog::new(db.clone())?,
+            trials: TrialLog::new(db.clone())?,
             recipients: RecipientDirectory::new(db.clone())?,
             audit: AuditLog::new(db.clone(), sealer.derive("audit-chain"))?,
             secrets: SecretStore::new(db.clone(), sealer.clone())?,

@@ -534,6 +534,9 @@ impl Pipeline {
         // A bad source is reported once, then again only after it changes.
         *stamp_now() = Some(stamp);
         let set = set.map_err(|err| err.to_string())?;
+        if let Some(state) = &self.state {
+            crate::state::begin_trials(state, &set).await;
+        }
         if set == *self.policies() {
             return Ok(false);
         }
