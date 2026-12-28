@@ -89,6 +89,10 @@ A policy database (`policy.database`) is filled from the policy pack once, and a
 
 The list goes by name. A database made before this was recorded also lists default policies that you deleted or renamed: leave those out once. Changes to a default policy you already have are not listed. With a pack file of your own (`policy.pack`), the list comes from that file.
 
+## Which policy decided
+
+The page of a message, and that of a held message, say why it was held or refused, with the name of the policy that decided and a link to it. The link opens the policy as it is now, which may have changed since. Tenant administrators see when it was a policy of the platform, which they cannot open. There is no link when the policy is gone, when one of the gateway's own protections decided, or when the tenant and the platform both have a policy of that name.
+
 ## Trying a policy
 
 A policy with `dry_run = true` does nothing. Its page shows how often it would have acted since the gateway began to try it, and on which messages last, with the verdict they got without it. The Policies page has the count. Mail that another policy or a built-in protection had decided about already is not counted, because the policy would have changed nothing there. Mail of tenants that are only watched is. Any change to the policy, in the UI or in a pack file, starts the count again. When you like what you see, set `dry_run = false`. The API has the same at `/api/v1/policies/{id}/trial`. The latest 1,000 matches are kept, for as long as the message log.

@@ -11,7 +11,7 @@
 <dt>Removed automatically</dt><dd><time datetime="{{ item.expires.iso }}">{{ item.expires.text }}</time></dd>
 {% if !item.tenant.is_empty() %}<dt>Tenant</dt><dd>{{ item.tenant }}</dd>{% endif %}
 {% if let Some(score) = item.score.as_ref() %}<dt>Spam score</dt><dd>{{ score }}</dd>{% endif %}
-<dt>Why</dt><dd>{% if item.why.is_empty() %}{{ item.reason }}{% else %}{{ item.why }}<span class="sub">{{ item.reason }}</span>{% endif %}{% if !item.reasons.is_empty() %}<ul>{% for reason in item.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}</dd>
+<dt>Why</dt><dd>{% if item.why.is_empty() %}{{ item.reason }}{% else %}{{ item.why }}<span class="sub">{{ item.reason }}</span>{% endif %}{% call p::decided(policy) %}{% endcall %}{% if !item.reasons.is_empty() %}<ul>{% for reason in item.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}</dd>
 <dt>Item id</dt><dd class="mono">{{ item.id }}</dd>
 </dl></section>
 {% if !item.held %}<div class="note"><p>{{ item.outcome }}</p></div>{% else if can_act %}

@@ -520,6 +520,33 @@ struct Copy {
     held: Option<String>,
     /// How its removal is going.
     removal: Option<String>,
+    policy: Option<PolicyLink>,
+}
+
+/// The policy that decided about a message.
+struct PolicyLink {
+    id: String,
+    /// `None` when it is one of the platform's that this person cannot open.
+    href: Option<String>,
+}
+
+/// One for each tenant and reason, in the same order.
+async fn policy_links(
+    state: &AppState,
+    actor: &Actor,
+    reasons: Vec<(Option<String>, String)>,
+) -> Result<Vec<Option<PolicyLink>>, crate::error::ApiError> {
+    let named = policies::named(state, actor, reasons.clone()).await?;
+    let link = |(named, (_, id)): (Option<policies::Named>, (_, String))| {
+        let policy = named?;
+        let owner = policy.owner.unwrap_or_default();
+        let href = link("/policies/edit", &[("id", &id), ("tenant", &owner)]);
+        Some(PolicyLink {
+            href: policy.open.then_some(href),
+            id,
+        })
+    };
+    Ok(named.into_iter().zip(reasons).map(link).collect())
 }
 
 #[derive(Template)]
@@ -582,10 +609,15 @@ async fn follow(
     rows: Vec<MessageRow>,
 ) -> Result<Vec<Copy>, crate::error::ApiError> {
     let principal = actor.principal();
+    let reasons = rows
+        .iter()
+        .map(|row| (row.tenant_id.clone(), row.reason.clone()));
+    let policies = policy_links(state, actor, reasons.collect()).await?;
     state
         .run(move |s| {
             rows.into_iter()
-                .map(|row| {
+                .zip(policies)
+                .map(|(row, policy)| {
                     let held = if row.verdict == "quarantine" && row.delivery.is_none() {
                         let id = QuarantineStore::item_id(&row.id, &row.recipient);
                         let item = s.quarantine.get(&id)?;
@@ -609,6 +641,7 @@ async fn follow(
                         line: message_line(row),
                         held,
                         removal,
+                        policy,
                     })
                 })
                 .collect()
@@ -850,13 +883,17 @@ pub async fn quarantine(
 struct HeldPage {
     ctx: Ctx,
     item: HeldLine,
+    policy: Option<PolicyLink>,
     can_act: bool,
 }
 
 pub async fn held(State(state): State<AppState>, actor: Actor, Path(id): Path<String>) -> Page {
     let item = quarantine::item(&state, &actor, id).await.on(&actor)?;
     let names = names(&state, &actor).await.on(&actor)?;
+    let reason = vec![(item.tenant_id.clone(), item.reason.clone())];
+    let mut policy = policy_links(&state, &actor, reason).await.on(&actor)?;
     Ok(page(&HeldPage {
+        policy: policy.pop().flatten(),
         ctx: Ctx::new(&actor, "Held message", "/quarantine"),
         item: held_line(&state, &names, item),
         can_act: actor.can(Permission::QuarantineAct),

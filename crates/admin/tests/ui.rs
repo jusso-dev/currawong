@@ -978,4 +978,31 @@ async fn ui_the_reason_of_a_verdict_is_given_in_words() {
     assert!(page.body.contains("our-own-policy"), "{}", page.body);
     let list = admin.get(&jo, "/messages").await;
     assert!(list.body.contains("It looks like spam."), "{}", list.body);
+
+    // The policy that decided, for those who may open it.
+    let root = admin.browser(admin.user("root@example.com.au", Role::PlatformAdmin, None));
+    let platforms = r#"href="/policies/edit?id=spam-quarantine""#;
+    let own = r#"href="/policies/edit?id=our-own-policy&#38;tenant=acme""#;
+    let page = admin.get(&root, "/messages/m1").await.body;
+    assert!(page.contains(platforms), "{page}");
+    let page = admin.get(&jo, "/messages/m1").await.body;
+    assert!(!page.contains(platforms) && page.contains("A policy of the platform"));
+    assert!(!admin.get(&jo, "/messages/m2").await.body.contains(own));
+    let put = |id: &str| {
+        let body = format!(r#"{{"id":"{id}","scope":"tenant","actions":["deliver"]}}"#);
+        let (admin, jo, path) = (&admin, &jo, format!("/api/v1/policies/{id}"));
+        async move {
+            let made = admin.call(Some(jo), Method::PUT, &path, &body).await;
+            assert_eq!(made.status, StatusCode::NO_CONTENT, "{}", made.body);
+        }
+    };
+    put("our-own-policy").await;
+    for who in [&jo, &root] {
+        let page = admin.get(who, "/messages/m2").await.body;
+        assert!(page.contains(own), "{page}");
+    }
+    // Either could have been the one.
+    put("spam-quarantine").await;
+    let page = admin.get(&root, "/messages/m1").await.body;
+    assert!(!page.contains("/policies/edit"), "{page}");
 }

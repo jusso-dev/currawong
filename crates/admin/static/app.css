@@ -193,7 +193,7 @@ tbody tr + tr td, tbody tr + tr th { border-top: 1px solid var(--line); }
 tbody tr:hover { background: color-mix(in srgb, var(--quiet-bg) 55%, transparent); }
 td.when { white-space: nowrap; color: var(--soft); }
 td.number, th.number { text-align: right; }
-td .sub { display: block; color: var(--soft); font-size: 0.88rem; }
+:is(td, dd) .sub { display: block; color: var(--soft); font-size: 0.88rem; }
 .wrap { overflow-wrap: anywhere; }
 /* A column must not shrink to a letter at a time. */
 td.wrap { overflow-wrap: break-word; }

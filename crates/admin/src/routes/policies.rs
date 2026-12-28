@@ -187,6 +187,60 @@ pub async fn one(
         .ok_or(ApiError::NotFound)
 }
 
+/// The policy that a verdict's reason names.
+pub struct Named {
+    /// `None` for the platform's.
+    pub owner: Option<String>,
+    /// The caller can look at it.
+    pub open: bool,
+}
+
+/// For each tenant and reason, in the same order, the policy it names as the
+/// policies are now. `None` when it is not one, when the caller may not look at
+/// policies at all, and when the tenant and the platform both have one of that
+/// name, because the reason does not say which it was.
+pub async fn named(
+    state: &AppState,
+    actor: &Actor,
+    reasons: Vec<(Option<String>, String)>,
+) -> Result<Vec<Option<Named>>, ApiError> {
+    if !actor.can(Permission::PoliciesRead) {
+        return Ok(reasons.iter().map(|_| None).collect());
+    }
+    let actor = actor.clone();
+    state
+        .run(move |s| {
+            let set = if editable(s) {
+                open(s)?.load()
+            } else {
+                load_pack(&s.cfg.policy)
+            };
+            let policies = set.map(|set| set.policies).unwrap_or_else(|err| {
+                tracing::warn!(%err, "policies not read, so none is linked to a verdict");
+                Vec::new()
+            });
+            let find = |(tenant, reason): (Option<String>, String)| {
+                let mut found = policies.iter().filter(|policy| {
+                    policy.id == reason
+                        && (policy.tenant_id.is_none() || policy.tenant_id == tenant)
+                });
+                let (Some(policy), None) = (found.next(), found.next()) else {
+                    return None;
+                };
+                let whose = policy.tenant_id.clone();
+                let asked = Owner {
+                    tenant: whose.clone(),
+                };
+                Some(Named {
+                    open: owner(&actor, &asked).is_ok_and(|seen| seen == whose),
+                    owner: whose,
+                })
+            };
+            Ok(reasons.into_iter().map(find).collect())
+        })
+        .await
+}
+
 pub async fn save(
     state: &AppState,
     actor: &Actor,
