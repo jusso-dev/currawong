@@ -32,6 +32,7 @@ pub fn table() -> Vec<Route> {
         get "/messages/{id}" MessagesRead mail::message;
         post "/messages/{id}/remove" MessagesRemove mail::remove_message;
         post "/messages/{id}/withdraw" MessagesRemove mail::withdraw_message;
+        post "/messages/{id}/unlock" MessagesRemove mail::unlock_message;
         get "/quarantine" QuarantineRead mail::quarantine;
         get "/quarantine/{id}" QuarantineRead mail::held;
         post "/quarantine/{id}/release" QuarantineAct mail::release;
@@ -178,6 +179,7 @@ impl Ctx {
                 "removed" => "Removed.",
                 "added" => "Added.",
                 "removal" => "Removal queued. Each mailbox's result appears here when it is done.",
+                "unlocked" => "Unlocked. They can ask for a new code from the same link.",
                 "withdrawn" => "Withdrawn. The link no longer opens the message. See below whether it was opened before.",
                 "verified" => "Ownership confirmed. Next, say where mail is delivered.",
                 "routed" => "Mail server saved. Activate the domain to start accepting mail.",

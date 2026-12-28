@@ -91,14 +91,14 @@ Deleting a tenant removes its recipients, policies and mailbox secrets at once. 
 
 The page of a message that went out through the portal shows, for each recipient, whether they have opened it. **Withdraw** takes it back from one recipient or all of them: the copy is deleted, and the link says that the sender's organisation has withdrawn the message. Someone who had already opened it may have kept it. This needs the same permission as removing delivered mail, and the audit log has it as `portal.withdraw`. Messages that an earlier version put in the portal are not shown.
 
-A recipient who types five wrong codes in a row locks the message, and the page tells them to send its link back to the sender. Make sure that it is the recipient who asks, then unlock it on the gateway:
+A recipient who types five wrong codes in a row locks the message, and the page tells them to send its link back to the sender. Make sure that it is the recipient who asks, then choose **Unlock** on the message's page. They can then ask for a new code from the same link. The audit log has it as `portal.unlock`.
+
+Without the admin UI, or for a message that an earlier version put in the portal, unlock it on the gateway with the link:
 
 ```bash
 sudo -u currawong currawongd --config /etc/currawong/currawong.toml \
   portal unlock --link "https://secure.example.com.au/portal/..."
 ```
-
-They can then ask for a new code from the same link. The audit log has the unlock as `portal.unlock`.
 
 ## API
 

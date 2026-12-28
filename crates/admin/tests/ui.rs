@@ -501,3 +501,56 @@ async fn ui_a_message_is_taken_back_from_the_portal() {
         .to_string()
         .contains("Wrong person"));
 }
+
+#[tokio::test]
+async fn ui_a_locked_recipient_is_let_in_again() {
+    let admin = admin_with(|cfg| cfg.encrypt.portal.enabled = true).await;
+    for tenant in ["acme", "globex"] {
+        admin.tenant(tenant, TenantKind::Customer, None);
+    }
+    let jo = admin.browser(admin.user("jo@acme.example", Role::TenantAdmin, Some("acme")));
+    let other = admin.browser(admin.user("pat@globex.example", Role::TenantAdmin, Some("globex")));
+    let portal = admin.state.portal.clone().unwrap();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp() as u64;
+    let to = "sam@example.net";
+    admin.message("m1", Some("acme"), to, "Payroll");
+    admin.state.store.messages.copied("m1", "notice").unwrap();
+    let token = portal
+        .store("m1", to, b"secret", &Default::default(), now)
+        .unwrap();
+    let path = "/api/v1/messages/m1/unlock";
+    let asked = r#"{"recipient":"sam@example.net"}"#;
+    // Only a locked copy has anything to unlock.
+    let page = admin.get(&jo, "/messages/m1").await;
+    assert!(!page.body.contains("/messages/m1/unlock"));
+    let early = admin.call(Some(&jo), Method::POST, path, asked).await;
+    assert_eq!(early.status, StatusCode::CONFLICT);
+
+    portal.issue_code(&token, now).unwrap();
+    for _ in 0..5 {
+        portal.open_message(&token, "wrong", now).unwrap_err();
+    }
+    assert!(portal.issue_code(&token, now + 90).is_err());
+    let hidden = admin.call(Some(&other), Method::POST, path, asked).await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+    let page = admin.get(&jo, "/messages/m1").await;
+    assert!(page.body.contains("/messages/m1/unlock"), "{}", page.body);
+    let done = admin
+        .post(&jo, "/messages/m1/unlock", "recipient=sam%40example.net")
+        .await;
+    assert_eq!(done.location(), "/messages/m1?done=unlocked");
+    let code = portal.issue_code(&token, now + 90).unwrap().code;
+    assert_eq!(
+        portal.open_message(&token, &code, now + 91).unwrap(),
+        b"secret"
+    );
+    let log = admin
+        .state
+        .store
+        .audit
+        .list(&Scope::All, &Default::default());
+    assert!(log
+        .unwrap()
+        .iter()
+        .any(|row| row.entry.action == "portal.unlock" && row.entry.target == to));
+}

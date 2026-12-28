@@ -417,6 +417,7 @@ struct PortalLine {
     says_opened: bool,
     opened: Option<When>,
     there: bool,
+    locked: bool,
 }
 
 fn portal_line(copy: messages::PortalCopy) -> PortalLine {
@@ -429,6 +430,7 @@ fn portal_line(copy: messages::PortalCopy) -> PortalLine {
     };
     PortalLine {
         there: copy.there(),
+        locked: copy.state == "locked",
         at: when(at.unwrap_or(copy.expires_at)),
         says_opened: !matches!(copy.state.as_str(), "opened" | "waiting"),
         opened: copy.opened_at.map(when),
@@ -577,6 +579,25 @@ pub async fn withdraw_message(
         .await
         .on(&actor)?;
     Ok(back_to(&format!("/messages/{}", segment(&id)), "withdrawn"))
+}
+
+#[derive(Deserialize)]
+pub struct UnlockForm {
+    #[serde(default)]
+    recipient: String,
+}
+
+pub async fn unlock_message(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<UnlockForm>,
+) -> Page {
+    let scope = actor.scope.clone();
+    messages::let_in(&state, &actor, scope, id.clone(), form.recipient.trim())
+        .await
+        .on(&actor)?;
+    Ok(back_to(&format!("/messages/{}", segment(&id)), "unlocked"))
 }
 
 // -------------------------------------------------------------- quarantine

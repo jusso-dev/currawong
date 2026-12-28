@@ -307,7 +307,31 @@ impl PortalStore {
     /// confirmed the recipient. The recipient then asks for a new code.
     pub fn unlock(&self, token: &str) -> Result<(), PortalError> {
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut record = self.load(token)?;
+        let record = self.load(token)?;
+        self.save_unlocked(token, record)
+    }
+
+    /// [`Self::unlock`] for `recipient`'s copies of a message. Returns whether
+    /// there was a locked one.
+    pub fn unlock_copy(
+        &self,
+        message_id: &str,
+        recipient: &str,
+        now: u64,
+    ) -> Result<bool, PortalError> {
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut found = false;
+        for (token, record) in self.copies(message_id)? {
+            let theirs = record.recipient.eq_ignore_ascii_case(recipient);
+            if theirs && record.failures >= MAX_FAILURES && there(&record, now).is_ok() {
+                self.save_unlocked(&token, record)?;
+                found = true;
+            }
+        }
+        Ok(found)
+    }
+
+    fn save_unlocked(&self, token: &str, mut record: Record) -> Result<(), PortalError> {
         record.failures = 0;
         record.code_hash = None;
         record.code_issued_at = 0;

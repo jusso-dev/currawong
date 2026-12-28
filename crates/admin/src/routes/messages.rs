@@ -313,3 +313,67 @@ pub async fn withdraw(
 ) -> Result<Json<Withdrawn>, ApiError> {
     take_back(&state, &actor, scope, id, asked).await.map(Json)
 }
+
+#[derive(Deserialize, ToSchema)]
+pub struct Unlocking {
+    /// Whose copy. Make sure first that it is they who ask.
+    pub recipient: String,
+}
+
+/// Let a recipient try again after too many wrong codes.
+pub async fn let_in(
+    state: &AppState,
+    actor: &Actor,
+    scope: Scope,
+    id: String,
+    recipient: &str,
+) -> Result<(), ApiError> {
+    let rows = rows(state, scope, id.clone()).await?;
+    let copy = in_portal(state, &rows)
+        .await?
+        .into_iter()
+        .find(|copy| copy.state == "locked" && copy.recipient.eq_ignore_ascii_case(recipient));
+    let (Some(copy), Some(portal)) = (copy, state.portal.clone()) else {
+        return Err(ApiError::Conflict(
+            "there is no locked copy for them".into(),
+        ));
+    };
+    let tenant = rows.first().and_then(|row| row.tenant_id.clone());
+    let (message, theirs) = (id.clone(), copy.recipient.clone());
+    let change = state.run(move |_| {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        portal
+            .unlock_copy(&message, &theirs, now.max(0) as u64)
+            .map_err(ApiError::internal)
+    });
+    let details = serde_json::json!({ "message": id });
+    state
+        .audited(
+            actor,
+            tenant.as_deref(),
+            "portal.unlock",
+            &copy.recipient,
+            details,
+            change,
+        )
+        .await
+        .map(|_| ())
+}
+
+/// Unlock a message in the secure portal
+///
+/// For a recipient who typed too many wrong codes. They ask for a new code
+/// from the same link.
+#[utoipa::path(post, path = "/api/v1/messages/{id}/unlock", tag = "messages",
+    params(("id" = String, Path, description = "Message id")), request_body = Unlocking,
+    responses((status = 204, description = "They can try again"), Errors))]
+pub async fn unlock(
+    State(state): State<AppState>,
+    actor: Actor,
+    TenantScope(scope): TenantScope,
+    Path(id): Path<String>,
+    Json(asked): Json<Unlocking>,
+) -> Result<StatusCode, ApiError> {
+    let_in(&state, &actor, scope, id, asked.recipient.trim()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
