@@ -21,6 +21,9 @@ use currawong_core::{
 };
 use currawong_scan::ClamdClient;
 use currawong_spool::{Spool, SpoolState};
+use currawong_store::{
+    certificates::EXPIRES_SOON, CertificateRow, CertificateStore, Scope, StoreError,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -428,49 +431,72 @@ pub async fn spool_depth(spool: Arc<Spool>, every: Duration, shutdown: Cancellat
         }
     }
 }
-/// Hourly: look at the S/MIME certificates of recipients, for the admin UI.
-/// Does nothing without a directory of them.
-pub async fn smime_certificates(dir: Option<PathBuf>, shutdown: CancellationToken) {
-    let Some(dir) = dir else { return };
+/// Hourly: look at the S/MIME certificates of recipients, for the admin UI:
+/// those that tenants added there, and those in the gateway's directory.
+pub async fn smime_certificates(
+    dir: Option<PathBuf>,
+    stored: CertificateStore,
+    shutdown: CancellationToken,
+) {
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => return,
             _ = tick.tick() => {}
         }
-        let dir = dir.clone();
+        let (dir, stored) = (dir.clone(), stored.clone());
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let looked = tokio::task::spawn_blocking(move || smime_state(&dir, now)).await;
-        if let Ok(state) = looked {
-            for address in &state.unusable {
-                tracing::warn!(%address, "S/MIME certificate expired or not usable");
+        let looked = tokio::task::spawn_blocking(move || {
+            let stored = stored.list(&Scope::All)?;
+            Ok::<_, StoreError>(smime_state(dir.as_deref(), &stored, now))
+        });
+        match looked.await {
+            Ok(Ok(state)) => {
+                for address in state.iter().flat_map(|state| &state.unusable) {
+                    tracing::warn!(%address, "S/MIME certificate expired or not usable");
+                }
+                vitals::update(|seen| seen.smime = state);
             }
-            vitals::update(|seen| seen.smime = Some(state));
+            Ok(Err(err)) => tracing::error!(%err, "S/MIME certificates not read"),
+            Err(err) => tracing::error!(%err, "S/MIME certificates not read"),
         }
     }
 }
 
-fn smime_state(dir: &Path, now: i64) -> Smime {
-    /// Time to ask somebody outside for a new one.
-    const SOON: i64 = 30 * 86_400;
-    let found = match currawong_dlp::encrypt::smime::survey(dir, now.max(0) as u64) {
-        Ok(found) => found,
-        Err(err) => {
-            tracing::error!(dir = %dir.display(), %err, "S/MIME certificates not read");
-            return Smime {
-                unreadable: true,
-                ..Smime::default()
-            };
-        }
-    };
+/// `None` where nobody has set up S/MIME.
+fn smime_state(dir: Option<&Path>, stored: &[CertificateRow], now: i64) -> Option<Smime> {
+    if dir.is_none() && stored.is_empty() {
+        return None;
+    }
     let mut state = Smime::default();
-    for (address, certificate) in found {
-        match certificate.map(|until| i64::try_from(until).unwrap_or(i64::MAX)) {
-            Ok(until) if until - now > SOON => state.good += 1,
-            Ok(until) => state.soon.push((address, until)),
-            Err(_) => state.unusable.push(address),
+    let mut found: Vec<(String, Option<i64>)> = stored
+        .iter()
+        .map(|one| {
+            let whose = format!("{} (added by {})", one.address, one.tenant_id);
+            (whose, Some(one.expires_at))
+        })
+        .collect();
+    match dir.map(|dir| currawong_dlp::encrypt::smime::survey(dir, now.max(0) as u64)) {
+        None => {}
+        Some(Ok(files)) => found.extend(files.into_iter().map(|(address, until)| {
+            let until = until.ok();
+            (
+                address,
+                until.map(|at| i64::try_from(at).unwrap_or(i64::MAX)),
+            )
+        })),
+        Some(Err(err)) => {
+            tracing::error!(?dir, %err, "S/MIME certificates not read");
+            state.unreadable = true;
+        }
+    }
+    for (address, until) in found {
+        match until {
+            Some(until) if until - now > EXPIRES_SOON => state.good += 1,
+            Some(until) if until >= now => state.soon.push((address, until)),
+            _ => state.unusable.push(address),
         }
     }
     state.soon.sort_by_key(|(_, until)| *until);
-    state
+    Some(state)
 }

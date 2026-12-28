@@ -143,6 +143,10 @@ fn dkim_check(dkim: &currawong_core::vitals::Dkim) -> GatewayCheck {
 
 fn smime_check(smime: &currawong_core::vitals::Smime, now: i64, setup: &Setup) -> GatewayCheck {
     let dir = &setup.smime_dir;
+    let place = match dir.is_empty() {
+        true => "under Policies, S/MIME certificates".to_string(),
+        false => format!("under Policies, S/MIME certificates, or in {dir} if they are there"),
+    };
     let instead = match setup.portal {
         true => "goes through the secure portal instead",
         false => "is held in quarantine",
@@ -154,12 +158,12 @@ fn smime_check(smime: &currawong_core::vitals::Smime, now: i64, setup: &Setup) -
         ("failed", "Not readable", Some(advice))
     } else if !smime.unusable.is_empty() {
         let names: Vec<&str> = smime.unusable.iter().map(String::as_str).collect();
-        let advice = format!("S/MIME certificates have expired or cannot be used, so mail that should be encrypted with one {instead}. They are those of {}. Ask for new ones and replace the files in {dir}.", some_of(&names));
+        let advice = format!("S/MIME certificates have expired or cannot be used, so mail that should be encrypted with one {instead}. They are those of {}. Ask for new ones and replace them {place}.", some_of(&names));
         ("failed", "Not usable", Some(advice))
     } else if let Some((_, first)) = smime.soon.first() {
         let names: Vec<&str> = smime.soon.iter().map(|(name, _)| name.as_str()).collect();
         let when = span(first.saturating_sub(now).unsigned_abs());
-        let advice = format!("S/MIME certificates of recipients expire soon, the first in {when}. They are those of {}. Ask for new ones and replace the files in {dir}.", some_of(&names));
+        let advice = format!("S/MIME certificates of recipients expire soon, the first in {when}. They are those of {}. Ask for new ones and replace them {place}.", some_of(&names));
         ("soon", "Expires soon", Some(advice))
     } else if total == 0 {
         ("idle", "None yet", None)

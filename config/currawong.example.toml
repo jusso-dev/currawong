@@ -477,9 +477,9 @@ scan_inbound = false
 min_confidence = 50
 
 # encrypt: what the encrypt, encrypt_smime and encrypt_portal policy actions
-# use. `encrypt` sends S/MIME when every recipient has a certificate in
-# smime_certs_dir (`<address>.pem`, RSA), else holds the message in the
-# portal. Mail a policy asks to encrypt is quarantined, never sent in clear,
+# use. `encrypt` sends S/MIME when every recipient has a certificate, else
+# holds the message in the portal. Tenants add certificates in the admin UI;
+# smime_certs_dir has those for every tenant (`<address>.pem`, RSA). Mail a policy asks to encrypt is quarantined, never sent in clear,
 # when neither works. require_tls and require_dane need no settings here.
 [encrypt]
 # smime_certs_dir = "/etc/currawong/smime"

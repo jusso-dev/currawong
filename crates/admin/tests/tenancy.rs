@@ -17,7 +17,8 @@ use currawong_smtp::{
     relay::{RelayLogin, Senders},
 };
 use currawong_store::{
-    AuditEntry, AuditQuery, Branding, MessageQuery, NewMessage, Recipient, Scope, TenantKind,
+    AuditEntry, AuditQuery, Branding, MessageQuery, NewCertificate, NewMessage, Recipient, Scope,
+    TenantKind,
 };
 
 const MARK: &str = "BRAVO";
@@ -27,6 +28,7 @@ struct World {
     /// Bravo's ids, by the first segment of the path that takes them.
     held: String,
     user: String,
+    certificate: String,
     outsiders: Vec<(&'static str, Browser)>,
 }
 
@@ -155,6 +157,19 @@ async fn world() -> World {
         senders: Senders::Domains,
     };
     assert!(admin.state.relay.add_login(&login, "x").unwrap());
+    let certificate = store
+        .certificates
+        .put(&NewCertificate {
+            tenant_id: "bravo".into(),
+            address: format!("{MARK}@partner.example"),
+            pem: "x".into(),
+            names: Vec::new(),
+            issuer: MARK.into(),
+            fingerprint: MARK.into(),
+            expires_at: 0,
+            added_by: "boss@bravo.example".into(),
+        })
+        .unwrap();
     let user = admin
         .user("boss@bravo.example", Role::TenantAdmin, Some("bravo"))
         .id;
@@ -188,6 +203,7 @@ async fn world() -> World {
         admin,
         held,
         user,
+        certificate: certificate.id.to_string(),
         outsiders,
     }
 }
@@ -205,6 +221,7 @@ impl World {
             "policies" | "policy-pack" => "BRAVO-policy",
             "domains" => "bravo-secret.example",
             "smtp-logins" => "BRAVO-scanner",
+            "certificates" => &self.certificate,
             "me" | "account" => "not-a-token",
             "feeds" => "nothing",
             other if !path.contains('{') => other,
@@ -226,7 +243,8 @@ impl World {
         )
         .unwrap();
         format!(
-            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+            store.certificates.list(&bravo).unwrap(),
             self.admin.state.relay.logins().unwrap(),
             store.tenants.get("bravo").unwrap(),
             store.tenants.domains(&bravo).unwrap(),
@@ -269,6 +287,9 @@ fn body(path: &str) -> String {
             r#"{"email":"new@bravo.example","name":"N","role":"end_user","tenant_id":"bravo"}"#
         }
         Some("smtp-logins") => r#"{"tenant_id":"bravo","username":"new","any_sender":true}"#,
+        Some("certificates") => {
+            r#"{"tenant_id":"bravo","address":"new@partner.example","certificate":"x"}"#
+        }
         Some("tenants") => r#"{"id":"new","name":"New","parent_id":"msp-b"}"#,
         Some("me/tokens") => r#"{"name":"t","days":1}"#,
         Some("removals") => {
@@ -292,6 +313,9 @@ fn body(path: &str) -> String {
         Some(_) => r#"{"reason":"because"}"#,
         None if path.ends_with("/branding") => {
             return "--b\r\nContent-Disposition: form-data; name=\"display_name\"\r\n\r\nTaken\r\n--b--\r\n".into()
+        }
+        None if path.ends_with("/certificates") => {
+            return "--b\r\nContent-Disposition: form-data; name=\"tenant_id\"\r\n\r\nbravo\r\n--b--\r\n".into()
         }
         None if path.ends_with("/recipients") => {
             return "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"r.csv\"\r\n\r\nnew@bravo-secret.example\r\n--b--\r\n".into()

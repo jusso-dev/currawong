@@ -1,0 +1,23 @@
+{% extends "ui/base.html" %}
+{% import "ui/parts.html" as p %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/policies">Policies</a></div><h1>S/MIME certificates</h1><p>When a policy encrypts mail, a recipient with a certificate here gets it as S/MIME and reads it in their own mail program. {% if portal %}Without one it goes through the secure portal, or is held if the policy insists on S/MIME.{% else %}Without one the mail is held in quarantine.{% endif %} A message to several people is sent as S/MIME only when all of them have one.</p>{% if shared %}<p>This gateway can also have certificates that apply to every tenant. They are not listed here. For a recipient in this list, only the certificate here is used.</p>{% endif %}</div></div>
+<div class="stack">
+{% if can_write %}<details class="panel"{% if error.is_some() %} open{% endif %}><summary>Add a certificate</summary><form class="fields" method="post" action="/certificates" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}">
+{% if let Some(error) = error.as_ref() %}<div class="note bad" role="alert"><p>{{ error }}</p></div>{% endif %}
+<div class="row"><div><label for="address">Recipient's address</label><input id="address" type="email" name="address" value="{{ typed.address }}" maxlength="254" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="address-hint"><p class="hint" id="address-hint">A new certificate for the same address takes the place of the old one.</p></div>
+{% if !tenants.is_empty() %}<div><label for="tenant_id">Tenant</label><select id="tenant_id" name="tenant_id" required aria-describedby="tenant-hint"><option value="">Choose a tenant</option>
+{% for tenant in tenants %}<option value="{{ tenant.id }}"{% if tenant.id == typed.tenant_id %} selected{% endif %}>{{ tenant.name }}</option>
+{% endfor %}</select><p class="hint" id="tenant-hint">Only this tenant's mail is encrypted with it.</p></div>{% endif %}</div>
+<div><label for="file">Certificate file</label><input id="file" type="file" name="file" accept=".pem,.crt,.cer,.der" required aria-describedby="file-hint"><p class="hint" id="file-hint">A .pem, .crt or .cer file with an RSA key. Ask the recipient for it. You see what is in it before it is used.</p></div>
+<div class="buttons"><button class="main">Check certificate</button></div></form></details>{% endif %}
+{% if !tenants.is_empty() %}<form class="filters" method="get" action="/certificates">{% include "ui/tenant_filter.html" %}<div><button>Show</button></div></form>{% endif %}
+{% if rows.is_empty() %}<div class="scroll empty"><p>No certificates{% if search.tenant.is_empty() %} yet{% else %} of this tenant{% endif %}.</p></div>
+{% else %}<div class="scroll cards"><table><thead><tr><th scope="col">Recipient</th><th scope="col">Tenant</th><th scope="col">Certificate</th><th scope="col">Expires</th>{% if can_write %}<th scope="col"><span class="hidden">Actions</span></th>{% endif %}</tr></thead><tbody>
+{% for row in rows %}<tr><td class="wrap">{{ row.one.row.address }}{% if let Some(other) = row.issued_to.as_ref() %}<span class="sub">{{ other }}</span>{% endif %}</td><td class="wrap" data-label="Tenant">{{ row.tenant }}</td>
+<td class="wrap" data-label="Certificate">From {{ row.one.row.issuer }}<span class="sub">SHA-256 {% for piece in row.print %}{{ piece }}<wbr>{% endfor %}</span></td>
+<td class="when" data-label="Expires"><time datetime="{{ row.expires.iso }}">{{ row.expires.text }}</time>{% if row.one.state == "expired" %} <span class="tag bad">Expired</span>{% else if row.one.state == "soon" %} <span class="tag wait">Expires soon</span>{% endif %}</td>
+{% if can_write %}<td class="actions">{% call p::ask(format!("/certificates/{}/remove", row.one.row.id), ctx.csrf, "Remove", "small danger", format!("Remove the certificate of {}? {}", row.one.row.address, self.removal), "Remove it", format!("the certificate of {}", row.one.row.address)) %}{% endcall %}</td>{% endif %}</tr>
+{% endfor %}</tbody></table></div>{% endif %}
+</div>
+{% endblock %}

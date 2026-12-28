@@ -101,6 +101,16 @@ A policy with `dry_run = true` does nothing. Its page shows how often it would h
 
 **Users**, then **SMTP logins**, has the logins that mail servers, scanners and applications send mail out with. They cannot sign in to the UI. See [smtp-logins.md](smtp-logins.md).
 
+## S/MIME certificates of recipients
+
+A policy with the action `encrypt` or `encrypt_smime` sends mail as S/MIME to recipients whose certificate the gateway has. **Policies**, then **S/MIME certificates**, has them, with the date each expires. Tenant administrators add those for their own tenant, and mail uses the certificates of the tenant whose policies decide about it: the sender's for mail to the outside, and the recipient's for mail to a domain on this gateway. The API has the same at `/api/v1/certificates`.
+
+Get the certificate from the recipient, as a `.pem`, `.crt` or `.cer` file with an RSA key of 2048 to 8192 bits. The page shows what is in the file before the certificate is used. Compare the fingerprint with the recipient by phone at that point: whoever has the key can read the mail. A certificate that was issued to another address needs your word that it is meant, and one that is only for signing is refused. The gateway does not check who issued a certificate or whether it was revoked. If the recipient tells you that a key was lost or stolen, remove the certificate or replace it.
+
+The gateway can also have certificates that apply to every tenant, as files in `encrypt.smime_certs_dir`, one `<address>.pem` for each recipient. The page does not list them. They are used for a recipient that the tenant has no certificate for, so when a key was stolen, whoever runs the gateway has to delete the file as well. A tenant's own certificate that has expired is not replaced by the file: the mail goes through the portal or is held, as the policy says.
+
+The **Health** page tells platform administrators when a certificate of either kind expires within 30 days, and looks every hour. Tenant and MSP administrators see it on the certificates page only.
+
 ## Messages held in the secure portal
 
 The page of a message that went out through the portal shows, for each recipient, whether they have opened it. **Withdraw** takes it back from one recipient or all of them: the copy is deleted, and the link says that the sender's organisation has withdrawn the message. Someone who had already opened it may have kept it. This needs the same permission as removing delivered mail, and the audit log has it as `portal.withdraw`. Messages that an earlier version put in the portal are not shown.

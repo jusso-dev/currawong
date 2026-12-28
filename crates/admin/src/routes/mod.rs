@@ -16,6 +16,7 @@ macro_rules! table {
 
 pub mod account;
 pub mod audit;
+pub mod certificates;
 pub mod click;
 pub mod domains;
 pub mod health;
@@ -106,6 +107,10 @@ pub fn api() -> Vec<Route> {
         get "/api/v1/policy-pack/new" PlatformRead policies::list_new;
         post "/api/v1/policy-pack/new/{id}" PlatformWrite policies::add_new;
         delete "/api/v1/policy-pack/new/{id}" PlatformWrite policies::dismiss_new;
+
+        get "/api/v1/certificates" PoliciesRead certificates::list;
+        post "/api/v1/certificates" TenantSettings certificates::create;
+        delete "/api/v1/certificates/{id}" TenantSettings certificates::delete;
 
         get "/api/v1/domains" DomainsRead domains::list;
         post "/api/v1/domains" DomainsWrite domains::create;

@@ -147,6 +147,7 @@ struct PoliciesPage {
     editable: bool,
     can_write: bool,
     new_href: String,
+    certificates_href: String,
 }
 
 pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Query<At>) -> Page {
@@ -198,6 +199,7 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
         editable,
         can_write: editable && actor.can(Permission::PoliciesWrite),
         new_href: link("/policies/edit", &[("tenant", &at.tenant)]),
+        certificates_href: link("/certificates", &[("tenant", &at.tenant)]),
         tenant: at.tenant,
     }))
 }

@@ -170,6 +170,7 @@ pub async fn erase(state: &AppState, actor: &Actor, id: &str) -> Result<(), ApiE
             // messages, held mail and audit log go when theirs do.
             s.store.secrets.forget(&id)?;
             s.store.recipients.forget(&id)?;
+            s.store.certificates.forget(&id)?;
             s.relay.forget(&id).map_err(ApiError::internal)?;
             super::policies::forget(s, &id)
         })

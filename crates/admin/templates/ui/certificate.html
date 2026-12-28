@@ -1,0 +1,17 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/policies">Policies</a> / <a href="/certificates">S/MIME certificates</a></div><h1>Check the certificate</h1><p>It is not in use yet. Call the recipient, on a number you already had, and compare the fingerprint. Whoever has the key of this certificate can read the mail.</p></div></div>
+<div class="stack">
+{% if let Some(doubt) = doubt.as_ref() %}<div class="note wait"><p>{{ doubt }}</p></div>{% endif %}
+<section class="panel"><dl class="facts"><dt>Recipient</dt><dd class="wrap">{{ checked.address }}</dd><dt>Tenant</dt><dd class="wrap">{{ tenant }}</dd>
+<dt>Issued to</dt><dd class="wrap">{% if checked.upload.names.is_empty() %}No email address{% else %}{{ checked.upload.names.join(", ") }}{% endif %}</dd><dt>Issued by</dt><dd class="wrap">{{ checked.upload.issuer }}</dd>
+<dt>Expires</dt><dd><time datetime="{{ expires.iso }}">{{ expires.text }}</time></dd>
+<dt>SHA-256 fingerprint</dt><dd class="wrap"><code>{% for piece in print %}{{ piece }}<wbr>{% endfor %}</code></dd></dl></section>
+{% if let Some(old) = old.as_ref() %}<section class="panel"><h2>It takes the place of</h2><dl class="facts"><dt>Issued by</dt><dd class="wrap">{{ old.one.row.issuer }}</dd><dt>Expires</dt><dd><time datetime="{{ old.expires.iso }}">{{ old.expires.text }}</time></dd>
+<dt>SHA-256 fingerprint</dt><dd class="wrap"><code>{% for piece in old.print %}{{ piece }}<wbr>{% endfor %}</code></dd></dl></section>{% endif %}
+<form class="fields" method="post" action="/certificates/add"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="tenant_id" value="{{ checked.tenant_id }}"><input type="hidden" name="address" value="{{ checked.address }}"><input type="hidden" name="certificate" value="{{ checked.upload.pem }}">
+{% if let Some(error) = error.as_ref() %}<div class="note bad" role="alert"><p>{{ error }}</p></div>{% endif %}
+{% if doubt.is_some() %}<div class="check"><input id="other_name" type="checkbox" name="other_name" value="1" required><div><label for="other_name">Their organisation told us to use this certificate for {{ checked.address }}</label></div></div>{% endif %}
+<div class="buttons"><button class="main">{% if old.is_some() %}Replace the certificate{% else %}Add certificate{% endif %}</button><a class="button" href="/certificates">Cancel</a></div></form>
+</div>
+{% endblock %}

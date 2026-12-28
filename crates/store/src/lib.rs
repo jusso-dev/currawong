@@ -6,6 +6,7 @@
 //! [`StateDb::call`], which runs them on a blocking thread.
 pub mod audit;
 pub mod branding;
+pub mod certificates;
 pub mod import;
 pub mod messages;
 pub mod recipients;
@@ -18,6 +19,7 @@ pub mod usage;
 
 pub use audit::{AuditEntry, AuditLog, AuditQuery, AuditRow, ChainError};
 pub use branding::{Branding, BrandingStore};
+pub use certificates::{CertificateRow, CertificateStore, NewCertificate};
 pub use import::{import_recipients, ImportReport};
 pub use messages::{MessageLog, MessageQuery, MessageRow, NewMessage};
 pub use recipients::{Lookup, Recipient, RecipientDirectory, RecipientLocation};
@@ -216,6 +218,7 @@ pub struct State {
     pub secrets: SecretStore,
     pub tenants: TenantStore,
     pub branding: BrandingStore,
+    pub certificates: CertificateStore,
     pub usage: UsageStore,
 }
 
@@ -241,6 +244,7 @@ impl State {
             secrets: SecretStore::new(db.clone(), sealer.clone())?,
             tenants: TenantStore::new(db.clone())?,
             branding: BrandingStore::new(db.clone())?,
+            certificates: CertificateStore::new(db.clone())?,
             usage: UsageStore::new(db.clone())?,
             db,
             sealer,

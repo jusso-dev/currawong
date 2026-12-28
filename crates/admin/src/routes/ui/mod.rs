@@ -1,6 +1,7 @@
 //! The web UI: server-rendered pages over the same functions the API uses.
 //! It works without JavaScript; htmx only updates lists while you type.
 pub mod access;
+pub mod certificates;
 pub mod mail;
 pub mod manage;
 pub mod sending;
@@ -50,6 +51,10 @@ pub fn table() -> Vec<Route> {
         post "/policies/edit" PoliciesWrite manage::save_policy;
         post "/policies/delete" PoliciesWrite manage::delete_policy;
         post "/policies/new/{id}/{decision}" PlatformWrite manage::settle_policy;
+        get "/certificates" PoliciesRead certificates::list;
+        post "/certificates" TenantSettings certificates::upload;
+        post "/certificates/add" TenantSettings certificates::add;
+        post "/certificates/{id}/remove" TenantSettings certificates::remove;
         get "/domains" DomainsRead manage::domains;
         post "/domains" DomainsWrite manage::add_domain;
         get "/domains/{domain}" DomainsRead manage::domain;
@@ -383,6 +388,8 @@ pub fn action_text(action: &str) -> String {
         "dkim.activate" => "started to sign mail of".into(),
         "portal.withdraw" => "withdrew the secure message".into(),
         "portal.unlock" => "unlocked the secure message for".into(),
+        "smime.add" => "added the S/MIME certificate of".into(),
+        "smime.remove" => "removed the S/MIME certificate of".into(),
         "smtp_login.create" => "added the SMTP login".into(),
         "smtp_login.reset" => "changed the SMTP password of".into(),
         "smtp_login.remove" => "removed the SMTP login".into(),

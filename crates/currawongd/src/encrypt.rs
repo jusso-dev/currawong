@@ -53,8 +53,17 @@ pub async fn deliver_encrypted(
 ) -> Result<(), String> {
     let cfg = &pipeline.cfg;
     let now = OffsetDateTime::now_utc();
+    // Whose policies decided. Inbound mail has no tenant of its own.
+    let tenant = quarantine.hold.tenant_id.clone();
+    let tenant = tenant.or_else(|| env.tenant_id.clone());
     if mode != Mode::Portal {
-        match smime(cfg, &env.rcpt_to, sent, now.unix_timestamp() as u64) {
+        match smime(
+            pipeline,
+            &tenant,
+            &env.rcpt_to,
+            sent,
+            now.unix_timestamp() as u64,
+        ) {
             Ok(Ok(body)) => {
                 let id = derived_id(&env.id, "smime");
                 if spool.load(&id).await.is_err() {
@@ -156,28 +165,49 @@ pub async fn deliver_encrypted(
 
 /// The S/MIME form, or the first recipient with no usable certificate.
 fn smime(
-    cfg: &Config,
+    pipeline: &Pipeline,
+    tenant: &Option<String>,
     rcpts: &[String],
     raw: &[u8],
     now: u64,
 ) -> Result<Result<Vec<u8>, String>, String> {
-    let Some(dir) = &cfg.encrypt.smime_certs_dir else {
-        return Ok(Err(rcpts.first().cloned().unwrap_or_default()));
-    };
     let mut recipients = Vec::new();
     for rcpt in rcpts {
-        match Recipient::find(dir, rcpt, now) {
-            Ok(Some(found)) => recipients.push(found),
-            Ok(None) => return Ok(Err(rcpt.clone())),
-            Err(err) => {
-                tracing::warn!(%rcpt, %err, "S/MIME certificate unusable");
-                return Ok(Err(rcpt.clone()));
-            }
+        match certificate(pipeline, tenant.as_deref(), rcpt, now)? {
+            Some(found) => recipients.push(found),
+            None => return Ok(Err(rcpt.clone())),
         }
     }
     currawong_dlp::encrypt::smime::encrypt(raw, &recipients)
         .map(Ok)
         .map_err(|err| err.to_string())
+}
+
+/// The one that the tenant has for `rcpt`. Only when it has none, the one in the
+/// gateway's directory: a tenant that chose a key does not get another because
+/// its own has expired.
+fn certificate(
+    pipeline: &Pipeline,
+    tenant: Option<&str>,
+    rcpt: &str,
+    now: u64,
+) -> Result<Option<Recipient>, String> {
+    let own = match (&pipeline.state, tenant) {
+        (Some(state), Some(tenant)) => state
+            .certificates
+            .find(tenant, rcpt)
+            .map_err(|err| err.to_string())?,
+        _ => None,
+    };
+    let found = match (own, &pipeline.cfg.encrypt.smime_certs_dir) {
+        (Some(pem), _) => Recipient::from_bytes(rcpt, pem.as_bytes(), now).map(Some),
+        (None, Some(dir)) => Recipient::find(dir, rcpt, now),
+        (None, None) => Ok(None),
+    };
+    Ok(found.unwrap_or_else(|err| {
+        tracing::warn!(%rcpt, %err, "S/MIME certificate unusable");
+        None
+    }))
 }
 
 /// New mail ready for delivery, carrying the original's TLS requirement.

@@ -301,6 +301,63 @@ async fn encrypt_sends_smime_when_the_recipient_certificate_is_known() {
     assert_eq!(rows[0].delivery.as_deref(), Some("delivered"));
 }
 
+#[tokio::test]
+async fn a_certificate_that_the_tenant_added_is_used_for_its_mail_only() {
+    for (tenant, sent) in [("t1", 1), ("t2", 0)] {
+        let mut h = Harness::new(vec![Action::EncryptSmime], |_, _| {}).await;
+        let new = currawong_store::NewCertificate {
+            tenant_id: tenant.into(),
+            address: "ops@partner.test".into(),
+            pem: smime_cert(),
+            names: Vec::new(),
+            issuer: "CA".into(),
+            fingerprint: "AB".into(),
+            expires_at: i64::MAX,
+            added_by: "jo@example.test".into(),
+        };
+        h.state.certificates.put(&new).unwrap();
+        h.classify().await;
+        let outgoing = h.outgoing().await;
+        assert_eq!(outgoing.len(), sent, "certificate of {tenant}");
+        for (_, body) in outgoing {
+            let text = String::from_utf8_lossy(&body);
+            assert!(text.contains("smime-type=enveloped-data"));
+        }
+        let expected = if sent == 1 { "encrypted" } else { "quarantine" };
+        assert_eq!(h.original().await.pipeline, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_tenants_own_certificate_is_not_replaced_by_the_gateways() {
+    let cert = smime_cert();
+    let mut h = Harness::new(vec![Action::EncryptSmime], |cfg, dir| {
+        let certs = dir.join("certs");
+        std::fs::create_dir_all(&certs).unwrap();
+        std::fs::write(certs.join("ops@partner.test.pem"), &cert).unwrap();
+        cfg.encrypt.smime_certs_dir = Some(certs);
+    })
+    .await;
+    let old = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/smime/ops-old.pem"
+    );
+    let new = currawong_store::NewCertificate {
+        tenant_id: "t1".into(),
+        address: "ops@partner.test".into(),
+        pem: std::fs::read_to_string(old).unwrap(),
+        names: Vec::new(),
+        issuer: "CA".into(),
+        fingerprint: "AB".into(),
+        expires_at: 0,
+        added_by: "jo@example.test".into(),
+    };
+    h.state.certificates.put(&new).unwrap();
+    h.classify().await;
+    assert!(h.outgoing().await.is_empty());
+    assert_eq!(h.original().await.pipeline, "quarantine");
+}
+
 impl Harness {
     /// Release the held item of `message` as a platform administrator.
     async fn release(&self, message: &str) -> MessageId {

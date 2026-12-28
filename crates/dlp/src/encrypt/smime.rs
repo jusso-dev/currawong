@@ -20,9 +20,12 @@ use cms::{
         RecipientInfo, RecipientInfos,
     },
 };
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use x509_cert::{
     der::{asn1::OctetString, oid::ObjectIdentifier, Any, Decode, DecodePem, Encode},
+    ext::pkix::{name::GeneralName, BasicConstraints, KeyUsage, SubjectAltName},
+    name::Name,
     spki::AlgorithmIdentifierOwned,
     Certificate,
 };
@@ -36,6 +39,12 @@ const ID_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1
 const RSA_ENCRYPTION: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 /// aes256-CBC, RFC 3565 section 4.1.
 const AES256_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.42");
+
+/// emailAddress in a name, RFC 2985 section 5.2.1.
+const EMAIL: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.1");
+/// commonName and organizationName, RFC 5280 appendix A.1.
+const COMMON_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
+const ORGANISATION: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.10");
 
 #[derive(Debug, thiserror::Error)]
 pub enum SmimeError {
@@ -129,6 +138,154 @@ impl Recipient {
             )),
         }
     }
+}
+
+/// A certificate that somebody gives us for a recipient, checked more closely
+/// than one in the directory: nobody may look at it again before mail is
+/// encrypted with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    /// The one certificate, whatever came with it in the file.
+    pub pem: String,
+    /// Unix seconds.
+    pub expires_at: u64,
+    pub issuer: String,
+    /// SHA-256, as other programs show it.
+    pub fingerprint: String,
+    /// The email addresses it was issued to, in lower case.
+    pub names: Vec<String>,
+}
+
+impl Upload {
+    /// PEM or DER. Of several in a PEM file, such as a chain, the one for
+    /// `address`. The error is for whoever chose the file.
+    pub fn read(address: &str, bytes: &[u8], now: u64) -> Result<Self, String> {
+        const NOT_ONE: &str = "this is not a certificate: choose a .pem, .crt or .cer file";
+        let text = String::from_utf8_lossy(bytes);
+        if text.contains("PRIVATE KEY-----") {
+            return Err(
+                "this file has a private key in it, which only its owner should have: ask for the \
+                 certificate alone"
+                    .into(),
+            );
+        }
+        let files = match text.contains("-----BEGIN") {
+            true => pem_blocks(&text),
+            false => vec![bytes.to_vec()],
+        };
+        let certs: Vec<(Vec<u8>, Certificate)> = files
+            .into_iter()
+            .filter_map(|der| Certificate::from_der(&der).ok().map(|cert| (der, cert)))
+            .collect();
+        let address = address.trim().to_lowercase();
+        let until = |cert: &Certificate| {
+            let validity = &cert.tbs_certificate.validity;
+            validity.not_after.to_unix_duration().as_secs()
+        };
+        let (der, cert) = certs
+            .iter()
+            .min_by_key(|(_, cert)| {
+                let named = names(cert).contains(&address);
+                (!named, now > until(cert), is_ca(cert), !encrypts(cert))
+            })
+            .ok_or(NOT_ONE)?;
+        if now > until(cert) {
+            return Err("this certificate has expired: ask for a new one".into());
+        }
+        let usable = Recipient::from_bytes(&address, der, now).map_err(|err| match err {
+            SmimeError::NotValid(_) => "this certificate is not valid yet".into(),
+            SmimeError::Certificate(_, why) => why,
+            other => other.to_string(),
+        })?;
+        if !encrypts(cert) {
+            return Err(
+                "this certificate is not for encryption, only for signing: ask for the one that \
+                 mail to them is encrypted with"
+                    .into(),
+            );
+        }
+        let issuer = &cert.tbs_certificate.issuer;
+        let digest: Vec<String> = Sha256::digest(der)
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        Ok(Self {
+            pem: to_pem(der),
+            expires_at: usable.expires_at,
+            issuer: attribute(issuer, COMMON_NAME)
+                .or_else(|| attribute(issuer, ORGANISATION))
+                .unwrap_or_else(|| issuer.to_string())
+                .chars()
+                .take(200)
+                .collect(),
+            fingerprint: digest.join(":"),
+            names: names(cert),
+        })
+    }
+}
+
+/// What is in each `CERTIFICATE` of a PEM file. Programs write notes between
+/// them, and lines of any length.
+fn pem_blocks(text: &str) -> Vec<Vec<u8>> {
+    text.split("-----BEGIN CERTIFICATE-----")
+        .skip(1)
+        .filter_map(|part| part.split_once("-----END CERTIFICATE-----"))
+        .filter_map(|(body, _)| {
+            let body: String = body.split_whitespace().collect();
+            base64::engine::general_purpose::STANDARD.decode(body).ok()
+        })
+        .collect()
+}
+
+/// The bytes as they came, so that the fingerprint stays the recipient's.
+fn to_pem(der: &[u8]) -> String {
+    let body = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    for (at, c) in body.chars().enumerate() {
+        if at > 0 && at % 64 == 0 {
+            pem.push('\n');
+        }
+        pem.push(c);
+    }
+    pem + "\n-----END CERTIFICATE-----\n"
+}
+
+/// The first text of kind `oid` in a name.
+fn attribute(name: &Name, oid: ObjectIdentifier) -> Option<String> {
+    let mut all = name.0.iter().flat_map(|set| set.0.iter());
+    let found = all.find(|one| one.oid == oid)?;
+    let text = std::str::from_utf8(found.value.value()).ok()?.trim();
+    (!text.is_empty() && !text.contains(char::is_control)).then(|| text.to_string())
+}
+
+fn names(cert: &Certificate) -> Vec<String> {
+    let cert = &cert.tbs_certificate;
+    let mut all: Vec<String> = attribute(&cert.subject, EMAIL).into_iter().collect();
+    if let Ok(Some((_, SubjectAltName(others)))) = cert.get::<SubjectAltName>() {
+        all.extend(others.iter().filter_map(|name| match name {
+            GeneralName::Rfc822Name(address) => Some(address.to_string()),
+            _ => None,
+        }));
+    }
+    let mut all: Vec<String> = all.iter().map(|one| one.trim().to_lowercase()).collect();
+    all.retain(|one| one.contains('@') && !one.contains(char::is_control));
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// Keys may be wrapped with it: it says so, or does not say what it is for.
+fn encrypts(cert: &Certificate) -> bool {
+    match cert.tbs_certificate.get::<KeyUsage>() {
+        Ok(Some((_, usage))) => usage.key_encipherment(),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+fn is_ca(cert: &Certificate) -> bool {
+    let found = cert.tbs_certificate.get::<BasicConstraints>();
+    matches!(found, Ok(Some((_, BasicConstraints { ca: true, .. }))))
 }
 
 /// The message with its content replaced by enveloped-data for `recipients`.
@@ -410,5 +567,62 @@ TFN 123 456 782\r\n";
         );
         assert_eq!(seen(until + 1)[0].1, None);
         assert!(survey(&dir.path().join("missing"), NOW).is_err());
+    }
+
+    fn sample(name: &str) -> String {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/smime");
+        std::fs::read_to_string(format!("{dir}/{name}.pem")).unwrap()
+    }
+
+    #[test]
+    fn an_uploaded_certificate_is_the_recipients_own_and_for_encryption() {
+        let read = |text: &str| Upload::read("Ops@partner.example", text.as_bytes(), NOW);
+        let (own, signing, ca) = (sample("ops"), sample("ops-signing"), sample("ca"));
+        let found = read(&own).unwrap();
+        assert_eq!(found.names, ["ops@partner.example"]);
+        assert_eq!(found.issuer, "Example Partner CA");
+        assert_eq!(found.fingerprint.len(), 95);
+        // Whatever else is in the file, and in whatever order.
+        let chain = format!("Bag Attributes\n{ca}\nsubject=x\n{signing}{own}");
+        assert_eq!(read(&chain).unwrap(), found);
+        // What is stored is what mail is encrypted with.
+        let stored = Recipient::from_bytes("ops@partner.example", found.pem.as_bytes(), NOW);
+        assert_eq!(stored.unwrap().expires_at, found.expires_at);
+        // DER, as Windows exports it.
+        let der = Certificate::from_pem(&found.pem).unwrap().to_der().unwrap();
+        assert_eq!(
+            Upload::read("ops@partner.example", &der, NOW).unwrap(),
+            found
+        );
+
+        // Renewed, with the old one still in the file.
+        let renewed = format!("{}{own}", sample("ops-old"));
+        assert_eq!(read(&renewed).unwrap(), found);
+        // One line, and something unreadable beside it.
+        let body: String = own.lines().filter(|line| !line.starts_with('-')).collect();
+        let long = format!(
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n\
+             -----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----"
+        );
+        assert_eq!(read(&long).unwrap(), found);
+        // Never the authority's own because the recipient's will not do.
+        let other = Upload::read(
+            "boss@partner.example",
+            format!("{signing}{ca}").as_bytes(),
+            NOW,
+        );
+        assert!(other.unwrap_err().contains("only for signing"));
+
+        let refused = |text: &str, now| Upload::read("ops@partner.example", text.as_bytes(), now);
+        let why = |text: &str| refused(text, NOW).unwrap_err();
+        assert!(why(&signing).contains("only for signing"));
+        assert!(why("PK\x03\x04").contains("not a certificate"));
+        assert!(why("").contains("not a certificate"));
+        assert!(why("-----BEGIN PKCS7-----\nAAAA\n-----END PKCS7-----").contains("not a cert"));
+        let key = format!("{own}-----BEGIN PRIVATE KEY-----\n");
+        assert!(why(&key).contains("private key"));
+        let late = refused(&own, found.expires_at + 1).unwrap_err();
+        assert!(late.contains("has expired"), "{late}");
+        assert!(refused(&own, 1).unwrap_err().contains("not valid yet"));
     }
 }

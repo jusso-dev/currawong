@@ -963,8 +963,9 @@ pub struct ClassifyConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct EncryptConfig {
-    /// Recipient certificates for S/MIME, one `<address>.pem` per recipient
-    /// (address in lower case). Unset means no recipient has a known certificate.
+    /// Recipient certificates for S/MIME that apply to every tenant, one
+    /// `<address>.pem` per recipient (address in lower case). Those that a
+    /// tenant added in the admin UI come first.
     pub smime_certs_dir: Option<PathBuf>,
     pub portal: PortalConfig,
 }
