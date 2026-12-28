@@ -275,6 +275,8 @@ pub struct MessageLine {
     pub verdict: String,
     pub verdict_label: &'static str,
     pub reason: String,
+    /// The reason in words, when it is known.
+    pub why: &'static str,
     pub delivery: String,
     /// Condemned after it was delivered, and not taken out yet.
     pub exposed: bool,
@@ -332,6 +334,7 @@ pub fn message_line(row: MessageRow) -> MessageLine {
             row.subject
         },
         verdict: row.verdict,
+        why: currawong_policy::cause(&row.reason).unwrap_or_default(),
         reason: row.reason,
     }
 }
@@ -743,6 +746,7 @@ struct HeldLine {
     recipient: String,
     subject: String,
     reason: String,
+    why: &'static str,
     reasons: Vec<String>,
     tenant: String,
     outbound: bool,
@@ -780,6 +784,7 @@ fn held_line(state: &AppState, names: &Names, item: Item) -> HeldLine {
         queue: super::queue_label(&item.queue),
         sender: item.sender,
         recipient: item.recipient,
+        why: currawong_policy::cause(&item.reason).unwrap_or_default(),
         reason: item.reason,
         reasons: item.reasons,
         outcome,

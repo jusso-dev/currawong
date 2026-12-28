@@ -948,3 +948,34 @@ async fn ui_a_dry_run_shows_the_mail_it_would_have_acted_on() {
     let page = admin.get(&jo, edit).await;
     assert!(!page.body.contains("What it would have done"));
 }
+
+#[tokio::test]
+async fn ui_the_reason_of_a_verdict_is_given_in_words() {
+    let (admin, jo) = acme().await;
+    for (id, reason) in [("m1", "spam-quarantine"), ("m2", "our-own-policy")] {
+        let log = &admin.state.store.messages;
+        log.record(&currawong_store::NewMessage {
+            id: &currawong_core::MessageId(id.into()),
+            tenant_id: Some("acme"),
+            direction: currawong_core::Direction::Inbound,
+            mail_from: "a@outside.example",
+            recipients: &["sam@acme.example".to_string()],
+            subject: "Offer",
+            internet_message_id: "",
+            verdict: "quarantine",
+            reason,
+            monitor: false,
+            score: None,
+            received_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+        })
+        .unwrap();
+    }
+    let page = admin.get(&jo, "/messages/m1").await;
+    assert!(page.body.contains("It looks like spam."), "{}", page.body);
+    // For whoever looks after the policies.
+    assert!(page.body.contains("spam-quarantine"));
+    let page = admin.get(&jo, "/messages/m2").await;
+    assert!(page.body.contains("our-own-policy"), "{}", page.body);
+    let list = admin.get(&jo, "/messages").await;
+    assert!(list.body.contains("It looks like spam."), "{}", list.body);
+}

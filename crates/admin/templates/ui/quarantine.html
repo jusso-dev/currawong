@@ -18,7 +18,7 @@
 {% for row in rows %}<tr>
 <td class="when"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></td>
 <td class="people wrap">{{ row.sender }}{% if !own %}<span class="sub">to {{ row.recipient }}</span>{% endif %}</td>
-<td class="subject wrap"><a href="{{ row.href }}">{{ row.subject }}</a>{% if !own %}<span class="sub">{{ row.reason }}</span>{% endif %}</td>
+<td class="subject wrap"><a href="{{ row.href }}">{{ row.subject }}</a>{% if !own %}<span class="sub">{% if row.why.is_empty() %}{{ row.reason }}{% else %}{{ row.why }}{% endif %}</span>{% endif %}</td>
 {% if !own %}<td><span class="tag wait">{{ row.queue }}</span>{% if row.outbound %}<span class="sub">Outbound</span>{% endif %}</td>{% endif %}
 <td class="actions">{% if !row.held %}<span class="hint">{{ row.outcome }}</span>{% else if can_act %}{% if row.review %}<a class="button small" href="{{ row.href }}">Review<span class="hidden"> {{ row.subject }}</span></a>{% else %}<form method="post" action="{{ row.href }}/release"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="small" aria-label="Release {{ row.subject }}">Release</button></form>
 {% call p::ask(format!("{}/delete", row.href), ctx.csrf, "Delete", "small danger", "Delete this message? It cannot be recovered.", "Delete it") %}{% endcall %}{% endif %}{% endif %}</td>

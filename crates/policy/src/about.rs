@@ -1,4 +1,6 @@
 //! Policies in words, for people who decide whether they want one.
+#[cfg(test)]
+use crate::Action;
 use crate::{default_pack, Condition, Flow, Policy};
 
 /// What each policy of the default pack does. A test keeps this complete.
@@ -23,6 +25,42 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("url-rewrite-skipped", "Delivers incoming mail with links Currawong could not rewrite, with a header that says so."),
     ("url-rewrite-skipped-unauthenticated", "Adds a warning header to incoming mail with links Currawong could not rewrite, when DMARC does not vouch for the sender."),
 ];
+
+/// Why a message was held or refused, for each policy of the default pack that
+/// can do that, and for the built-in protections. Without numbers: somebody may
+/// have changed them.
+const CAUSES: &[(&str, &str)] = &[
+    ("malware", "A scanner found malware in it."),
+    ("scan-failed", "It could not be scanned, so it was held to be safe."),
+    ("scan-deferred", "It could not be scanned yet. It is tried again."),
+    ("sandbox_pending", "Its attachments are being tested in the sandbox."),
+    ("threat-intel-attachment", "A threat feed lists one of its attachments as malware."),
+    ("threat-intel-url", "A threat feed lists one of its links as dangerous."),
+    ("active-content", "An attachment can run code, such as a script or an Office macro."),
+    ("html-smuggling", "Its HTML builds a file in the browser, a way to get malware past scanners."),
+    ("dmarc-reject", "It failed DMARC, and the sender's domain asks for such mail to be rejected. The sender may be forged, or the mail was forwarded."),
+    ("dlp-tfn", "It has a number of tax file numbers in it."),
+    ("dlp-medicare", "It has a number of Medicare numbers in it."),
+    ("dlp-card", "It has a number of payment card numbers in it."),
+    ("dlp-driver-licence", "It has a number of driver licence numbers in it."),
+    ("dlp-incomplete", "It could not be searched completely for numbers such as tax file numbers, for example because a file is encrypted."),
+    ("bec-quarantine", "It looks like fraud, such as someone who pretends to be a colleague or a supplier."),
+    ("sender-other-tenant", "It shows an address of another tenant as its sender."),
+    ("spam-quarantine", "It looks like spam."),
+    ("url-rewrite-skipped-dmarc-fail", "It failed DMARC, and has links that could not be protected."),
+    ("pspf-secret", "It is marked SECRET or higher, which may not be sent by email here."),
+    ("pspf-protected-external", "It is marked PROTECTED, and the recipient is not on the list for that."),
+    ("pspf-invalid", "Its protective marking is not valid."),
+    ("pspf-mismatch", "Its protective markings do not agree with each other."),
+    ("pspf-required", "It has no protective marking."),
+];
+
+/// The reason of a verdict in words. `None` for a policy of somebody's own, and
+/// for a reason that is a sentence already.
+pub fn cause(reason: &str) -> Option<&'static str> {
+    let (_, text) = CAUSES.iter().find(|(id, _)| *id == reason)?;
+    Some(text)
+}
 
 /// What a policy does, if it is one of the default pack and was not changed.
 pub fn about(policy: &Policy) -> Option<&'static str> {
@@ -102,6 +140,23 @@ mod tests {
         assert!(about(&changed).is_some());
         changed.priority += 1;
         assert!(about(&changed).is_none());
+    }
+
+    #[test]
+    fn every_policy_that_stops_mail_has_a_cause() {
+        let pack = include_str!("../../../config/policies/government.toml");
+        let pack = crate::PolicySet::from_toml(pack).unwrap();
+        for policy in &pack.policies {
+            let stops = policy
+                .actions
+                .iter()
+                .any(|action| matches!(action, Action::Quarantine(_) | Action::Reject { .. }));
+            assert_eq!(cause(&policy.id).is_some(), stops, "{}", policy.id);
+        }
+        for rule in crate::FLOOR_RULES {
+            assert!(cause(rule).is_some(), "{rule}");
+        }
+        assert_eq!(cause("our-own-policy"), None);
     }
 
     #[test]

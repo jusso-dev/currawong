@@ -22,7 +22,7 @@
 <td class="when"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></td>
 <td class="people wrap">{{ row.sender }}<span class="sub">to {{ row.recipient }}</span></td>
 <td class="subject wrap"><a href="{{ row.href }}">{{ row.subject }}</a></td>
-<td><span class="tag {{ row.verdict }}">{{ row.verdict_label }}</span>{% if !row.reason.is_empty() %}<span class="sub wrap">{{ row.reason }}</span>{% endif %}</td>
+<td><span class="tag {{ row.verdict }}">{{ row.verdict_label }}</span>{% if !row.reason.is_empty() %}<span class="sub wrap">{% if row.why.is_empty() %}{{ row.reason }}{% else %}{{ row.why }}{% endif %}</span>{% endif %}</td>
 <td>{% if row.exposed %}<span class="tag bad">{{ row.delivery }}</span>{% else %}{{ row.delivery }}{% endif %}</td>
 </tr>
 {% endfor %}</tbody></table></div>

@@ -8,7 +8,7 @@ pub mod model;
 pub mod signals;
 pub mod store;
 
-pub use about::about;
+pub use about::{about, cause};
 pub use eval::{
     evaluate, evaluate_message, evaluate_signals, Context, Decision, Matched, MessageDecision,
 };
