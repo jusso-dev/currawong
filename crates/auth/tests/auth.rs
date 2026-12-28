@@ -644,3 +644,41 @@ body\r\n";
     assert_eq!(temp.dmarc.result, "temperror", "{}", temp.header);
     assert!(!temp.dmarc.detail.is_empty());
 }
+
+#[test]
+fn new_keys_get_names_of_their_own_and_wait_one_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (database, kek) = (dir.path().join("dkim.sqlite"), dir.path().join("dkim.kek"));
+    let store = KeyStore::open(&database, &kek).unwrap();
+    let make = |tenant: &str| {
+        let key = generate(tenant, "a.example", "x", "ed25519").unwrap();
+        store.insert_new(key, "cw202612").unwrap()
+    };
+    let first = make("acme").unwrap();
+    assert_eq!(first.selector, "cw202612");
+    assert!(make("acme").is_none());
+    store.activate(&first.id, 1).unwrap();
+    // Long retired, and its name is still taken.
+    store.retire(&first.id, 2).unwrap();
+    let second = make("acme").unwrap();
+    assert_eq!(second.selector, "cw202612b");
+    assert_eq!(make("globex").unwrap().selector, "cw202612c");
+    store.activate(&second.id, 3).unwrap();
+    assert_eq!(store.signing_keys("acme", "a.example", 4).unwrap().len(), 1);
+    store.retire_all("acme", Some("A.example."), 5).unwrap();
+    assert!(store
+        .signing_keys("acme", "a.example", 6)
+        .unwrap()
+        .is_empty());
+    let other = store.find("globex", "a.example", "cw202612c").unwrap();
+    assert_eq!(other.unwrap().state(), "pending");
+}
+
+#[test]
+fn a_store_whose_key_cannot_be_made_leaves_no_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("dkim.sqlite");
+    std::fs::write(dir.path().join("file"), b"").unwrap();
+    assert!(KeyStore::open(&database, &dir.path().join("file/dkim.kek")).is_err());
+    assert!(!database.exists());
+}

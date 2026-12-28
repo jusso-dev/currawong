@@ -378,3 +378,45 @@ async fn dkim_cli_activates_only_published_keys() {
         "{records}"
     );
 }
+
+/// The gateway was started before there was a key. The first one counts as
+/// soon as it is active, and not while it waits for its DNS record.
+#[tokio::test]
+async fn the_first_key_signs_without_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path());
+    let store = KeyStore::open(&cfg.dkim.database, &cfg.dkim.kek_path).unwrap();
+    let pipeline = Pipeline::new(Arc::new(cfg), checker()).with_keys(store);
+    let env = envelope("user@example.test", Direction::Outbound);
+    let none = pipeline.dkim_headers(&env, &message()).await.unwrap();
+    assert!(none.is_empty());
+
+    let keys = pipeline.keys.clone().unwrap();
+    let key = generate("local", "example.test", "cw202612", "rsa").unwrap();
+    keys.insert(&key).unwrap();
+    let waits = pipeline.dkim_headers(&env, &message()).await.unwrap();
+    assert!(waits.is_empty());
+    keys.activate(&key.id, 1).unwrap();
+    let signed = pipeline.dkim_headers(&env, &message()).await.unwrap();
+    assert!(signed[0].contains("s=cw202612"), "{signed:?}");
+}
+
+/// A tenant that had a domain before must not sign as whoever has it now.
+#[tokio::test]
+async fn a_key_left_behind_does_not_sign_for_the_new_owner_of_the_domain() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    let store = KeyStore::open(&cfg.dkim.database, &cfg.dkim.kek_path).unwrap();
+    store
+        .insert(&active("local", "example.test", "s1", "rsa"))
+        .unwrap();
+    cfg.relay.tenants = vec![currawong_core::config::TenantConfig {
+        id: "other".into(),
+        domains: vec!["example.test".into()],
+        ..Default::default()
+    }];
+    let pipeline = Pipeline::new(Arc::new(cfg), checker()).with_keys(store);
+    let env = envelope("user@elsewhere.test", Direction::Outbound);
+    let signed = pipeline.dkim_headers(&env, &message()).await.unwrap();
+    assert!(signed.is_empty(), "{signed:?}");
+}

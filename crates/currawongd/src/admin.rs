@@ -7,7 +7,7 @@ use currawong_admin::{
     server::{self, Acceptor},
     state::{AppState, FeedImport, Parts, SendingCheck, SigningKey, TxtLookup},
 };
-use currawong_auth::{AuthChecker, KeyStore};
+use currawong_auth::{generate, now_secs, AuthChecker, KeyStore, StoredKey, RETIRED_PUBLISH_SECS};
 use currawong_core::config::Config;
 use currawong_dlp::encrypt::PortalStore;
 use currawong_integrations::{directory_sync::DirectorySync, remediation::Remediator};
@@ -45,13 +45,45 @@ impl TxtLookup for Txt {
     }
 }
 
-/// Looks at a domain as other mail servers do.
+/// Looks at a domain as other mail servers do, and keeps its signing keys.
 struct Sending {
     dns: HickoryDns,
     auth: AuthChecker,
-    cfg: Arc<Config>,
-    /// The key store was there when the gateway started, so it signs.
-    signs: bool,
+    /// The store that mail is signed from: it forgets what it had in memory
+    /// when a key changes. `None` when this gateway does not sign.
+    keys: Option<Arc<KeyStore>>,
+}
+
+fn signing_key(key: &StoredKey, published: Result<bool, String>) -> SigningKey {
+    let until = |retired: u64| (retired + RETIRED_PUBLISH_SECS) as i64;
+    SigningKey {
+        published,
+        selector: key.selector.clone(),
+        name: key.dns_name(),
+        value: key.public_txt.clone(),
+        state: key.state().into(),
+        until: key.retired_at.map(until),
+    }
+}
+
+impl Sending {
+    async fn with_keys<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&KeyStore) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let keys = self.keys.clone().ok_or("this gateway does not sign")?;
+        tokio::task::spawn_blocking(move || work(&keys))
+            .await
+            .map_err(|err| err.to_string())?
+    }
+
+    async fn published(&self, key: &StoredKey) -> Result<bool, String> {
+        match self.dns.lookup_txt(&key.dns_name()).await {
+            Err(err) => Err(err.to_string()),
+            Ok(found) if found.is_empty() => Ok(false),
+            Ok(_) => self.auth.dkim_record_published(key).await,
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -66,41 +98,78 @@ impl SendingCheck for Sending {
         Ok(self.auth.spf(domain, ip).await)
     }
 
-    async fn signing_keys(&self, tenant: &str, domain: &str) -> Result<Vec<SigningKey>, String> {
-        let dkim = self.cfg.dkim.clone();
-        if !dkim.sign_outbound || !dkim.database.exists() {
+    fn signs(&self) -> bool {
+        self.keys.is_some()
+    }
+
+    async fn signing_keys(
+        &self,
+        tenant: &str,
+        domain: &str,
+        look: bool,
+    ) -> Result<Vec<SigningKey>, String> {
+        if !self.signs() {
             return Ok(Vec::new());
         }
         let (tenant, domain) = (tenant.to_string(), domain.to_string());
-        let found = tokio::task::spawn_blocking(move || {
-            // Opened anew: it may have been made since the gateway started.
-            KeyStore::open(&dkim.database, &dkim.kek_path)?.publishable_keys(
-                &tenant,
-                &domain,
-                currawong_auth::now_secs(),
-            )
-        })
-        .await
-        .map_err(|err| err.to_string())??;
+        let found = self
+            .with_keys(move |keys| keys.publishable_keys(&tenant, &domain, now_secs()))
+            .await?;
         let mut all = Vec::new();
         for key in found {
-            let published = match self.dns.lookup_txt(&key.dns_name()).await {
-                Err(err) => Err(err.to_string()),
-                Ok(found) if found.is_empty() => Ok(false),
-                Ok(_) => self.auth.dkim_record_published(&key).await,
+            let published = match key.state() {
+                "active" => self.published(&key).await,
+                "pending" if look => self.published(&key).await,
+                _ => Ok(false),
             };
-            let state = match key.state() {
-                "active" if !self.signs => "unused",
-                state => state,
-            };
-            all.push(SigningKey {
-                name: key.dns_name(),
-                value: key.public_txt.clone(),
-                state: state.into(),
-                published,
-            });
+            all.push(signing_key(&key, published));
         }
         Ok(all)
+    }
+
+    async fn make_key(
+        &self,
+        tenant: &str,
+        domain: &str,
+        month: &str,
+    ) -> Result<Option<SigningKey>, String> {
+        let (tenant, domain) = (tenant.to_string(), domain.to_string());
+        let month = month.to_string();
+        let made = self.with_keys(move |keys| {
+            // RSA: not every receiver can check Ed25519.
+            keys.insert_new(generate(&tenant, &domain, &month, "rsa")?, &month)
+        });
+        Ok(made.await?.map(|key| signing_key(&key, Ok(false))))
+    }
+
+    async fn retire_keys(&self, tenant: &str, domain: Option<&str>) -> Result<(), String> {
+        if !self.signs() {
+            return Ok(());
+        }
+        let (tenant, domain) = (tenant.to_string(), domain.map(str::to_string));
+        self.with_keys(move |keys| keys.retire_all(&tenant, domain.as_deref(), now_secs()))
+            .await
+    }
+
+    async fn activate_key(
+        &self,
+        tenant: &str,
+        domain: &str,
+        selector: &str,
+    ) -> Result<bool, String> {
+        let (tenant, domain, selector) =
+            (tenant.to_string(), domain.to_string(), selector.to_string());
+        let key = self
+            .with_keys(move |keys| keys.find(&tenant, &domain, &selector))
+            .await?
+            .filter(|key| key.state() == "pending")
+            .ok_or("no such key waits")?;
+        if !self.published(&key).await? {
+            return Ok(false);
+        }
+        self.with_keys(move |keys| keys.activate(&key.id, now_secs()))
+            .await?;
+        Ok(true)
     }
 }
 
@@ -119,8 +188,8 @@ pub struct AdminParts {
     pub feeds: Option<Arc<ThreatIntel>>,
     /// The store the portal itself uses: changes to a record take its lock.
     pub portal: Option<Arc<PortalStore>>,
-    /// The DKIM keys were there at the start.
-    pub signs: bool,
+    /// `None` when outgoing mail is not signed here.
+    pub keys: Option<Arc<KeyStore>>,
 }
 
 /// Bind `admin.listen` and serve until shutdown. Does nothing when
@@ -153,8 +222,7 @@ pub async fn start(parts: AdminParts, shutdown: CancellationToken) -> Result<(),
         sending: Some(Arc::new(Sending {
             dns: HickoryDns::system().map_err(|err| err.to_string())?,
             auth: AuthChecker::new(&parts_cfg.auth.authserv_id)?,
-            cfg: parts_cfg,
-            signs: parts.signs,
+            keys: parts.keys,
         })),
         route_check: Some(Arc::new(probers)),
     })?;

@@ -19,7 +19,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const RETIRED_PUBLISH_SECS: u64 = 7 * 24 * 60 * 60;
+pub const RETIRED_PUBLISH_SECS: u64 = 7 * 24 * 60 * 60;
 /// Decrypted signing keys are reused this long. Another process (the CLI)
 /// activating a key is seen within this window.
 const SIGNING_CACHE: Duration = Duration::from_secs(60);
@@ -133,6 +133,11 @@ impl KeyStore {
     /// Opens the store. A missing key-encryption key is only created when
     /// the store holds no keys; otherwise every key would be undecryptable.
     pub fn open(database: &Path, kek_path: &Path) -> Result<Self, String> {
+        // First, so that a key that cannot be made does not leave an empty
+        // database behind, which then looks like one in use.
+        if !database.exists() {
+            load_kek(kek_path, false)?;
+        }
         if let Some(parent) = database.parent() {
             fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
@@ -168,6 +173,68 @@ impl KeyStore {
     pub fn insert(&self, key: &StoredKey) -> Result<(), String> {
         self.invalidate();
         self.with_conn(|conn| insert_row(conn, &self.kek, key))
+    }
+
+    /// Store `key` as a new one, named after `month` with a letter behind it
+    /// when that is taken: a selector is used once for a domain, whoever has
+    /// it. `None` when the tenant has a key that waits already.
+    pub fn insert_new(&self, mut key: StoredKey, month: &str) -> Result<Option<StoredKey>, String> {
+        self.invalidate();
+        self.with_conn(|conn| {
+            let text = |err: rusqlite::Error| err.to_string();
+            conn.busy_timeout(Duration::from_secs(5)).map_err(text)?;
+            conn.execute_batch("BEGIN IMMEDIATE").map_err(text)?;
+            let tx = Rollback(conn);
+            let waits: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM dkim_keys WHERE tenant_id = ?1 AND domain = ?2
+                        AND active = 0 AND retired_at IS NULL)",
+                    params![key.tenant_id, key.domain],
+                    |row| row.get(0),
+                )
+                .map_err(text)?;
+            if waits {
+                return Ok(None);
+            }
+            let taken: Vec<String> = conn
+                .prepare("SELECT selector FROM dkim_keys WHERE domain = ?1")
+                .and_then(|mut stmt| {
+                    stmt.query_map(params![key.domain], |row| row.get(0))?
+                        .collect()
+                })
+                .map_err(text)?;
+            key.selector = std::iter::once(month.to_string())
+                .chain(('b'..='z').map(|letter| format!("{month}{letter}")))
+                .find(|name| !taken.contains(name))
+                .ok_or("too many keys were made for this domain this month")?;
+            key.id = format!("{}:{}:{}", key.tenant_id, key.domain, key.selector);
+            insert_row(conn, &self.kek, &key)?;
+            conn.execute_batch("COMMIT").map_err(text)?;
+            std::mem::forget(tx);
+            Ok(Some(key))
+        })
+    }
+
+    /// Sign no more for `domain`, or with `None` for any domain, as this
+    /// tenant. Mail on its way can still be checked for as long as DNS has the
+    /// records.
+    pub fn retire_all(
+        &self,
+        tenant_id: &str,
+        domain: Option<&str>,
+        now: u64,
+    ) -> Result<(), String> {
+        self.invalidate();
+        let domain = domain.map(|domain| domain.trim_end_matches('.').to_ascii_lowercase());
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE dkim_keys SET active = 0, retired_at = ?3
+                 WHERE tenant_id = ?1 AND (?2 IS NULL OR domain = ?2) AND retired_at IS NULL",
+                params![tenant_id, domain, now as i64],
+            )
+            .map_err(|err| err.to_string())?;
+            Ok(())
+        })
     }
 
     /// Makes a pending key active and retires the active keys of the same
@@ -227,8 +294,19 @@ impl KeyStore {
                 return Ok(keys.clone());
             }
         }
-        let keys: Vec<StoredKey> = self
-            .list(tenant_id, &domain)?
+        let listed = match self.list(tenant_id, &domain) {
+            Ok(listed) => listed,
+            Err(err) => {
+                // Better the keys of a minute ago than mail that waits.
+                let cache = self.signing.lock().expect("key cache");
+                let Some((_, keys)) = cache.get(&cache_key) else {
+                    return Err(err);
+                };
+                tracing::error!(%err, "DKIM keys not read, using those from before");
+                return Ok(keys.clone());
+            }
+        };
+        let keys: Vec<StoredKey> = listed
             .into_iter()
             .filter(|key| key.state() == "active")
             .collect();
@@ -316,6 +394,15 @@ impl KeyStore {
     fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
         let conn = Connection::open(&self.path).map_err(|err| err.to_string())?;
         f(&conn)
+    }
+}
+
+/// Ends the transaction it was made in, unless that was committed.
+struct Rollback<'a>(&'a Connection);
+
+impl Drop for Rollback<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.execute_batch("ROLLBACK");
     }
 }
 

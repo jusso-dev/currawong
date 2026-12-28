@@ -692,3 +692,100 @@ async fn ui_dns_records_are_checked_and_explained() {
     let hidden = admin.get(&pat, path).await;
     assert_eq!(hidden.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn ui_a_signing_key_is_made_published_and_used() {
+    let (admin, jo) = acme().await;
+    let auditor = admin.browser(admin.user("ann@acme.example", Role::Auditor, Some("acme")));
+    let page = admin.get(&jo, "/domains/acme.example/records").await;
+    assert!(page.body.contains("Make a signing key"), "{}", page.body);
+    let page = admin.get(&auditor, "/domains/acme.example/records").await;
+    assert!(!page.body.contains("Make a signing key"));
+    let refused = admin.post(&auditor, "/domains/acme.example/dkim", "").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+    let made = admin
+        .post(&jo, "/domains/acme.example/dkim", "tenant=acme")
+        .await;
+    assert_eq!(
+        made.location(),
+        "/domains/acme.example/records?tenant=acme&done=key#records"
+    );
+    let page = admin
+        .get(&jo, "/domains/acme.example/records?done=key")
+        .await;
+    let selector = admin.checks.keys.lock().unwrap()[0].selector.clone();
+    assert!(page
+        .body
+        .contains(&format!("{selector}._domainkey.acme.example")));
+    assert!(page.body.contains("v=DKIM1; p=acme"));
+    assert!(page.body.contains("Sign with this key"));
+    // One at a time, and never before DNS has it.
+    let second = admin.post(&jo, "/domains/acme.example/dkim", "").await;
+    assert!(
+        second.body.contains("here is a new key already"),
+        "{}",
+        second.body
+    );
+    let path = format!("/domains/acme.example/dkim/{selector}/activate");
+    let early = admin.post(&jo, &path, "").await;
+    assert_eq!(early.status, StatusCode::CONFLICT);
+    assert!(early.body.contains("DNS does not have"), "{}", early.body);
+    assert_eq!(admin.checks.keys.lock().unwrap()[0].state, "pending");
+
+    *admin.checks.published.lock().unwrap() = true;
+    let api = format!("/api/v1/domains/acme.example/dkim/{selector}/activate");
+    let missing = api.replace(&selector, "other");
+    let missing = admin.call(Some(&jo), Method::POST, &missing, "").await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    let done = admin.call(Some(&jo), Method::POST, &api, "").await;
+    assert_eq!(done.status, StatusCode::NO_CONTENT, "{}", done.body);
+    let page = admin.get(&jo, "/domains/acme.example/records").await;
+    assert!(page.body.contains("Make a new key"), "{}", page.body);
+    let next = admin
+        .call(
+            Some(&jo),
+            Method::POST,
+            "/api/v1/domains/acme.example/dkim",
+            "",
+        )
+        .await;
+    assert_eq!(next.status, StatusCode::CREATED, "{}", next.body);
+    assert_ne!(next.json()["selector"], selector.as_str());
+    let gone = admin.post(&jo, "/domains/acme.example/remove", "").await;
+    assert_eq!(gone.status, StatusCode::SEE_OTHER, "{}", gone.body);
+    let left = admin.checks.keys.lock().unwrap().clone();
+    assert!(left.iter().all(|key| key.state == "retired"), "{left:?}");
+    let log = admin
+        .state
+        .store
+        .audit
+        .list(&Scope::All, &Default::default());
+    let actions: Vec<_> = log
+        .unwrap()
+        .into_iter()
+        .map(|row| row.entry.action)
+        .collect();
+    for action in ["dkim.create", "dkim.activate"] {
+        assert!(actions.iter().any(|a| a == action), "{actions:?}");
+    }
+}
+
+#[tokio::test]
+async fn ui_no_key_is_made_for_a_domain_that_is_not_proved() {
+    let (admin, jo) = acme().await;
+    let tenants = &admin.state.store.tenants;
+    tenants.add_domain("acme", "new.example").unwrap();
+    let page = admin.get(&jo, "/domains/new.example/records").await;
+    assert!(!page.body.contains("Make a signing key"), "{}", page.body);
+    let refused = admin
+        .call(
+            Some(&jo),
+            Method::POST,
+            "/api/v1/domains/new.example/dkim",
+            "",
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(admin.checks.keys.lock().unwrap().is_empty());
+}

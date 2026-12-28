@@ -103,7 +103,7 @@ impl Modify for OperationIds {
         policies::list, policies::get, policies::put, policies::delete, policies::export,
         policies::import,
         domains::list, domains::create, domains::get, domains::delete, domains::verify,
-        domains::set_route, records::get, domains::activate, domains::deactivate,
+        domains::set_route, records::get, records::create_key, records::activate_key, domains::activate, domains::deactivate,
         setup::get, setup::check_now, setup::check_pasted, setup::journal,
         users::list, users::create, users::get, users::update, users::delete, users::reset,
         smtp_logins::list, smtp_logins::create, smtp_logins::reset, smtp_logins::delete,

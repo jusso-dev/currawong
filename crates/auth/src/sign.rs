@@ -68,17 +68,21 @@ pub fn sign_message(raw: &[u8], key: &StoredKey) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The domain in the From header, which is the one that is signed for.
+pub fn from_domain(raw: &[u8]) -> Result<Option<String>, String> {
+    let message = AuthenticatedMessage::parse(raw).ok_or("outbound message did not parse")?;
+    Ok(message
+        .from
+        .first()
+        .and_then(|from| from.rsplit_once('@'))
+        .map(|(_, domain)| domain.to_ascii_lowercase()))
+}
+
 /// DKIM-Signature headers for an outbound message, signed with every active
 /// key `tenant_id` holds for the RFC 5322 From domain. Empty when the tenant
 /// has no key for that domain.
 pub fn sign_outbound(store: &KeyStore, raw: &[u8], tenant_id: &str) -> Result<String, String> {
-    let message = AuthenticatedMessage::parse(raw).ok_or("outbound message did not parse")?;
-    let Some(domain) = message
-        .from
-        .first()
-        .and_then(|from| from.rsplit_once('@'))
-        .map(|(_, domain)| domain.to_ascii_lowercase())
-    else {
+    let Some(domain) = from_domain(raw)? else {
         return Ok(String::new());
     };
     let keys = store.signing_keys(tenant_id, &domain, now_secs())?;

@@ -55,6 +55,8 @@ pub fn table() -> Vec<Route> {
         post "/domains/{domain}/verify" DomainsWrite manage::verify_domain;
         post "/domains/{domain}/route" DomainsWrite manage::route_domain;
         get "/domains/{domain}/records" DomainsRead manage::records;
+        post "/domains/{domain}/dkim" DomainsWrite manage::make_key;
+        post "/domains/{domain}/dkim/{selector}/activate" DomainsWrite manage::activate_key;
         get "/domains/{domain}/setup" DomainsRead setup::connectors;
         post "/domains/{domain}/check" DomainsWrite setup::check;
         post "/domains/{domain}/bypass" DomainsWrite setup::bypass;
@@ -187,6 +189,8 @@ impl Ctx {
                 "routed" => "Mail server saved. Activate the domain to start accepting mail.",
                 "active" => "The domain is active and accepts mail.",
                 "inactive" => "The domain no longer accepts mail.",
+                "key" => "Signing key made. Publish its record, then sign with it.",
+                "signing" => "This domain's mail is signed with the new key from now on.",
                 "password" => "Password changed. Other sessions were signed out.",
                 "revoked" => "Token revoked.",
                 "sealed" => "Secret saved. It is used from the next request.",
@@ -370,6 +374,8 @@ pub fn action_text(action: &str) -> String {
         "mailbox.secret" => "entered the mailbox secret for".into(),
         "user.password" => "changed the password of".into(),
         "user.reset" => "reset the sign-in of".into(),
+        "dkim.create" => "made a signing key for".into(),
+        "dkim.activate" => "started to sign mail of".into(),
         "portal.withdraw" => "withdrew the secure message".into(),
         "portal.unlock" => "unlocked the secure message for".into(),
         "smtp_login.create" => "added the SMTP login".into(),

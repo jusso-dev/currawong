@@ -160,6 +160,8 @@ pub async fn erase(state: &AppState, actor: &Actor, id: &str) -> Result<(), ApiE
             })
             .await?;
     }
+    // First: its domains may be somebody else's next.
+    super::domains::stop_signing(state, id, None).await?;
     let work = {
         let id = id.to_string();
         state.run(move |s| {

@@ -67,6 +67,8 @@ pub struct Pipeline {
     room: Semaphore,
     /// Ids being worked on, so that nobody else starts on them.
     in_hand: Mutex<HashSet<String>>,
+    /// Domains whose mail goes out without a signature of ours, once logged.
+    unsigned: Mutex<HashSet<String>>,
     /// Click-time link protection for delivered inbound mail.
     pub url_rewriter: Option<Arc<UrlRewriter>>,
     /// Spam and lookalike scoring. `None` when `classify.enabled` is off or
@@ -97,6 +99,9 @@ fn room_kib(cfg: &Config) -> u32 {
         .unwrap_or(u32::MAX)
         .min(1 << 28)
 }
+
+/// Sender domains remembered for the log.
+const MAX_TOLD: usize = 1000;
 
 /// Lets go of the message when dropped.
 pub(crate) struct Claim<'a>(&'a Pipeline, String);
@@ -161,6 +166,7 @@ impl Pipeline {
             slots: Semaphore::new(slots),
             room: Semaphore::new(room as usize),
             in_hand: Mutex::default(),
+            unsigned: Mutex::default(),
             url_rewriter: None,
             checks: None,
             classifier,
@@ -307,13 +313,26 @@ impl Pipeline {
             return Ok(Vec::new());
         };
         let (keys, tenant_id, owned) = (Arc::clone(keys), tenant.clone(), raw.to_vec());
-        let signed = tokio::task::spawn_blocking(move || {
-            currawong_auth::sign_outbound(&keys, &owned, &tenant_id)
+        let cfg = Arc::clone(&self.cfg);
+        let (domain, signed) = tokio::task::spawn_blocking(move || {
+            let domain = currawong_auth::from_domain(&owned)?.unwrap_or_default();
+            // The domain may be another tenant's by now, and a key may be left
+            // from before.
+            let owner = cfg.live().owner(&domain);
+            if owner.is_some_and(|owner| owner != tenant_id) {
+                return Ok((domain, String::new()));
+            }
+            let signed = currawong_auth::sign_outbound(&keys, &owned, &tenant_id)?;
+            Ok::<_, String>((domain, signed))
         })
         .await
         .map_err(|err| err.to_string())??;
         if signed.is_empty() {
-            tracing::warn!(id = %env.id, %tenant, "no active DKIM key for sender domain");
+            // Once: many gateways leave signing to the mail platform.
+            let mut told = self.unsigned.lock().unwrap_or_else(|e| e.into_inner());
+            if told.len() < MAX_TOLD && told.insert(domain.clone()) {
+                tracing::info!(%domain, %tenant, "no active DKIM key, mail from this domain is not signed here");
+            }
             return Ok(Vec::new());
         }
         Ok(vec![signed])

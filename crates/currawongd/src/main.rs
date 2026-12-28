@@ -377,12 +377,16 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             .await
             .map_err(|err| format!("parser worker self-test failed: {err}"))?;
     }
-    // Keys exist once `currawongd dkim generate` has run; until then nothing is signed.
-    if (cfg.dkim.sign_outbound || cfg.dkim.seal_arc) && cfg.dkim.database.exists() {
-        let keys = currawong_auth::KeyStore::open(&cfg.dkim.database, &cfg.dkim.kek_path)?;
-        pipeline = pipeline.with_keys(keys);
-    } else if cfg.dkim.sign_outbound || cfg.dkim.seal_arc {
-        tracing::warn!(database = %cfg.dkim.database.display(), "no DKIM key store; outbound mail is not signed");
+    // Opened though there may be no key yet: the first is then used as soon as
+    // it is active.
+    if cfg.dkim.sign_outbound || cfg.dkim.seal_arc {
+        let there = cfg.dkim.database.exists();
+        match currawong_auth::KeyStore::open(&cfg.dkim.database, &cfg.dkim.kek_path) {
+            Ok(keys) => pipeline = pipeline.with_keys(keys),
+            Err(err) if there => return Err(err),
+            // Never needed here so far, so no reason to turn mail away.
+            Err(err) => tracing::warn!(%err, "no DKIM key store; outbound mail is not signed"),
+        }
     }
     let brands = Brands::new(state.branding.clone());
     // Work that shutdown lets finish, for up to `BACKGROUND_DRAIN`.
@@ -489,7 +493,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             exchange: board,
             feeds: intel.clone(),
             portal: pipeline.portal.clone(),
-            signs: pipeline.keys.is_some(),
+            keys: pipeline.keys.clone().filter(|_| cfg.dkim.sign_outbound),
         },
         shutdown.clone(),
     )

@@ -10,6 +10,7 @@ use crate::{
 };
 use axum::{
     extract::{Path, Query, State},
+    http::StatusCode,
     Json,
 };
 use futures::future::join_all;
@@ -32,6 +33,10 @@ pub struct Record {
     pub found: Vec<String>,
     /// A record to publish: its name and value.
     pub publish: Option<Publish>,
+    /// What to know when you publish it.
+    pub notes: Vec<String>,
+    /// DKIM only: the key that waits to be activated.
+    pub selector: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -53,6 +58,8 @@ fn record(kind: &str, state: &str, text: impl Into<String>, found: Vec<String>) 
         text: text.into(),
         found,
         publish: None,
+        notes: Vec::new(),
+        selector: None,
     }
 }
 
@@ -249,7 +256,12 @@ fn spf(
     record("SPF", "attention", text, records).publish("TXT", domain, value)
 }
 
-fn dkim(found: Result<Vec<SigningKey>, String>) -> Record {
+fn dkim(signs: bool, found: Result<Vec<SigningKey>, String>) -> Record {
+    if !signs {
+        let text = "This gateway does not sign outgoing mail. That is fine if your mail platform \
+                    does. Whoever runs this gateway can turn it on with dkim.sign_outbound.";
+        return record("DKIM", "attention", text, Vec::new());
+    }
     let keys = match found {
         Ok(keys) => keys,
         Err(err) => return unknown("DKIM", &err),
@@ -258,48 +270,81 @@ fn dkim(found: Result<Vec<SigningKey>, String>) -> Record {
         keys.iter().filter(|key| key.state == state).collect()
     };
     let (active, pending) = (names("active"), names("pending"));
-    for key in &active {
-        match &key.published {
-            Ok(true) => {}
-            Ok(false) => {
-                let text = "Currawong signs this domain's mail, but DNS does not have the key, so \
-                            other servers see a broken signature.";
-                return record("DKIM", "bad", text, Vec::new())
-                    .publish("TXT", &key.name, &key.value);
-            }
-            Err(err) => return unknown("DKIM", err),
-        }
+    let broken = active.iter().find(|key| key.published == Ok(false));
+    let ready = pending.iter().find(|key| key.published == Ok(true));
+    if let (Some(_), Some(new)) = (broken, ready) {
+        let text = "DNS no longer has the key that signs now, but it has the new one. Sign with \
+                    the new key now.";
+        return key_record("bad", text, new, true);
     }
-    if !names("unused").is_empty() {
-        let text = "This domain's key is active, but Currawong was started before there was one. \
-                    Whoever runs this gateway has to restart it once.";
-        return record("DKIM", "attention", text, Vec::new());
+    if let Some(key) = broken {
+        let text = "Currawong signs this domain's mail, but DNS does not have the key, so other \
+                    servers see a broken signature. Publish it again.";
+        return key_record("bad", text, key, false);
     }
-    if let Some(key) = pending.first() {
-        let text = match key.published {
-            Ok(true) => {
-                "The new key is in DNS. Whoever runs this gateway can activate it now with \
-                 \"currawongd dkim activate\"."
+    if let Some(key) = ready.or(pending.last()) {
+        let text = match (&key.published, active.is_empty()) {
+            (Ok(true), _) => "The new key is in DNS. Sign with it now.",
+            (_, true) => "Publish this key, then sign with it. Nothing is signed until then.",
+            (_, false) => {
+                "Publish this new key, then sign with it. Until then, mail is signed with the \
+                 current key."
             }
-            _ => "Publish this key. Whoever runs this gateway then activates it.",
         };
-        let new = record("DKIM", "attention", text, Vec::new());
-        return new.publish("TXT", &key.name, &key.value);
+        return key_record("attention", text, key, true);
+    }
+    if let Some(Err(err)) = active
+        .iter()
+        .map(|key| &key.published)
+        .find(|found| found.is_err())
+    {
+        return unknown("DKIM", err);
     }
     if active.is_empty() {
         let text =
             "Currawong does not sign this domain's mail. That is fine if your mail platform \
-                    does. If not, whoever runs this gateway can make a key with \
-                    \"currawongd dkim generate\".";
+                    does. If not, make a signing key.";
         return record("DKIM", "attention", text, Vec::new());
     }
-    let found = active.iter().map(|key| key.name.clone()).collect();
-    record(
+    let found: Vec<String> = active.iter().map(|key| key.name.clone()).collect();
+    let mut good = record(
         "DKIM",
         "good",
         "Currawong signs this domain's mail, and DNS has the key.",
         found,
-    )
+    );
+    for key in names("retired") {
+        let day = key
+            .until
+            .and_then(|until| time::OffsetDateTime::from_unix_timestamp(until).ok())
+            .map(|until| format!("{} {} {}", until.day(), until.month(), until.year()));
+        if let Some(day) = day {
+            let name = &key.name;
+            let note =
+                format!("Keep {name} in DNS until {day}: mail on its way was signed with it.");
+            good.notes.push(note);
+        }
+    }
+    good
+}
+
+/// What to publish for `key`, and how when a DNS host is particular.
+fn key_record(state: &str, text: &str, key: &SigningKey, waits: bool) -> Record {
+    let mut new = record("DKIM", state, text, Vec::new()).publish("TXT", &key.name, &key.value);
+    new.selector = waits.then(|| key.selector.clone());
+    if key.published != Ok(true) {
+        new.notes = vec![
+            format!(
+                "Some DNS hosts add the domain to the name themselves. Then enter only \
+                 {}._domainkey.",
+                key.selector
+            ),
+            "The value is longer than 255 characters. If your DNS host refuses it, split it into \
+             two quoted strings in the same record."
+                .into(),
+        ];
+    }
+    new
 }
 
 fn tag(record: &str, name: &str) -> Option<String> {
@@ -400,11 +445,15 @@ async fn within<T>(asked: impl Future<Output = Result<T, String>>) -> Result<T, 
     }
 }
 
+/// `look` for a signing key that waits: see [`SendingCheck::signing_keys`].
+///
+/// [`SendingCheck::signing_keys`]: crate::state::SendingCheck::signing_keys
 pub async fn check(
     state: &AppState,
     actor: &Actor,
     at: &Tenant,
     domain: &str,
+    look: bool,
 ) -> Result<Vec<Record>, ApiError> {
     let info = domains::one(state, actor, at, domain).await?;
     let domain = info.domain.as_str();
@@ -425,7 +474,7 @@ pub async fn check(
         within(state.dns.txt(domain)),
         allowed,
         within(sending.spf(domain, STRANGER)),
-        within(sending.signing_keys(tenant, domain)),
+        within(sending.signing_keys(tenant, domain, look)),
         find_dmarc(state, domain)
     );
     let here = Here {
@@ -437,13 +486,116 @@ pub async fn check(
     Ok(vec![
         mx(here, hosts),
         spf(domain, texts, &allowed, stranger),
-        dkim(keys),
+        dkim(sending.signs(), keys),
         dmarc(domain, &dmarc_at, policy),
     ])
 }
 
 /// Kept for documentation (RFC 5737), so no mail comes from it.
 const STRANGER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
+/// The tenant whose keys sign for `domain`, and the domain as it is stored.
+/// Only for a domain that is the tenant's beyond doubt.
+async fn signer(
+    state: &AppState,
+    actor: &Actor,
+    at: &Tenant,
+    domain: &str,
+) -> Result<(String, String), ApiError> {
+    if !state
+        .sending
+        .as_ref()
+        .is_some_and(|sending| sending.signs())
+    {
+        return Err(ApiError::Conflict(
+            "this gateway does not sign outgoing mail: dkim.sign_outbound is off".into(),
+        ));
+    }
+    let info = domains::one(state, actor, at, domain).await?;
+    let proved = info.source == "file" || info.verified_at.is_some();
+    match info.tenant_id {
+        Some(tenant) if proved => Ok((tenant, info.domain)),
+        Some(_) => Err(ApiError::Conflict(
+            "prove that you own the domain first".into(),
+        )),
+        None => Err(ApiError::Conflict(
+            "the domain belongs to no tenant, and mail is signed for tenants".into(),
+        )),
+    }
+}
+
+pub async fn make_key(
+    state: &AppState,
+    actor: &Actor,
+    at: &Tenant,
+    domain: &str,
+) -> Result<SigningKey, ApiError> {
+    let (tenant, domain) = signer(state, actor, at, domain).await?;
+    let sending = state.sending.as_ref().ok_or(ApiError::NotFound)?;
+    // `cw202612`, so that DNS shows how old a key is.
+    let now = time::OffsetDateTime::now_utc();
+    let month = format!("cw{}{:02}", now.year(), u8::from(now.month()));
+    let change = async {
+        let made = sending.make_key(&tenant, &domain, &month).await;
+        made.map_err(ApiError::internal)?.ok_or_else(|| {
+            ApiError::Conflict("there is a new key already: publish it and sign with it".into())
+        })
+    };
+    let details = serde_json::Value::Null;
+    state
+        .audited(
+            actor,
+            Some(&tenant),
+            "dkim.create",
+            &domain,
+            details,
+            change,
+        )
+        .await
+}
+
+pub async fn activate(
+    state: &AppState,
+    actor: &Actor,
+    at: &Tenant,
+    domain: &str,
+    selector: &str,
+) -> Result<(), ApiError> {
+    let (tenant, domain) = signer(state, actor, at, domain).await?;
+    let sending = state.sending.as_ref().ok_or(ApiError::NotFound)?;
+    let keys = within(sending.signing_keys(&tenant, &domain, true)).await;
+    let keys = keys.map_err(ApiError::internal)?;
+    let waits = |key: &&SigningKey| key.selector == selector && key.state == "pending";
+    let key = keys.iter().find(waits).ok_or(ApiError::NotFound)?;
+    let not_yet = || {
+        ApiError::Conflict(format!(
+            "DNS does not have {} yet, or has another value. If you have just published it, this \
+             can take an hour or more",
+            key.name
+        ))
+    };
+    if key.published != Ok(true) {
+        return Err(not_yet());
+    }
+    let change = async {
+        match within(sending.activate_key(&tenant, &domain, selector)).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(not_yet()),
+            Err(err) => Err(ApiError::internal(err)),
+        }
+    };
+    let details = serde_json::json!({ "selector": selector });
+    state
+        .audited(
+            actor,
+            Some(&tenant),
+            "dkim.activate",
+            &domain,
+            details,
+            change,
+        )
+        .await
+}
 
 /// Check a domain's DNS records
 ///
@@ -458,8 +610,55 @@ pub async fn get(
     Path(domain): Path<String>,
     Query(at): Query<Tenant>,
 ) -> Result<Json<Records>, ApiError> {
-    let records = check(&state, &actor, &at, &domain).await?;
+    let records = check(&state, &actor, &at, &domain, true).await?;
     Ok(Json(Records { records }))
+}
+
+/// Make a DKIM signing key
+///
+/// Publish the record in the answer, then activate the key. Nothing is signed
+/// with it until then.
+#[utoipa::path(post, path = "/api/v1/domains/{domain}/dkim", tag = "domains",
+    params(("domain" = String, Path, description = "Domain name"), Tenant),
+    responses((status = 201, description = "The key that waits", body = NewKey), Errors))]
+pub async fn create_key(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(domain): Path<String>,
+    Query(at): Query<Tenant>,
+) -> Result<(StatusCode, Json<NewKey>), ApiError> {
+    let key = make_key(&state, &actor, &at, &domain).await?;
+    let publish = Publish {
+        kind: "TXT".into(),
+        name: key.name,
+        value: key.value,
+    };
+    let selector = key.selector;
+    Ok((StatusCode::CREATED, Json(NewKey { selector, publish })))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NewKey {
+    pub selector: String,
+    pub publish: Publish,
+}
+
+/// Sign with a new DKIM key
+///
+/// Checks that DNS has the key. The one before is retired: keep its record for
+/// a week.
+#[utoipa::path(post, path = "/api/v1/domains/{domain}/dkim/{selector}/activate", tag = "domains",
+    params(("domain" = String, Path, description = "Domain name"),
+        ("selector" = String, Path, description = "Of the key that waits"), Tenant),
+    responses((status = 204, description = "Mail is signed with it"), Errors))]
+pub async fn activate_key(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path((domain, selector)): Path<(String, String)>,
+    Query(at): Query<Tenant>,
+) -> Result<StatusCode, ApiError> {
+    activate(&state, &actor, &at, &domain, &selector).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
@@ -581,8 +780,56 @@ mod tests {
     }
 
     #[test]
+    fn a_new_key_that_is_ready_is_offered_though_the_old_record_is_gone() {
+        let key = |selector: &str, state: &str, there| SigningKey {
+            selector: selector.into(),
+            name: format!("{selector}._domainkey.a.example"),
+            value: String::new(),
+            state: state.into(),
+            published: Ok(there),
+            until: Some(1_798_761_600),
+        };
+        let said = dkim(
+            true,
+            Ok(vec![
+                key("old", "active", false),
+                key("new", "pending", true),
+            ]),
+        );
+        assert_eq!(
+            (said.state.as_str(), said.selector.as_deref()),
+            ("bad", Some("new"))
+        );
+        let said = dkim(
+            true,
+            Ok(vec![
+                key("old", "active", false),
+                key("new", "pending", false),
+            ]),
+        );
+        assert_eq!(
+            (said.selector, said.publish.unwrap().name.starts_with("old")),
+            (None, true)
+        );
+        let said = dkim(
+            true,
+            Ok(vec![
+                key("old", "retired", true),
+                key("new", "active", true),
+            ]),
+        );
+        assert!(
+            said.notes[0].contains("Keep old._domainkey.a.example in DNS until"),
+            "{said:?}"
+        );
+    }
+
+    #[test]
     fn what_went_wrong_inside_is_not_shown() {
-        let said = dkim(Err("/etc/currawong/dkim.kek: permission denied".into()));
+        let said = dkim(
+            true,
+            Err("/etc/currawong/dkim.kek: permission denied".into()),
+        );
         assert_eq!(said.state, "unknown");
         assert!(!said.text.contains("kek"), "{}", said.text);
     }
@@ -590,10 +837,12 @@ mod tests {
     #[test]
     fn dkim_findings_follow_the_key() {
         let key = |state: &str, published: Result<bool, String>| SigningKey {
+            selector: "s1".into(),
             name: "s1._domainkey.a.example".into(),
             value: "v=DKIM1; p=abc".into(),
             state: state.into(),
             published,
+            until: Some(1_798_761_600),
         };
         for (keys, state, publish) in [
             (vec![], "attention", false),
@@ -611,13 +860,18 @@ mod tests {
                 true,
             ),
             (
+                vec![key("active", Err("x".into())), key("pending", Ok(true))],
+                "attention",
+                true,
+            ),
+            (
                 vec![key("retired", Ok(false)), key("active", Ok(true))],
                 "good",
                 false,
             ),
         ] {
             let what = format!("{keys:?}");
-            let found = dkim(Ok(keys));
+            let found = dkim(true, Ok(keys));
             assert_eq!(
                 (found.state.as_str(), found.publish.is_some()),
                 (state, publish),

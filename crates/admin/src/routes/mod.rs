@@ -112,6 +112,8 @@ pub fn api() -> Vec<Route> {
         post "/api/v1/domains/{domain}/activate" DomainsWrite domains::activate;
         post "/api/v1/domains/{domain}/deactivate" DomainsWrite domains::deactivate;
         get "/api/v1/domains/{domain}/records" DomainsRead records::get;
+        post "/api/v1/domains/{domain}/dkim" DomainsWrite records::create_key;
+        post "/api/v1/domains/{domain}/dkim/{selector}/activate" DomainsWrite records::activate_key;
         get "/api/v1/domains/{domain}/setup" DomainsRead setup::get;
         post "/api/v1/domains/{domain}/check" DomainsWrite setup::check_now;
         post "/api/v1/domains/{domain}/bypass" DomainsWrite setup::check_pasted;

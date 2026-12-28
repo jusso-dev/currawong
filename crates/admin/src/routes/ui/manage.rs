@@ -14,7 +14,7 @@ use askama::Template;
 use axum::{
     extract::{Multipart, Path, Query, State},
     http::header,
-    response::IntoResponse,
+    response::{IntoResponse, Redirect},
     Form,
 };
 use currawong_core::config::{DomainRoute, ExchangeVersion, MailboxPlatform};
@@ -612,6 +612,8 @@ struct DomainPage {
     problem: Option<(Step, String)>,
     /// The DNS records, once they were asked for.
     records: Option<Vec<records::Record>>,
+    /// Signing keys can be made and activated.
+    can_sign: bool,
 }
 
 impl DomainPage {
@@ -626,6 +628,8 @@ pub enum Step {
     Prove,
     Route,
     Activate,
+    /// Not one of the numbered steps.
+    Sign,
 }
 
 /// The part of the domain page that changes with what was just done.
@@ -733,9 +737,71 @@ pub async fn show_domain(
         check,
         form,
         records,
+        can_sign: actor.can(Permission::DomainsWrite)
+            && info.tenant_id.is_some()
+            && (info.source == "file" || info.verified_at.is_some())
+            && state
+                .sending
+                .as_ref()
+                .is_some_and(|sending| sending.signs()),
         domain: info.domain,
         tenant,
     }))
+}
+
+/// Back to the records of `domain`, with what was done.
+fn records_path(domain: &str, tenant: &str, done: &str) -> axum::response::Response {
+    let path = format!("/domains/{}/records", segment(domain));
+    let path = link(&path, &[("tenant", tenant), ("done", done)]);
+    Redirect::to(&format!("{path}#records")).into_response()
+}
+
+/// The records again, with what stopped a change to the key.
+async fn key_problem(
+    state: &AppState,
+    actor: &Actor,
+    domain: &str,
+    at: &At,
+    err: ApiError,
+) -> Page {
+    let Some(text) = fixable(&err) else {
+        return Err(err).on(actor);
+    };
+    let found = records::check(state, actor, &at.tenant(), domain, false)
+        .await
+        .on(actor)?;
+    let outcome = Outcome {
+        problem: Some((Step::Sign, text)),
+        records: Some(found),
+        ..Outcome::default()
+    };
+    let shown = show_domain(state, actor, domain, at, outcome).await?;
+    Ok(answered(shown, &err))
+}
+
+pub async fn make_key(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(domain): Path<String>,
+    Form(at): Form<At>,
+) -> Page {
+    if let Err(err) = records::make_key(&state, &actor, &at.tenant(), &domain).await {
+        return key_problem(&state, &actor, &domain, &at, err).await;
+    }
+    Ok(records_path(&domain, &at.tenant, "key"))
+}
+
+pub async fn activate_key(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path((domain, selector)): Path<(String, String)>,
+    Form(at): Form<At>,
+) -> Page {
+    let done = records::activate(&state, &actor, &at.tenant(), &domain, &selector).await;
+    if let Err(err) = done {
+        return key_problem(&state, &actor, &domain, &at, err).await;
+    }
+    Ok(records_path(&domain, &at.tenant, "signing"))
 }
 
 pub async fn records(
@@ -744,7 +810,9 @@ pub async fn records(
     Path(domain): Path<String>,
     Query(at): Query<At>,
 ) -> Page {
-    let found = records::check(&state, &actor, &at.tenant(), &domain)
+    // Nobody can have published a key that was made this moment.
+    let look = at.done.as_deref() != Some("key");
+    let found = records::check(&state, &actor, &at.tenant(), &domain, look)
         .await
         .on(&actor)?;
     let outcome = Outcome {

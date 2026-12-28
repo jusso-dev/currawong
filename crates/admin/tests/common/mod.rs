@@ -79,6 +79,9 @@ pub fn probed(host: &str, problem: Option<&str>) -> ProbeResult {
 pub struct Checks {
     pub problem: Mutex<Option<String>>,
     pub asked: Mutex<Vec<(String, bool)>>,
+    pub keys: Mutex<Vec<SigningKey>>,
+    /// DNS has every key.
+    pub published: Mutex<bool>,
 }
 
 #[async_trait]
@@ -105,7 +108,7 @@ impl RouteCheck for Checks {
     }
 }
 
-/// MX goes elsewhere, SPF lets nothing pass, and there are no keys.
+/// MX goes elsewhere, and SPF lets nothing pass.
 #[async_trait]
 impl SendingCheck for Checks {
     async fn mx(&self, _: &str) -> Result<Vec<String>, String> {
@@ -116,8 +119,57 @@ impl SendingCheck for Checks {
         Ok("softfail".into())
     }
 
-    async fn signing_keys(&self, _: &str, _: &str) -> Result<Vec<SigningKey>, String> {
-        Ok(Vec::new())
+    fn signs(&self) -> bool {
+        true
+    }
+
+    async fn signing_keys(&self, _: &str, _: &str, look: bool) -> Result<Vec<SigningKey>, String> {
+        let mut keys = self.keys.lock().unwrap().clone();
+        for key in &mut keys {
+            let there = *self.published.lock().unwrap() && (look || key.state != "pending");
+            key.published = Ok(there);
+        }
+        Ok(keys)
+    }
+
+    async fn make_key(
+        &self,
+        tenant: &str,
+        domain: &str,
+        month: &str,
+    ) -> Result<Option<SigningKey>, String> {
+        let mut keys = self.keys.lock().unwrap();
+        if keys.iter().any(|key| key.state == "pending") {
+            return Ok(None);
+        }
+        let selector = format!("{month}{}", keys.len());
+        let key = SigningKey {
+            name: format!("{selector}._domainkey.{domain}"),
+            selector,
+            value: format!("v=DKIM1; p={tenant}"),
+            state: "pending".into(),
+            published: Ok(false),
+            until: None,
+        };
+        keys.push(key.clone());
+        Ok(Some(key))
+    }
+
+    async fn retire_keys(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+        for key in self.keys.lock().unwrap().iter_mut() {
+            key.state = "retired".into();
+        }
+        Ok(())
+    }
+
+    async fn activate_key(&self, _: &str, _: &str, selector: &str) -> Result<bool, String> {
+        for key in self.keys.lock().unwrap().iter_mut() {
+            key.state = match key.selector == selector {
+                true => "active".into(),
+                false => "retired".into(),
+            };
+        }
+        Ok(true)
     }
 }
 

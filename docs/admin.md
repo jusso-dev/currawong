@@ -75,6 +75,8 @@ A domain added in the UI receives nothing until three things are done:
 
 **Check the DNS records** on a domain's page looks up its MX, SPF, DKIM and DMARC records and says what is wrong and what to publish instead. SPF is checked for each address in `gateway.addresses`. The API has the same at `/api/v1/domains/{domain}/records`. It only looks when asked, and changes nothing.
 
+**DKIM signing.** If your mail platform does not sign your mail, let the gateway do it: check the DNS records, choose **Make a signing key**, publish the record shown, then choose **Sign with this key**, which first checks that DNS has it. To change a key, make a new one the same way, and keep the old record until the day the page names. When a domain is removed, or its tenant deleted, its keys sign no more. On the command line it is `currawongd dkim`. `dkim.sign_outbound` has to be on, as it is by default.
+
 An active domain can be moved to new mail servers without an outage: the new Exchange servers are checked first, and if one fails nothing changes. A mail server set by anyone other than a platform administrator may only have public addresses, so a tenant cannot aim deliveries inside your network.
 
 Suspending a tenant refuses its mail and locks its people out. If it is an MSP, that includes its customers.

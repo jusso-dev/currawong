@@ -331,6 +331,21 @@ pub async fn switch(
     Ok(done.into())
 }
 
+/// Retire a tenant's signing keys, for one domain or for all.
+pub async fn stop_signing(
+    state: &AppState,
+    tenant: &str,
+    domain: Option<&str>,
+) -> Result<(), ApiError> {
+    match &state.sending {
+        Some(sending) => sending
+            .retire_keys(tenant, domain)
+            .await
+            .map_err(ApiError::internal),
+        None => Ok(()),
+    }
+}
+
 pub async fn drop_claim(
     state: &AppState,
     actor: &Actor,
@@ -347,6 +362,9 @@ pub async fn drop_claim(
             serde_json::Value::Null,
         )
         .await?;
+    // Before the claim goes: somebody else may prove the domain next, and mail
+    // must not be signed for it here any more.
+    stop_signing(state, &tenant, Some(&claim.domain)).await?;
     state
         .run(move |s| Ok(s.store.tenants.remove_domain(&tenant, &claim.domain)?))
         .await?;

@@ -349,7 +349,8 @@ mode = "enforce"
 #       currawongd --config ... dkim records --tenant <id> --domain <d>  (pending/active/retired)
 #   Run them as root or as the user the gateway runs as. Files that root makes are given to
 #   the user that owns the directory of the database.
-# Nothing is signed until the key database exists.
+# Or make and activate keys on the domain's page in the admin UI.
+# Nothing is signed until a key is active.
 [dkim]
 database = "/var/lib/currawong/dkim.sqlite"
 kek_path = "/var/lib/currawong/dkim.kek"

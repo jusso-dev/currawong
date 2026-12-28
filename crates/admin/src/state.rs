@@ -31,12 +31,14 @@ pub trait TxtLookup: Send + Sync {
 /// A DKIM key of the gateway's, and whether DNS has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SigningKey {
+    pub selector: String,
     pub name: String,
     pub value: String,
-    /// `pending`, `active`, `retired`, or `unused` for an active key that the
-    /// gateway was not started with.
+    /// `pending`, `active` or `retired`.
     pub state: String,
     pub published: Result<bool, String>,
+    /// Unix seconds: how long a retired key has to stay in DNS.
+    pub until: Option<i64>,
 }
 
 /// What other servers find when a domain's mail comes through this gateway.
@@ -47,7 +49,35 @@ pub trait SendingCheck: Send + Sync {
     /// `pass`, `fail`, `softfail`, `neutral`, `none`, `temperror` or
     /// `permerror`.
     async fn spf(&self, domain: &str, ip: std::net::IpAddr) -> Result<String, String>;
-    async fn signing_keys(&self, tenant: &str, domain: &str) -> Result<Vec<SigningKey>, String>;
+    /// This gateway signs outgoing mail when it has a key.
+    fn signs(&self) -> bool;
+    /// A key that waits is looked for in DNS only when `look` is set. Asked
+    /// for before anybody could publish it, the answer "not there" is
+    /// remembered by name servers for as long as an hour.
+    async fn signing_keys(
+        &self,
+        tenant: &str,
+        domain: &str,
+        look: bool,
+    ) -> Result<Vec<SigningKey>, String>;
+    /// A new key that waits to be activated, with a selector that starts with
+    /// `month`. `None` when there is one already.
+    async fn make_key(
+        &self,
+        tenant: &str,
+        domain: &str,
+        month: &str,
+    ) -> Result<Option<SigningKey>, String>;
+    /// Sign no more as this tenant, for one domain or for all.
+    async fn retire_keys(&self, tenant: &str, domain: Option<&str>) -> Result<(), String>;
+    /// Sign with it from now on, and no more with the one before. `false` when
+    /// DNS does not have it, and then nothing changes.
+    async fn activate_key(
+        &self,
+        tenant: &str,
+        domain: &str,
+        selector: &str,
+    ) -> Result<bool, String>;
 }
 
 /// Asks the mail servers behind a route whether they will take our mail.
