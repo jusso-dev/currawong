@@ -125,11 +125,11 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
     assert!(refused.contains("choose a place outside it"), "{refused}");
     assert!(!inside.exists());
 
-    // A database that cannot be copied whole. The gateway is stopped, or it
-    // would go on with the good pages in its log.
+    // A database that cannot be copied whole. With the gateway running, or
+    // one of these left by it, SQLite would repair the damage.
     gateway.stop();
-    for log in ["tls.sqlite-wal", "tls.sqlite-shm"] {
-        let _ = std::fs::remove_file(root.join("state").join(log));
+    for log in ["wal", "shm", "journal"] {
+        let _ = std::fs::remove_file(root.join(format!("state/tls.sqlite-{log}")));
     }
     std::fs::write(
         root.join("state/tls.sqlite"),
