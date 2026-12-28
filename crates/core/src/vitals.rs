@@ -12,6 +12,22 @@ pub struct Vitals {
     pub queue: Option<Queue>,
     /// Bytes free where the spool is.
     pub spool_free: Option<u64>,
+    /// The recipients' certificates. `None` when there is no directory for
+    /// them, or it has not been read yet.
+    pub smime: Option<Smime>,
+}
+
+/// S/MIME certificates that mail is encrypted with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Smime {
+    pub good: u64,
+    /// Addresses whose certificate ends within 30 days, soonest first, with
+    /// the moment in Unix seconds.
+    pub soon: Vec<(String, i64)>,
+    /// Addresses whose certificate has expired or cannot be used.
+    pub unusable: Vec<String>,
+    /// The directory could not be read.
+    pub unreadable: bool,
 }
 
 /// Validity, in Unix seconds.
@@ -58,6 +74,7 @@ static NOW: Mutex<Vitals> = Mutex::new(Vitals {
     clamd: None,
     queue: None,
     spool_free: None,
+    smime: None,
 });
 
 pub fn read() -> Vitals {

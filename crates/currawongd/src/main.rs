@@ -260,6 +260,10 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             shutdown.clone(),
         ));
     }
+    tokio::spawn(currawongd::smime_certificates(
+        cfg.encrypt.smime_certs_dir.clone(),
+        shutdown.clone(),
+    ));
     // ACME: answer HTTP-01 from now on, and get a certificate before any TLS
     // listener starts if the cached one is missing or due for renewal.
     let acme = match &cfg.tls.acme {

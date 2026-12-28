@@ -40,8 +40,8 @@ pub use journal::{purge_journal_copies, start_monitoring};
 pub use llm::attach_llm;
 pub use periodic::{
     clamd_signatures, config_digest, prune_reports, purge_finished, record_spool_depth, report_due,
-    report_signing_key, report_tick, residency_reports, spool_depth, write_report, LastReport,
-    ReportHealth, REPORT_CHECK,
+    report_signing_key, report_tick, residency_reports, smime_certificates, spool_depth,
+    write_report, LastReport, ReportHealth, REPORT_CHECK,
 };
 pub use pipeline::{worker_binary, worker_pool, Pipeline};
 pub use recall::Recall;

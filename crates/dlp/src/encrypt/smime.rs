@@ -50,8 +50,30 @@ pub enum SmimeError {
 /// A recipient's certificate, checked to hold an RSA key.
 pub struct Recipient {
     pub address: String,
+    /// Unix seconds.
+    pub expires_at: u64,
     cert: Certificate,
     key: Pkcs1PublicEncryptingKey,
+}
+
+/// Every certificate in `dir`: the address, and when it expires or why it is of
+/// no use. A file that is not named after an address is somebody's note.
+pub fn survey(dir: &Path, now: u64) -> std::io::Result<Vec<(String, Result<u64, SmimeError>)>> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        let address = name.strip_suffix(".pem").filter(|a| a.contains('@'));
+        let Some(address) = address else { continue };
+        let found = Recipient::find(dir, address, now).transpose();
+        if let Some(found) = found {
+            all.push((
+                address.to_string(),
+                found.map(|recipient| recipient.expires_at),
+            ));
+        }
+    }
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(all)
 }
 
 impl Recipient {
@@ -84,6 +106,7 @@ impl Recipient {
             })?;
         Ok(Self {
             address: address.to_string(),
+            expires_at: until,
             cert,
             key,
         })
@@ -360,5 +383,32 @@ TFN 123 456 782\r\n";
             .err()
             .unwrap();
         assert!(err.to_string().contains("only RSA"), "{err}");
+    }
+
+    #[test]
+    fn encrypt_smime_surveys_the_certificates_there_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, pem) = identity("a@example.com.au");
+        for name in ["a@example.com.au.pem", "ca.pem", "a@example.com.au.txt"] {
+            std::fs::write(dir.path().join(name), &pem).unwrap();
+        }
+        std::fs::write(dir.path().join("b@example.com.au.pem"), b"not one").unwrap();
+        let seen = |now| -> Vec<(String, Option<u64>)> {
+            let all = survey(dir.path(), now).unwrap();
+            all.into_iter()
+                .map(|(who, state)| (who, state.ok()))
+                .collect()
+        };
+        // 1 January 2035.
+        let until = 2_051_222_400;
+        assert_eq!(
+            seen(NOW),
+            [
+                ("a@example.com.au".into(), Some(until)),
+                ("b@example.com.au".into(), None)
+            ]
+        );
+        assert_eq!(seen(until + 1)[0].1, None);
+        assert!(survey(&dir.path().join("missing"), NOW).is_err());
     }
 }

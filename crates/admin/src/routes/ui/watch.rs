@@ -78,6 +78,7 @@ fn gateway_line(check: health::GatewayCheck) -> GatewayLine {
             "disk" => "Disk space",
             "clamd" => "Virus scanning",
             "certificate" => "Certificate",
+            "smime" => "S/MIME certificates",
             _ => "Files set aside",
         },
         kind: match check.level {

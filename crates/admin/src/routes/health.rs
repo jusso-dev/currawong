@@ -89,7 +89,7 @@ const BOUNCE_SLACK_SECS: u64 = 2 * 3600;
 /// One thing about the gateway itself.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct GatewayCheck {
-    /// `queue`, `disk`, `clamd`, `certificate` or `files`.
+    /// `queue`, `disk`, `clamd`, `certificate`, `smime` or `files`.
     pub name: &'static str,
     /// `good`, `idle` (nothing to judge), `soon` (somebody has to see to it) or
     /// `failed` (mail is affected now).
@@ -105,6 +105,51 @@ pub struct GatewayCheck {
     pub advice: Option<String>,
 }
 
+/// The first few of `names`, and how many more there are.
+fn some_of(names: &[&str]) -> String {
+    const SHOWN: usize = 3;
+    let shown = names[..names.len().min(SHOWN)].join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+fn smime_check(smime: &currawong_core::vitals::Smime, now: i64, setup: &Setup) -> GatewayCheck {
+    let dir = &setup.smime_dir;
+    let instead = match setup.portal {
+        true => "goes through the secure portal instead",
+        false => "is held in quarantine",
+    };
+    let total = smime.good + (smime.soon.len() + smime.unusable.len()) as u64;
+    let seen = counted(total, "certificate", "certificates");
+    let (level, state, advice) = if smime.unreadable {
+        let advice = format!("The S/MIME certificates in {dir} cannot be read, so mail that should be encrypted with one {instead}. Check that the gateway's user may read that directory.");
+        ("failed", "Not readable", Some(advice))
+    } else if !smime.unusable.is_empty() {
+        let names: Vec<&str> = smime.unusable.iter().map(String::as_str).collect();
+        let advice = format!("S/MIME certificates have expired or cannot be used, so mail that should be encrypted with one {instead}. They are those of {}. Ask for new ones and replace the files in {dir}.", some_of(&names));
+        ("failed", "Not usable", Some(advice))
+    } else if let Some((_, first)) = smime.soon.first() {
+        let names: Vec<&str> = smime.soon.iter().map(|(name, _)| name.as_str()).collect();
+        let when = span(first.saturating_sub(now).unsigned_abs());
+        let advice = format!("S/MIME certificates of recipients expire soon, the first in {when}. They are those of {}. Ask for new ones and replace the files in {dir}.", some_of(&names));
+        ("soon", "Expires soon", Some(advice))
+    } else if total == 0 {
+        ("idle", "None yet", None)
+    } else {
+        ("good", "Good", None)
+    };
+    GatewayCheck {
+        name: "smime",
+        level,
+        state,
+        seen,
+        at: None,
+        advice,
+    }
+}
+
 /// What the advice depends on.
 struct Setup<'a> {
     max_age_days: u64,
@@ -114,6 +159,8 @@ struct Setup<'a> {
     max_message: u64,
     clamd_required: bool,
     acme: bool,
+    smime_dir: String,
+    portal: bool,
 }
 
 fn counted(count: u64, one: &str, many: &str) -> String {
@@ -141,6 +188,9 @@ fn checks(seen: &Vitals, now: i64, setup: &Setup) -> Vec<GatewayCheck> {
     }
     if let Some(certificate) = seen.certificate {
         all.push(certificate_check(certificate, now, setup));
+    }
+    if let Some(smime) = &seen.smime {
+        all.push(smime_check(smime, now, setup));
     }
     let set_aside = seen.queue.map_or(0, |queue| queue.bad_files);
     if set_aside > 0 {
@@ -311,6 +361,13 @@ pub fn gateway(state: &AppState, actor: &Actor) -> Option<Vec<GatewayCheck>> {
             max_message: cfg.limits.max_message_bytes,
             clamd_required: cfg.scanner.clamd.required,
             acme: cfg.tls.acme.is_some(),
+            smime_dir: cfg
+                .encrypt
+                .smime_certs_dir
+                .as_ref()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default(),
+            portal: cfg.encrypt.portal.enabled,
         };
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         checks(&currawong_core::vitals::read(), now, &setup)
@@ -432,7 +489,7 @@ pub async fn import(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use currawong_core::vitals::{Certificate, Clamd, Queue};
+    use currawong_core::vitals::{Certificate, Clamd, Queue, Smime};
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -456,6 +513,7 @@ mod tests {
                 bad_files: 0,
             }),
             spool_free: None,
+            smime: None,
         };
         change(&mut seen);
         let setup = Setup {
@@ -466,6 +524,8 @@ mod tests {
             max_message: 50 << 20,
             clamd_required: required,
             acme: false,
+            smime_dir: "/etc/currawong/smime".into(),
+            portal: false,
         };
         let found = checks(&seen, NOW, &setup);
         for check in &found {
@@ -539,5 +599,29 @@ mod tests {
         // No TLS and no clamd: nothing to say about them.
         let bare = look(|seen| (seen.certificate, seen.clamd) = (None, None), true);
         assert_eq!(bare.len(), 1);
+    }
+
+    #[test]
+    fn smime_certificates_warn_before_mail_goes_another_way() {
+        let smime = |change: fn(&mut Smime)| {
+            let mut all = Smime {
+                good: 4,
+                ..Smime::default()
+            };
+            change(&mut all);
+            look(|seen| seen.smime = Some(all), true)[3]
+        };
+        assert_eq!(smime(|_| {}), ("good", "Good"));
+        assert_eq!(smime(|all| all.good = 0), ("idle", "None yet"));
+        let soon = |all: &mut Smime| all.soon = vec![("a@b.example".into(), NOW + DAY)];
+        assert_eq!(smime(soon), ("soon", "Expires soon"));
+        let bad = |all: &mut Smime| all.unusable = vec!["a@b.example".into()];
+        assert_eq!(smime(bad), ("failed", "Not usable"));
+        assert_eq!(
+            smime(|all| all.unreadable = true),
+            ("failed", "Not readable")
+        );
+        assert_eq!(some_of(&["a", "b"]), "a, b");
+        assert_eq!(some_of(&["a", "b", "c", "d", "e"]), "a, b, c and 2 more");
     }
 }

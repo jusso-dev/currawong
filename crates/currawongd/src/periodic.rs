@@ -8,7 +8,7 @@
 //! `residency.report_retention_days` are deleted. A failed write shows on
 //! `/readyz` and in `currawong_residency_report_failures_total`.
 use async_trait::async_trait;
-use currawong_core::vitals::{self, Clamd, Queue};
+use currawong_core::vitals::{self, Clamd, Queue, Smime};
 use currawong_core::{
     config::Config,
     residency::{
@@ -427,4 +427,50 @@ pub async fn spool_depth(spool: Arc<Spool>, every: Duration, shutdown: Cancellat
             _ = tokio::time::sleep(every) => {}
         }
     }
+}
+/// Hourly: look at the S/MIME certificates of recipients, for the admin UI.
+/// Does nothing without a directory of them.
+pub async fn smime_certificates(dir: Option<PathBuf>, shutdown: CancellationToken) {
+    let Some(dir) = dir else { return };
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = tick.tick() => {}
+        }
+        let dir = dir.clone();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let looked = tokio::task::spawn_blocking(move || smime_state(&dir, now)).await;
+        if let Ok(state) = looked {
+            for address in &state.unusable {
+                tracing::warn!(%address, "S/MIME certificate expired or not usable");
+            }
+            vitals::update(|seen| seen.smime = Some(state));
+        }
+    }
+}
+
+fn smime_state(dir: &Path, now: i64) -> Smime {
+    /// Time to ask somebody outside for a new one.
+    const SOON: i64 = 30 * 86_400;
+    let found = match currawong_dlp::encrypt::smime::survey(dir, now.max(0) as u64) {
+        Ok(found) => found,
+        Err(err) => {
+            tracing::error!(dir = %dir.display(), %err, "S/MIME certificates not read");
+            return Smime {
+                unreadable: true,
+                ..Smime::default()
+            };
+        }
+    };
+    let mut state = Smime::default();
+    for (address, certificate) in found {
+        match certificate.map(|until| i64::try_from(until).unwrap_or(i64::MAX)) {
+            Ok(until) if until - now > SOON => state.good += 1,
+            Ok(until) => state.soon.push((address, until)),
+            Err(_) => state.unusable.push(address),
+        }
+    }
+    state.soon.sort_by_key(|(_, until)| *until);
+    state
 }
