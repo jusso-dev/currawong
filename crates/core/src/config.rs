@@ -328,7 +328,8 @@ pub struct ResidencyApproval {
 pub struct GatewayConfig {
     pub hostname: String,
     /// The addresses this gateway delivers from, as other servers see them.
-    /// Fills in the connector scripts in the admin UI; nothing else uses it.
+    /// Fills in the connector scripts in the admin UI, and is what SPF is
+    /// checked for there. Nothing else uses it.
     pub addresses: Vec<std::net::IpAddr>,
 }
 

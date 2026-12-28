@@ -28,6 +28,28 @@ pub trait TxtLookup: Send + Sync {
     async fn txt(&self, name: &str) -> Result<Vec<String>, String>;
 }
 
+/// A DKIM key of the gateway's, and whether DNS has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningKey {
+    pub name: String,
+    pub value: String,
+    /// `pending`, `active`, `retired`, or `unused` for an active key that the
+    /// gateway was not started with.
+    pub state: String,
+    pub published: Result<bool, String>,
+}
+
+/// What other servers find when a domain's mail comes through this gateway.
+#[async_trait]
+pub trait SendingCheck: Send + Sync {
+    /// Host names, best first. Empty when there are none.
+    async fn mx(&self, domain: &str) -> Result<Vec<String>, String>;
+    /// `pass`, `fail`, `softfail`, `neutral`, `none`, `temperror` or
+    /// `permerror`.
+    async fn spf(&self, domain: &str, ip: std::net::IpAddr) -> Result<String, String>;
+    async fn signing_keys(&self, tenant: &str, domain: &str) -> Result<Vec<SigningKey>, String>;
+}
+
 /// Asks the mail servers behind a route whether they will take our mail.
 #[async_trait]
 pub trait RouteCheck: Send + Sync {
@@ -66,10 +88,14 @@ pub struct Inner {
     pub portal: Option<Arc<PortalStore>>,
     /// Run before a domain is activated. `None` skips it.
     pub route_check: Option<Arc<dyn RouteCheck>>,
+    /// Looks at MX, SPF and DKIM. `None` when nobody can.
+    pub sending: Option<Arc<dyn SendingCheck>>,
     pub providers: Vec<Provider>,
     pub throttle: Throttle,
     /// Argon2 checks in flight: each needs about 19 MiB and a core.
     pub verify_slots: Arc<tokio::sync::Semaphore>,
+    /// Checks of a domain's records in flight.
+    pub dns_slots: tokio::sync::Semaphore,
     /// Publishing reads, then sets: one at a time, so an older view cannot
     /// replace a newer one.
     publishing: std::sync::Mutex<()>,
@@ -98,6 +124,7 @@ pub struct Parts {
     pub feeds: Option<Arc<dyn FeedImport>>,
     pub portal: Option<Arc<PortalStore>>,
     pub route_check: Option<Arc<dyn RouteCheck>>,
+    pub sending: Option<Arc<dyn SendingCheck>>,
 }
 
 impl AppState {
@@ -139,9 +166,11 @@ impl AppState {
             feeds: parts.feeds,
             portal: parts.portal,
             route_check: parts.route_check,
+            sending: parts.sending,
             providers,
             throttle: Throttle::default(),
             verify_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+            dns_slots: tokio::sync::Semaphore::new(4),
             publishing: std::sync::Mutex::default(),
             proxies,
         })))

@@ -645,3 +645,50 @@ async fn ui_refused_mail_is_found_by_whoever_it_was_for() {
     let empty = admin.get(&jo, "/messages?sender=nobody%40x.example").await;
     assert!(empty.body.contains("/refused"));
 }
+
+#[tokio::test]
+async fn ui_dns_records_are_checked_and_explained() {
+    let admin = admin_with(|cfg| {
+        cfg.gateway.hostname = "gw.currawong.example".into();
+        cfg.gateway.addresses = vec!["203.0.113.10".parse().unwrap()];
+        cfg.domains.routes = vec![exchange("mail.acme.example", "exch01.acme.example")];
+        cfg.domains.accept = vec!["mail.acme.example".into()];
+    })
+    .await;
+    let root = admin.browser(admin.user("root@example.com.au", Role::PlatformAdmin, None));
+    let page = admin.get(&root, "/domains/mail.acme.example").await;
+    assert!(page.body.contains("Check the DNS records"), "{}", page.body);
+    assert!(!page.body.contains("Needs fixing"));
+    let put = |name: &str, text: &str| {
+        let mut all = admin.dns.0.lock().unwrap();
+        all.insert(name.into(), vec![text.into()]);
+    };
+    put(
+        "mail.acme.example",
+        "v=spf1 include:_spf.outside.example <b> -all",
+    );
+    put("_dmarc.acme.example", "v=DMARC1; p=reject; sp=none");
+    let page = admin.get(&root, "/domains/mail.acme.example/records").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    for shown in [
+        "old.outside.example",
+        "10 gw.currawong.example.",
+        "v=spf1 ip4:203.0.113.10 include:_spf.outside.example &#60;b&#62; -all",
+        "does not sign",
+    ] {
+        assert!(page.body.contains(shown), "no {shown}: {}", page.body);
+    }
+    let path = "/api/v1/domains/mail.acme.example/records";
+    let found = admin.get(&root, path).await.json();
+    let states: Vec<_> = found["records"].as_array().unwrap().iter().collect();
+    let kinds: Vec<_> = states.iter().map(|r| r["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["MX", "SPF", "DKIM", "DMARC"]);
+    // The organisation's policy for its subdomains, not for itself.
+    assert_eq!(states[3]["state"], "attention");
+    assert!(states[3]["text"].as_str().unwrap().contains("acme.example"));
+    // Somebody else's domain is not looked up for them.
+    admin.tenant("globex", TenantKind::Customer, None);
+    let pat = admin.browser(admin.user("pat@globex.example", Role::TenantAdmin, Some("globex")));
+    let hidden = admin.get(&pat, path).await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+}

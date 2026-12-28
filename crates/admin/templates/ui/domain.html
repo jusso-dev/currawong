@@ -45,4 +45,12 @@
 </ol>
 {% if can_write %}<div class="apart">{% call p::ask(format!("{}/remove", self.path), ctx.csrf, "Remove domain", "danger", format!("Remove {}? Mail for it will be refused, and you would have to prove that you own it again.", self.domain), "Remove it") %}<input type="hidden" name="tenant" value="{{ tenant }}">{% endcall %}</div>{% endif %}
 {% endif %}
+<section class="panel fields" id="records"><h2>DNS records</h2>
+<p class="hint">Looks up the MX, SPF, DKIM and DMARC records of {{ domain }}, which decide whether its mail comes through Currawong and whether other servers trust what it sends. Nothing is changed.</p>
+{% if let Some(records) = records.as_ref() %}<ul class="records">{% for record in records %}<li><h3>{{ record.kind }} <span class="tag {% if record.state == "good" %}good{% else if record.state == "bad" %}bad{% else %}wait{% endif %}">{% if record.state == "good" %}Good{% else if record.state == "bad" %}Needs fixing{% else if record.state == "attention" %}Look at this{% else %}Not checked{% endif %}</span></h3>
+<p>{{ record.text }}</p>
+{% if !record.found.is_empty() %}<p class="hint wrap">In DNS now: {% for found in record.found %}<code>{{ found }}</code>{% if !loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+{% if let Some(publish) = record.publish.as_ref() %}<dl class="facts"><dt>{{ publish.kind }} record for</dt><dd class="wrap"><code>{{ publish.name }}</code></dd><dt>Value</dt><dd class="copy"><code id="record-{{ record.kind }}">{{ publish.value }}</code><button type="button" class="small" data-copy="record-{{ record.kind }}" hidden><span>Copy</span><span class="hidden"> the {{ record.kind }} value</span></button></dd></dl>{% endif %}</li>
+{% endfor %}</ul>{% endif %}
+<form method="get" action="{{ path }}/records#records"><input type="hidden" name="tenant" value="{{ tenant }}">{% if records.is_some() %}<p class="hint">After you change a record, the old one can still show here until its time to live (TTL) is over.</p>{% endif %}<div class="buttons"><button>{% if records.is_some() %}Check again{% else %}Check the DNS records{% endif %}</button></div></form></section>
 {% endblock %}

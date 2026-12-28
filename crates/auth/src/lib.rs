@@ -106,6 +106,15 @@ impl AuthChecker {
         }))
     }
 
+    /// What SPF says of mail from `domain` that `ip` sends: `pass`, `fail` and
+    /// so on. The records are those DNS gives now, as far as the resolver knows.
+    pub async fn spf(&self, domain: &str, ip: std::net::IpAddr) -> String {
+        let sender = format!("postmaster@{domain}");
+        let input = SpfParameters::verify_mail_from(ip, domain, &self.authserv_id, &sender);
+        let found = self.resolver.verify_spf(Parameters::new(input)).await;
+        spf_method(found.result(), domain).result
+    }
+
     pub fn authserv_id(&self) -> &str {
         &self.authserv_id
     }

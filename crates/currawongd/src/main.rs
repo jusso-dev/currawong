@@ -489,6 +489,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             exchange: board,
             feeds: intel.clone(),
             portal: pipeline.portal.clone(),
+            signs: pipeline.keys.is_some(),
         },
         shutdown.clone(),
     )

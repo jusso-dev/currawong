@@ -54,6 +54,7 @@ pub fn table() -> Vec<Route> {
         get "/domains/{domain}" DomainsRead manage::domain;
         post "/domains/{domain}/verify" DomainsWrite manage::verify_domain;
         post "/domains/{domain}/route" DomainsWrite manage::route_domain;
+        get "/domains/{domain}/records" DomainsRead manage::records;
         get "/domains/{domain}/setup" DomainsRead setup::connectors;
         post "/domains/{domain}/check" DomainsWrite setup::check;
         post "/domains/{domain}/bypass" DomainsWrite setup::bypass;

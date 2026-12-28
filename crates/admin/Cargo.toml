@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+futures = { workspace = true }
+psl = { workspace = true }
 currawong-core = { path = "../core" }
 currawong-dlp = { path = "../dlp" }
 currawong-scan = { path = "../scan" }
@@ -49,6 +51,5 @@ thiserror = { workspace = true }
 [dev-dependencies]
 rcgen = { workspace = true }
 rustls = { workspace = true }
-futures = { workspace = true }
 tempfile = { workspace = true }
 mail-parser = { workspace = true }

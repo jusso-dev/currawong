@@ -13,7 +13,7 @@ use currawong_admin::{
         SESSION_COOKIE,
     },
     server::Peer,
-    state::{AppState, Parts, RouteCheck, TxtLookup},
+    state::{AppState, Parts, RouteCheck, SendingCheck, SigningKey, TxtLookup},
 };
 use currawong_core::{
     config::{Config, DomainRoute, MailboxPlatform, OidcConfig},
@@ -105,6 +105,22 @@ impl RouteCheck for Checks {
     }
 }
 
+/// MX goes elsewhere, SPF lets nothing pass, and there are no keys.
+#[async_trait]
+impl SendingCheck for Checks {
+    async fn mx(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(vec!["old.outside.example".into()])
+    }
+
+    async fn spf(&self, _: &str, _: std::net::IpAddr) -> Result<String, String> {
+        Ok("softfail".into())
+    }
+
+    async fn signing_keys(&self, _: &str, _: &str) -> Result<Vec<SigningKey>, String> {
+        Ok(Vec::new())
+    }
+}
+
 pub struct Admin {
     pub state: AppState,
     pub app: Router,
@@ -193,6 +209,7 @@ pub async fn admin_with(change: impl FnOnce(&mut Config)) -> Admin {
         spool,
         dns: dns.clone(),
         route_check: Some(checks.clone()),
+        sending: Some(checks.clone()),
     })
     .unwrap();
     Admin {

@@ -385,3 +385,8 @@ td details > summary { font-weight: 500; color: var(--action); }
 @media (prefers-reduced-motion: no-preference) {
   button, .button, .side nav a { transition: background-color 120ms ease-out; }
 }
+
+/* What a look at the DNS records found. */
+.panel ul.records { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.panel ul.records li { display: grid; gap: 0.5rem; margin: 0; padding: 1rem 0; border-top: 1px solid var(--line); }
+#records { margin-top: 1.5rem; }

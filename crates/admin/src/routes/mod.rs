@@ -24,6 +24,7 @@ pub mod messages;
 pub mod policies;
 pub mod portal;
 pub mod quarantine;
+pub mod records;
 pub mod refusals;
 pub mod removals;
 pub mod reports;
@@ -110,6 +111,7 @@ pub fn api() -> Vec<Route> {
         put "/api/v1/domains/{domain}/route" DomainsWrite domains::set_route;
         post "/api/v1/domains/{domain}/activate" DomainsWrite domains::activate;
         post "/api/v1/domains/{domain}/deactivate" DomainsWrite domains::deactivate;
+        get "/api/v1/domains/{domain}/records" DomainsRead records::get;
         get "/api/v1/domains/{domain}/setup" DomainsRead setup::get;
         post "/api/v1/domains/{domain}/check" DomainsWrite setup::check_now;
         post "/api/v1/domains/{domain}/bypass" DomainsWrite setup::check_pasted;

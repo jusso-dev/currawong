@@ -7,7 +7,7 @@ use crate::{
     auth::Actor,
     error::ApiError,
     rbac::Permission,
-    routes::{domains, mailboxes, policies, setup, tenants},
+    routes::{domains, mailboxes, policies, records, setup, tenants},
     state::AppState,
 };
 use askama::Template;
@@ -610,6 +610,8 @@ struct DomainPage {
     servers: Vec<super::watch::ServerLine>,
     /// What went wrong, and in which step.
     problem: Option<(Step, String)>,
+    /// The DNS records, once they were asked for.
+    records: Option<Vec<records::Record>>,
 }
 
 impl DomainPage {
@@ -633,6 +635,7 @@ pub struct Outcome {
     pub problem: Option<(Step, String)>,
     /// Keep what was typed.
     pub form: Option<RouteForm>,
+    pub records: Option<Vec<records::Record>>,
 }
 
 /// The same page again with the problem in its step, if it can be put right
@@ -652,7 +655,7 @@ async fn retry(
     let outcome = Outcome {
         problem: Some((step, text)),
         form,
-        check: None,
+        ..Outcome::default()
     };
     let shown = show_domain(state, actor, domain, at, outcome).await?;
     Ok(answered(shown, &err))
@@ -679,6 +682,7 @@ pub async fn show_domain(
         check,
         problem,
         form,
+        records,
     } = outcome;
     let info = domains::one(state, actor, &at.tenant(), domain)
         .await
@@ -728,9 +732,26 @@ pub async fn show_domain(
             .collect(),
         check,
         form,
+        records,
         domain: info.domain,
         tenant,
     }))
+}
+
+pub async fn records(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(domain): Path<String>,
+    Query(at): Query<At>,
+) -> Page {
+    let found = records::check(&state, &actor, &at.tenant(), &domain)
+        .await
+        .on(&actor)?;
+    let outcome = Outcome {
+        records: Some(found),
+        ..Outcome::default()
+    };
+    show_domain(&state, &actor, &domain, &at, outcome).await
 }
 
 pub async fn verify_domain(

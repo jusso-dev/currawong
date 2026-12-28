@@ -5,8 +5,9 @@ use currawong_admin::{
     rbac::parse_role,
     routes::users::one_time_password,
     server::{self, Acceptor},
-    state::{AppState, FeedImport, Parts, TxtLookup},
+    state::{AppState, FeedImport, Parts, SendingCheck, SigningKey, TxtLookup},
 };
+use currawong_auth::{AuthChecker, KeyStore};
 use currawong_core::config::Config;
 use currawong_dlp::encrypt::PortalStore;
 use currawong_integrations::{directory_sync::DirectorySync, remediation::Remediator};
@@ -44,6 +45,65 @@ impl TxtLookup for Txt {
     }
 }
 
+/// Looks at a domain as other mail servers do.
+struct Sending {
+    dns: HickoryDns,
+    auth: AuthChecker,
+    cfg: Arc<Config>,
+    /// The key store was there when the gateway started, so it signs.
+    signs: bool,
+}
+
+#[async_trait::async_trait]
+impl SendingCheck for Sending {
+    async fn mx(&self, domain: &str) -> Result<Vec<String>, String> {
+        let mut found = self.dns.lookup_mx(domain).await?;
+        found.sort();
+        Ok(found.into_iter().map(|(_, host)| host).collect())
+    }
+
+    async fn spf(&self, domain: &str, ip: std::net::IpAddr) -> Result<String, String> {
+        Ok(self.auth.spf(domain, ip).await)
+    }
+
+    async fn signing_keys(&self, tenant: &str, domain: &str) -> Result<Vec<SigningKey>, String> {
+        let dkim = self.cfg.dkim.clone();
+        if !dkim.sign_outbound || !dkim.database.exists() {
+            return Ok(Vec::new());
+        }
+        let (tenant, domain) = (tenant.to_string(), domain.to_string());
+        let found = tokio::task::spawn_blocking(move || {
+            // Opened anew: it may have been made since the gateway started.
+            KeyStore::open(&dkim.database, &dkim.kek_path)?.publishable_keys(
+                &tenant,
+                &domain,
+                currawong_auth::now_secs(),
+            )
+        })
+        .await
+        .map_err(|err| err.to_string())??;
+        let mut all = Vec::new();
+        for key in found {
+            let published = match self.dns.lookup_txt(&key.dns_name()).await {
+                Err(err) => Err(err.to_string()),
+                Ok(found) if found.is_empty() => Ok(false),
+                Ok(_) => self.auth.dkim_record_published(&key).await,
+            };
+            let state = match key.state() {
+                "active" if !self.signs => "unused",
+                state => state,
+            };
+            all.push(SigningKey {
+                name: key.dns_name(),
+                value: key.public_txt.clone(),
+                state: state.into(),
+                published,
+            });
+        }
+        Ok(all)
+    }
+}
+
 /// What the admin server shares with the rest of the daemon.
 pub struct AdminParts {
     pub cfg: Arc<Config>,
@@ -59,6 +119,8 @@ pub struct AdminParts {
     pub feeds: Option<Arc<ThreatIntel>>,
     /// The store the portal itself uses: changes to a record take its lock.
     pub portal: Option<Arc<PortalStore>>,
+    /// The DKIM keys were there at the start.
+    pub signs: bool,
 }
 
 /// Bind `admin.listen` and serve until shutdown. Does nothing when
@@ -74,6 +136,7 @@ pub async fn start(parts: AdminParts, shutdown: CancellationToken) -> Result<(),
         (true, None) => return Err("admin.tls is on and the gateway has no certificate".into()),
     };
     let dns = HickoryDns::system().map_err(|err| err.to_string())?;
+    let parts_cfg = Arc::clone(&parts.cfg);
     let probers = Probers::new(&parts.cfg, Arc::new(dns));
     let app = AppState::new(Parts {
         cfg: parts.cfg,
@@ -87,6 +150,12 @@ pub async fn start(parts: AdminParts, shutdown: CancellationToken) -> Result<(),
         exchange: parts.exchange,
         feeds: parts.feeds.map(|feeds| feeds as Arc<dyn FeedImport>),
         portal: parts.portal,
+        sending: Some(Arc::new(Sending {
+            dns: HickoryDns::system().map_err(|err| err.to_string())?,
+            auth: AuthChecker::new(&parts_cfg.auth.authserv_id)?,
+            cfg: parts_cfg,
+            signs: parts.signs,
+        })),
         route_check: Some(Arc::new(probers)),
     })?;
     if !app

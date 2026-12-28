@@ -73,6 +73,8 @@ A domain added in the UI receives nothing until three things are done:
 2. **Say where mail goes.** Microsoft 365, Google Workspace, Exchange Server or another SMTP server. For Exchange and Microsoft 365, the page renders the connector scripts. Set `gateway.addresses` to fill in the gateway's addresses.
 3. **Activate it.** Exchange servers are probed first, and one that would not take mail stops the activation. Then change the MX record.
 
+**Check the DNS records** on a domain's page looks up its MX, SPF, DKIM and DMARC records and says what is wrong and what to publish instead. SPF is checked for each address in `gateway.addresses`. The API has the same at `/api/v1/domains/{domain}/records`. It only looks when asked, and changes nothing.
+
 An active domain can be moved to new mail servers without an outage: the new Exchange servers are checked first, and if one fails nothing changes. A mail server set by anyone other than a platform administrator may only have public addresses, so a tenant cannot aim deliveries inside your network.
 
 Suspending a tenant refuses its mail and locks its people out. If it is an MSP, that includes its customers.
