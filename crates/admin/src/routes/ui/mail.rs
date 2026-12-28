@@ -6,7 +6,7 @@ use super::{
 use crate::{
     auth::Actor,
     rbac::Permission,
-    routes::{domains, health, messages, quarantine, refusals},
+    routes::{domains, health, messages, policies, quarantine, refusals},
     state::AppState,
 };
 use askama::Template;
@@ -124,6 +124,19 @@ pub async fn home(State(state): State<AppState>, actor: Actor) -> Page {
                 href: "/health".into(),
             });
         }
+    }
+    match policies::unseen(&state, &actor).await {
+        Ok(new) if new.is_empty() || !actor.can(Permission::PlatformWrite) => {}
+        Ok(new) => attention.push(Attention {
+            failed: false,
+            text: match new.len() {
+                1 => "1 default policy is waiting for your decision".into(),
+                count => format!("{count} default policies are waiting for your decision"),
+            },
+            href: "/policies".into(),
+        }),
+        // The Policies page says what is wrong with them.
+        Err(err) => tracing::warn!(err = %err.message(), "new default policies not looked for"),
     }
     for host in state.exchange.hosts() {
         if actor.scope.allows(host.tenant_id.as_deref()) && !host.result.passed() {

@@ -390,3 +390,6 @@ td details > summary { font-weight: 500; color: var(--action); }
 .panel ul.records { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
 .panel ul.records li { display: grid; gap: 0.5rem; margin: 0; padding: 1rem 0; border-top: 1px solid var(--line); }
 #records { margin-top: 1.5rem; }
+
+/* A heading for a second list on the page. */
+h2.next { margin: 1.75rem 0 0.75rem; }

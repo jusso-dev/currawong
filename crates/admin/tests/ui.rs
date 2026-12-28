@@ -789,3 +789,63 @@ async fn ui_no_key_is_made_for_a_domain_that_is_not_proved() {
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
     assert!(admin.checks.keys.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn ui_new_default_policies_are_offered_to_the_platform() {
+    let (admin, jo) = acme().await;
+    let root = admin.browser(admin.user("root@example.com.au", Role::PlatformAdmin, None));
+    let auditor = admin.browser(admin.user("ann@example.com.au", Role::Auditor, None));
+    let database = admin.state.cfg.policy.database.as_ref().unwrap();
+    let mut store = currawong_policy::PolicyStore::open(database).unwrap();
+    // As an earlier version filled it.
+    let mut old = currawong_policy::default_pack().clone();
+    old.policies
+        .retain(|p| p.id != "sender-other-tenant" && p.id != "bec-warn");
+    assert!(store.seed(&old).unwrap());
+
+    let page = admin.get(&root, "/policies").await;
+    for shown in [
+        "Default policies you do not have",
+        "sender-other-tenant",
+        "allow that first",
+        "it has the flag bec.display_name_spoof",
+        "It acts on mail straight away",
+    ] {
+        assert!(page.body.contains(shown), "no {shown}: {}", page.body);
+    }
+    let home = admin.get(&root, "/").await;
+    assert!(home
+        .body
+        .contains("2 default policies are waiting for your decision"));
+    for who in [&jo, &auditor] {
+        for path in ["/policies", "/"] {
+            let page = admin.get(who, path).await;
+            assert!(
+                !page.body.contains("efault policies"),
+                "{path}: {}",
+                page.body
+            );
+        }
+    }
+    for who in [&jo, &auditor] {
+        let path = "/api/v1/policy-pack/new/bec-warn";
+        let refused = admin.call(Some(who), Method::POST, path, "").await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    }
+    assert!(store.get(None, "bec-warn").unwrap().is_none());
+
+    let added = admin
+        .post(&root, "/policies/new/sender-other-tenant/add", "")
+        .await;
+    assert_eq!(added.location(), "/policies?done=added");
+    assert!(store.get(None, "sender-other-tenant").unwrap().is_some());
+    let path = "/api/v1/policy-pack/new/bec-warn";
+    let left_out = admin.call(Some(&root), Method::DELETE, path, "").await;
+    assert_eq!(left_out.status, StatusCode::NO_CONTENT, "{}", left_out.body);
+    let again = admin.call(Some(&root), Method::POST, path, "").await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+    let none = admin.get(&root, "/api/v1/policy-pack/new").await;
+    assert_eq!(none.body, "[]");
+    let page = admin.get(&root, "/policies").await;
+    assert!(!page.body.contains("you do not have"));
+}

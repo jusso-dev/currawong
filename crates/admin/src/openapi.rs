@@ -101,7 +101,7 @@ impl Modify for OperationIds {
         refusals::list, removals::list, removals::create,
         quarantine::list, quarantine::get, quarantine::release, quarantine::delete,
         policies::list, policies::get, policies::put, policies::delete, policies::export,
-        policies::import,
+        policies::import, policies::list_new, policies::add_new, policies::dismiss_new,
         domains::list, domains::create, domains::get, domains::delete, domains::verify,
         domains::set_route, records::get, records::create_key, records::activate_key, domains::activate, domains::deactivate,
         setup::get, setup::check_now, setup::check_pasted, setup::journal,

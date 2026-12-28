@@ -7,8 +7,8 @@
 //!
 //! Calls are synchronous. Async callers run them on a blocking thread.
 use crate::model::{valid_tenant, Policy, PolicyError, PolicySet, Scope};
-use rusqlite::{params, Connection, OptionalExtension};
-use std::path::Path;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::{collections::BTreeSet, path::Path};
 
 /// Applied in order, each in one transaction with its `PRAGMA user_version`,
 /// which records how many have run. A crash part-way changes nothing.
@@ -29,6 +29,15 @@ const POLICY_COLUMNS: &[&str] = &[
     "conditions TEXT",
     "actions TEXT",
 ];
+
+/// What to do with a default policy that is not in the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decided {
+    Add,
+    /// Add it as a dry run: it explains what it would do and does nothing.
+    Try,
+    LeaveOut,
+}
 
 pub struct PolicyStore {
     conn: Connection,
@@ -154,9 +163,40 @@ impl PolicyStore {
         })
     }
 
+    /// The platform policies of `pack` that nobody here has seen: a newer
+    /// version has them, and a database is seeded only once. In the order they
+    /// run. Those that were here and were deleted are not among them.
+    pub fn unseen(&self, pack: &PolicySet) -> Result<Vec<Policy>, PolicyError> {
+        unseen(&self.conn, pack)
+    }
+
+    /// Decide about a policy of [`Self::unseen`]. `false` when it is not one of
+    /// them any more, and then nothing changes.
+    pub fn settle(
+        &mut self,
+        pack: &PolicySet,
+        id: &str,
+        decision: Decided,
+    ) -> Result<bool, PolicyError> {
+        self.write(|tx| {
+            let Some(mut policy) = unseen(tx, pack)?.into_iter().find(|p| p.id == id) else {
+                return Ok(false);
+            };
+            if decision != Decided::LeaveOut {
+                policy.dry_run |= decision == Decided::Try;
+                upsert(tx, &owned(None, &policy)?)?;
+            }
+            mark_seen(tx, [policy.id])?;
+            Ok(true)
+        })
+    }
+
     pub fn delete(&mut self, owner: Option<&str>, id: &str) -> Result<bool, PolicyError> {
         let owner = namespace(owner)?;
         self.write(|tx| {
+            if owner.is_empty() {
+                mark_seen(tx, [id.to_string()])?;
+            }
             let changed = tx
                 .execute(
                     "DELETE FROM policies WHERE tenant_id = ?1 AND id = ?2",
@@ -196,6 +236,10 @@ impl PolicyStore {
             .collect::<Result<Vec<_>, _>>()?;
         let owner = namespace(owner)?;
         self.write(|tx| {
+            if owner.is_empty() {
+                let before = self::policies(tx, Some(None))?;
+                mark_seen(tx, before.into_iter().map(|policy| policy.id))?;
+            }
             tx.execute("DELETE FROM policies WHERE tenant_id = ?1", [owner])
                 .map_err(db)?;
             for policy in &policies {
@@ -264,6 +308,8 @@ impl PolicyStore {
                     set_group(tx, tenant, name, members)?;
                 }
             }
+            let platform = set.policies.iter().filter(|p| p.tenant_id.is_none());
+            mark_seen(tx, platform.map(|policy| policy.id.clone()))?;
             tx.execute(
                 "INSERT OR REPLACE INTO policy_meta (key, value) VALUES ('seeded', '1')",
                 [],
@@ -278,7 +324,12 @@ impl PolicyStore {
         &mut self,
         f: impl FnOnce(&Connection) -> Result<T, PolicyError>,
     ) -> Result<T, PolicyError> {
-        let tx = self.conn.transaction().map_err(db)?;
+        // What `f` reads first must still hold when it writes, and a second
+        // writer has to wait, not fail.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db)?;
         let out = f(&tx)?;
         tx.execute(
             "INSERT INTO policy_meta (key, value) VALUES ('revision', '1') \
@@ -289,6 +340,43 @@ impl PolicyStore {
         tx.commit().map_err(db)?;
         Ok(out)
     }
+}
+
+fn unseen(conn: &Connection, pack: &PolicySet) -> Result<Vec<Policy>, PolicyError> {
+    let mut seen = seen(conn)?;
+    seen.extend(policies(conn, Some(None))?.into_iter().map(|p| p.id));
+    let new = |policy: &&Policy| policy.tenant_id.is_none() && !seen.contains(&policy.id);
+    let mut found: Vec<Policy> = pack.policies.iter().filter(new).cloned().collect();
+    found.sort_by(|a, b| (a.priority, &a.id).cmp(&(b.priority, &b.id)));
+    Ok(found)
+}
+
+/// Ids of platform policies that were here once, or were turned down.
+fn seen(conn: &Connection) -> Result<BTreeSet<String>, PolicyError> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM policy_meta WHERE key = 'seen'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db)?;
+    match stored {
+        Some(text) => serde_json::from_str(&text).map_err(db),
+        // Seeded by a version that did not write them down.
+        None => Ok(BTreeSet::new()),
+    }
+}
+
+fn mark_seen(conn: &Connection, ids: impl IntoIterator<Item = String>) -> Result<(), PolicyError> {
+    let mut all = seen(conn)?;
+    all.extend(ids);
+    conn.execute(
+        "INSERT OR REPLACE INTO policy_meta (key, value) VALUES ('seen', ?1)",
+        [serde_json::to_string(&all).map_err(db)?],
+    )
+    .map_err(db)?;
+    Ok(())
 }
 
 fn snapshot(conn: &Connection) -> Result<PolicySet, PolicyError> {

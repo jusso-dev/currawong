@@ -44,10 +44,10 @@ conditions = [{ flag = "threat_intel.url" }, { score = { name = "threat_intel", 
 actions = [{ add_header = { name = "X-Currawong-Warning", value = "link reported as suspicious" } }, "deliver"]
 ```
 
-If your gateway keeps its policies in a database (`policy.database`), the two
-new default policies are not added to it: the pack only seeds an empty database.
-Add `threat-intel-attachment` and `threat-intel-url` from
-`config/policies/default.toml` yourself.
+If your gateway keeps its policies in a database (`policy.database`) from before
+these two existed, add `threat-intel-attachment` and `threat-intel-url` on the
+**Policies** page: see
+[Default policies you do not have](../admin.md#default-policies-you-do-not-have).
 
 The refusal a sender sees and the page shown for a blocked click do not say
 which feed or indicator matched. Feeds such as CTIS are shared under terms that

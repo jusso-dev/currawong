@@ -202,7 +202,7 @@ impl World {
             "quarantine" => &self.held,
             "users" => &self.user,
             "tenants" => "bravo",
-            "policies" => "BRAVO-policy",
+            "policies" | "policy-pack" => "BRAVO-policy",
             "domains" => "bravo-secret.example",
             "smtp-logins" => "BRAVO-scanner",
             "me" | "account" => "not-a-token",

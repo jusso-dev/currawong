@@ -83,6 +83,12 @@ Suspending a tenant refuses its mail and locks its people out. If it is an MSP, 
 
 Deleting a tenant removes its recipients, policies and mailbox secrets at once. Its messages, held mail and audit log stay until their own retention ends, and its id is never given to another tenant.
 
+## Default policies you do not have
+
+A policy database (`policy.database`) is filled from the policy pack once, and an update does not change it: your policies are yours. Policies that the pack has and your database never had are listed on the **Policies** page for platform administrators, and the overview says so. **Try it first** adds one as a dry run, which says in the log what it would do. **Add** makes it act at once. **Leave out** takes it off the list for good. The API has them at `/api/v1/policy-pack/new`.
+
+The list goes by name. A database made before this was recorded also lists default policies that you deleted or renamed: leave those out once. Changes to a default policy you already have are not listed. With a pack file of your own (`policy.pack`), the list comes from that file.
+
 ## Removing delivered mail
 
 **Messages → Remove delivered mail** finds messages by sender, recipient, subject or `Message-ID`, shows what it found, and removes them once you give a reason. Copies still waiting for delivery are held in quarantine instead. The result for each mailbox is on the same page. The mailbox platforms are described in [m365.md](integrations/m365.md), [google-workspace.md](integrations/google-workspace.md) and [exchange-remediation.md](integrations/exchange-remediation.md). Their secrets can be entered on the tenant's page: they are sealed in the state database and never shown again.
@@ -131,5 +137,5 @@ Someone who holds both the database and `state.key_path` can forge the chain, an
 - Forms are refused unless they come from the UI's own pages with that session's token. The pages allow no inline script, no outside content and no framing.
 - Only hashes of session and API tokens are stored. Tokens work on the API only, not on the pages.
 - The listener takes 512 connections, 64 from one address, and closes one that sends nothing for 30 seconds.
-- A tenant cannot write as another one. SMTP refuses an envelope sender whose domain is not the tenant's. Mail with another tenant's address in the From header, which is what people see, gets the flag `sender.other_tenant`, and the policy `sender-other-tenant` of the default pack holds it. Mail of theirs that is only forwarded passes DMARC and is left alone. If your policies are in a database (`policy.database`), that policy is not added to it by an update: add one with that flag as its condition that quarantines to `bec`.
+- A tenant cannot write as another one. SMTP refuses an envelope sender whose domain is not the tenant's. Mail with another tenant's address in the From header, which is what people see, gets the flag `sender.other_tenant`, and the policy `sender-other-tenant` of the default pack holds it. Mail of theirs that is only forwarded passes DMARC and is left alone. If your policies are in a database (`policy.database`), add that policy yourself: see [Default policies you do not have](#default-policies-you-do-not-have).
 - What one tenant can do to the others' mail is limited: half of the delivery places (`delivery.max_per_tenant`), 32 servers in a route, and 500 policies, 2,000 conditions and 50,000 group members.

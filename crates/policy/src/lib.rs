@@ -1,12 +1,14 @@
 //! Policy engine: `ScanReport` -> `Signals` -> built-in floor and layered
 //! policies -> one `Decision` per recipient, with an explanation of which
 //! policies matched.
+mod about;
 pub mod eval;
 mod lint;
 pub mod model;
 pub mod signals;
 pub mod store;
 
+pub use about::about;
 pub use eval::{
     evaluate, evaluate_message, evaluate_signals, Context, Decision, Matched, MessageDecision,
 };
@@ -15,7 +17,7 @@ pub use model::{
     Condition, Flow, GroupIndex, Policy, PolicyError, PolicySet, Scope, FLOOR_RULES,
 };
 pub use signals::Signals;
-pub use store::PolicyStore;
+pub use store::{Decided, PolicyStore};
 
 use currawong_core::{config::PolicyConfig, Direction, ScanReport, Verdict};
 use std::{sync::OnceLock, time::SystemTime};

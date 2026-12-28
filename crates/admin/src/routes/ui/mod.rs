@@ -49,6 +49,7 @@ pub fn table() -> Vec<Route> {
         get "/policies/edit" PoliciesRead manage::edit_policy;
         post "/policies/edit" PoliciesWrite manage::save_policy;
         post "/policies/delete" PoliciesWrite manage::delete_policy;
+        post "/policies/new/{id}/{decision}" PlatformWrite manage::settle_policy;
         get "/domains" DomainsRead manage::domains;
         post "/domains" DomainsWrite manage::add_domain;
         get "/domains/{domain}" DomainsRead manage::domain;
@@ -182,6 +183,8 @@ impl Ctx {
                 "saved" => "Saved.",
                 "removed" => "Removed.",
                 "added" => "Added.",
+                "dismissed" => "Left out. It is not offered again.",
+                "trying" => "Added as a dry run. It says in the log what it would do. Edit it to make it act.",
                 "removal" => "Removal queued. Each mailbox's result appears here when it is done.",
                 "unlocked" => "Unlocked. They can ask for a new code from the same link.",
                 "withdrawn" => "Withdrawn. The link no longer opens the message. See below whether it was opened before.",
@@ -374,6 +377,8 @@ pub fn action_text(action: &str) -> String {
         "mailbox.secret" => "entered the mailbox secret for".into(),
         "user.password" => "changed the password of".into(),
         "user.reset" => "reset the sign-in of".into(),
+        "policy.try" => "started a dry run of the policy".into(),
+        "policy.dismiss" => "left out the default policy".into(),
         "dkim.create" => "made a signing key for".into(),
         "dkim.activate" => "started to sign mail of".into(),
         "portal.withdraw" => "withdrew the secure message".into(),

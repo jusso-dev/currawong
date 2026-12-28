@@ -1,14 +1,14 @@
 //! Policies. A tenant edits its own; the platform's apply to everyone and
 //! only a platform administrator edits them. The pipeline notices a change
 //! on its next pass.
-use crate::{auth::Actor, error::ApiError, openapi::Errors, state::AppState};
+use crate::{auth::Actor, error::ApiError, openapi::Errors, rbac::Permission, state::AppState};
 use axum::{
     extract::{Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
-use currawong_policy::{load_pack, Policy, PolicyStore};
+use currawong_policy::{load_pack, Decided, Policy, PolicyStore};
 use currawong_quarantine::Role;
 use serde::{Deserialize, Serialize};
 use utoipa::{
@@ -91,6 +91,61 @@ pub async fn all(state: &AppState, actor: &Actor, asked: &Owner) -> Result<Vec<P
             Ok(pack)
         })
         .await
+}
+
+/// Policies of the pack that the database never had, for those who look after
+/// the platform. Empty for everyone else, and without a database.
+pub async fn unseen(state: &AppState, actor: &Actor) -> Result<Vec<Policy>, ApiError> {
+    if !editable(state) || !actor.can(Permission::PlatformRead) {
+        return Ok(Vec::new());
+    }
+    state
+        .run(|s| {
+            let pack = match load_pack(&s.cfg.policy) {
+                Ok(pack) => pack,
+                Err(err) => {
+                    // Not read any more once the database is there.
+                    tracing::warn!(%err, "policy pack not read, so it is not known what is new in it");
+                    return Ok(Vec::new());
+                }
+            };
+            Ok(open(s)?.unseen(&pack)?)
+        })
+        .await
+}
+
+/// Add a policy of [`unseen`], try it, or do not offer it again.
+pub async fn settle(
+    state: &AppState,
+    actor: &Actor,
+    id: &str,
+    decision: Decided,
+) -> Result<(), ApiError> {
+    let gone = || {
+        ApiError::Conflict(format!(
+            "{id} is not waiting for a decision: it was added or left out already"
+        ))
+    };
+    let unseen = unseen(state, actor).await?;
+    let policy = unseen.into_iter().find(|policy| policy.id == id);
+    let policy = policy.ok_or_else(gone)?;
+    let details = serde_json::to_value(&policy).map_err(ApiError::internal)?;
+    let settled = state.run(move |s| {
+        let pack = load_pack(&s.cfg.policy)?;
+        Ok(open(s)?.settle(&pack, &policy.id, decision)?)
+    });
+    let work = async {
+        match settled.await? {
+            true => Ok(()),
+            false => Err(gone()),
+        }
+    };
+    let action = match decision {
+        Decided::Add => "policy.add",
+        Decided::Try => "policy.try",
+        Decided::LeaveOut => "policy.dismiss",
+    };
+    state.audited(actor, None, action, id, details, work).await
 }
 
 /// What can never be true in each of `policies`, in the same order. Groups are
@@ -289,5 +344,60 @@ pub async fn import(
     state
         .audited(&actor, tenant, "policy.import", "pack", details, work)
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Default policies without a decision
+///
+/// A policy database is filled from the policy pack once. Policies that the
+/// pack has and the database never had are listed here until they are added or
+/// left out. For platform administrators.
+#[utoipa::path(get, path = "/api/v1/policy-pack/new", tag = "policies",
+    responses((status = 200, description = "In evaluation order", body = Vec<PolicyBody>), Errors))]
+pub async fn list_new(
+    State(state): State<AppState>,
+    actor: Actor,
+) -> Result<Json<Vec<PolicyBody>>, ApiError> {
+    let policies = unseen(&state, &actor).await?;
+    Ok(Json(policies.into_iter().map(PolicyBody).collect()))
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(default)]
+pub struct Trial {
+    /// Add it as a dry run, which explains what it would do and does nothing.
+    pub dry_run: bool,
+}
+
+/// Add a default policy
+#[utoipa::path(post, path = "/api/v1/policy-pack/new/{id}", tag = "policies",
+    params(("id" = String, Path, description = "Policy id"), Trial),
+    responses((status = 204, description = "Added"), Errors))]
+pub async fn add_new(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Query(trial): Query<Trial>,
+) -> Result<StatusCode, ApiError> {
+    let decision = if trial.dry_run {
+        Decided::Try
+    } else {
+        Decided::Add
+    };
+    settle(&state, &actor, &id, decision).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Leave out a default policy
+#[utoipa::path(delete, path = "/api/v1/policy-pack/new/{id}", tag = "policies",
+    params(("id" = String, Path, description = "Policy id")),
+    responses((status = 204, description = "Not listed again"), Errors))]
+pub async fn dismiss_new(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    settle(&state, &actor, &id, Decided::LeaveOut).await?;
     Ok(StatusCode::NO_CONTENT)
 }

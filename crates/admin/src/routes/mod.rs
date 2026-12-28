@@ -102,6 +102,9 @@ pub fn api() -> Vec<Route> {
         delete "/api/v1/policies/{id}" PoliciesWrite policies::delete;
         get "/api/v1/policy-pack" PoliciesRead policies::export;
         put "/api/v1/policy-pack" PoliciesWrite policies::import;
+        get "/api/v1/policy-pack/new" PlatformRead policies::list_new;
+        post "/api/v1/policy-pack/new/{id}" PlatformWrite policies::add_new;
+        delete "/api/v1/policy-pack/new/{id}" PlatformWrite policies::dismiss_new;
 
         get "/api/v1/domains" DomainsRead domains::list;
         post "/api/v1/domains" DomainsWrite domains::create;

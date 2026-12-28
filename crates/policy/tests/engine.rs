@@ -3,7 +3,7 @@ use currawong_core::{
     ThreatIntelMatch, Verdict,
 };
 use currawong_policy::{
-    decide, default_pack, evaluate, evaluate_signals, Action, Condition, Context, Policy,
+    decide, default_pack, evaluate, evaluate_signals, Action, Condition, Context, Decided, Policy,
     PolicySet, PolicyStore, Scope, Signals,
 };
 
@@ -1435,4 +1435,46 @@ fn a_tenant_can_only_add_so_much_to_everyones_path() {
     assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
     store.forget("t").unwrap();
     assert!(store.load().unwrap().tenant_groups.is_empty());
+}
+
+#[test]
+fn a_seeded_database_is_told_of_new_default_policies_once() {
+    let mut store = PolicyStore::open_in_memory().unwrap();
+    let ids = |found: Vec<Policy>| -> Vec<String> { found.into_iter().map(|p| p.id).collect() };
+    let mut old = default_pack().clone();
+    let brought = ["bec-warn", "sender-other-tenant", "spam-tag"];
+    old.policies.retain(|p| !brought.contains(&p.id.as_str()));
+    assert!(store.seed(&old).unwrap());
+    let now = default_pack();
+    // In the order they run.
+    assert_eq!(
+        ids(store.unseen(now).unwrap()),
+        ["bec-warn", "sender-other-tenant", "spam-tag"]
+    );
+    assert!(store
+        .settle(now, "sender-other-tenant", Decided::Add)
+        .unwrap());
+    let added = store.get(None, "sender-other-tenant").unwrap();
+    let packed = now.policies.iter().find(|p| p.id == "sender-other-tenant");
+    assert_eq!(added.as_ref(), packed);
+    assert!(store.settle(now, "bec-warn", Decided::LeaveOut).unwrap());
+    assert!(store.get(None, "bec-warn").unwrap().is_none());
+    // Neither a second time, nor one that was never new.
+    assert!(!store.settle(now, "bec-warn", Decided::Add).unwrap());
+    assert!(!store.settle(now, "spam-quarantine", Decided::Add).unwrap());
+    // Deleted on purpose, one by one or by an import.
+    store.delete(None, "spam-quarantine").unwrap();
+    store.delete(None, "sender-other-tenant").unwrap();
+    assert_eq!(ids(store.unseen(now).unwrap()), ["spam-tag"]);
+    store.import(None, &PolicySet::default()).unwrap();
+    assert_eq!(ids(store.unseen(now).unwrap()), ["spam-tag"]);
+    // A tenant's policy of the same name says nothing about the platform's.
+    let mut own = packed.unwrap().clone();
+    own.id = "spam-tag".into();
+    own.scope = Scope::Tenant;
+    store.upsert(Some("acme"), &own).unwrap();
+    store.delete(Some("acme"), "spam-tag").unwrap();
+    assert_eq!(ids(store.unseen(now).unwrap()), ["spam-tag"]);
+    assert!(store.settle(now, "spam-tag", Decided::Try).unwrap());
+    assert!(store.get(None, "spam-tag").unwrap().unwrap().dry_run);
 }

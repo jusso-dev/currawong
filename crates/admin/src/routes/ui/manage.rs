@@ -18,7 +18,7 @@ use axum::{
     Form,
 };
 use currawong_core::config::{DomainRoute, ExchangeVersion, MailboxPlatform};
-use currawong_policy::{Policy, PolicySet};
+use currawong_policy::{Decided, Policy, PolicySet};
 use currawong_quarantine::Role;
 use currawong_store::{Tenant, TenantKind};
 use serde::Deserialize;
@@ -81,6 +81,53 @@ fn words(value: &impl serde::Serialize) -> String {
     }
 }
 
+struct NewPolicy {
+    id: String,
+    path: String,
+    /// What it does, for one of the built-in pack.
+    about: &'static str,
+    when: String,
+    then: String,
+    scope: String,
+    priority: i64,
+    enabled: bool,
+    dry_run: bool,
+    warnings: Vec<String>,
+}
+
+fn new_policy((policy, mut warnings): (Policy, Vec<String>)) -> NewPolicy {
+    let when: Vec<String> = policy.conditions.iter().map(|c| c.text()).collect();
+    if !policy.override_floor.is_empty() {
+        warnings.push(format!(
+            "It lifts a built-in protection: {}",
+            policy.override_floor.join(", ")
+        ));
+    }
+    NewPolicy {
+        path: format!("/policies/new/{}", segment(&policy.id)),
+        about: currawong_policy::about(&policy).unwrap_or_default(),
+        when: match when.is_empty() {
+            true => "always".into(),
+            false => when.join(", and "),
+        },
+        then: policy
+            .actions
+            .iter()
+            .map(words)
+            .collect::<Vec<_>>()
+            .join("; "),
+        scope: match &policy.scope {
+            currawong_policy::Scope::Global => "all mail".into(),
+            scope => words(scope),
+        },
+        priority: policy.priority,
+        enabled: policy.enabled,
+        dry_run: policy.dry_run,
+        warnings,
+        id: policy.id,
+    }
+}
+
 #[derive(Template)]
 #[template(path = "ui/policies.html")]
 struct PoliciesPage {
@@ -91,6 +138,9 @@ struct PoliciesPage {
     platform: bool,
     can_choose_platform: bool,
     rows: Vec<PolicyLine>,
+    /// New in the default pack, and not here yet.
+    unseen: Vec<NewPolicy>,
+    can_settle: bool,
     editable: bool,
     can_write: bool,
     new_href: String,
@@ -103,6 +153,13 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
     let warnings = policies::warnings(&state, found.clone()).await.on(&actor)?;
     let shown = owner.tenant.clone().or(actor.tenant_id.clone());
     let editable = policies::editable(&state);
+    let unseen = match &shown {
+        None => policies::unseen(&state, &actor).await.on(&actor)?,
+        Some(_) => Vec::new(),
+    };
+    let doubts = policies::warnings(&state, unseen.clone())
+        .await
+        .on(&actor)?;
     Ok(page(&PoliciesPage {
         ctx: Ctx::new(&actor, "Policies", "/policies").done(at.done.as_deref()),
         tenants: tenant_choices(&state, &actor).await.on(&actor)?,
@@ -130,11 +187,30 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
                 warnings,
             })
             .collect(),
+        can_settle: actor.can(Permission::PlatformWrite),
+        unseen: unseen.into_iter().zip(doubts).map(new_policy).collect(),
         editable,
         can_write: editable && actor.can(Permission::PoliciesWrite),
         new_href: link("/policies/edit", &[("tenant", &at.tenant)]),
         tenant: at.tenant,
     }))
+}
+
+pub async fn settle_policy(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path((id, decision)): Path<(String, String)>,
+) -> Page {
+    let (decision, done) = match decision.as_str() {
+        "add" => (Decided::Add, "added"),
+        "try" => (Decided::Try, "trying"),
+        "leave-out" => (Decided::LeaveOut, "dismissed"),
+        _ => return Err(ApiError::NotFound).on(&actor),
+    };
+    policies::settle(&state, &actor, &id, decision)
+        .await
+        .on(&actor)?;
+    Ok(back_to("/policies", done))
 }
 
 #[derive(Default, Deserialize)]

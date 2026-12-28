@@ -1,4 +1,5 @@
 {% extends "ui/base.html" %}
+{% import "ui/parts.html" as p %}
 {% block main %}
 <div class="head"><div><h1>Policies</h1><p>{% if platform %}These apply to every tenant's mail.{% else %}These apply to this tenant's mail, with the platform's policies.{% endif %} A policy for a person runs before one for a domain, and one for a domain before one for everybody. Within those, the lowest priority number runs first.</p></div>
 {% if can_write %}<a class="button main" href="{{ new_href }}">New policy</a>{% endif %}</div>
@@ -7,6 +8,15 @@
 {% for option in tenants %}<option value="{{ option.id }}"{% if option.id == tenant %} selected{% endif %}>{{ option.name }}</option>
 {% endfor %}</select></div><div><button>Show</button></div></form>{% endif %}
 {% if !editable %}<div class="note"><p>These come from the policy pack file. Set <code>policy.database</code> in the configuration to edit policies here.</p></div>{% endif %}
+{% if !unseen.is_empty() %}<section class="stack"><div><h2>Default policies you do not have</h2><p class="hint">These are in the policy pack and not in your policies, most often because a newer version brought them. Some may be ones you deleted or renamed before this list existed: leave those out. A policy you try first says in the log what it would do, and does nothing.</p></div>
+<div class="scroll cards"><table><thead><tr><th scope="col">Policy</th><th scope="col">What it does</th>{% if can_settle %}<th scope="col"><span class="hidden">Actions</span></th>{% endif %}</tr></thead><tbody>
+{% for policy in unseen %}<tr><td class="wrap">{{ policy.id }}{% if !policy.enabled %} <span class="tag">Off</span>{% else if policy.dry_run %} <span class="tag wait">Dry run</span>{% endif %}<span class="sub">Applies to {{ policy.scope }}, priority {{ policy.priority }}</span></td>
+<td class="wrap">{% if !policy.about.is_empty() %}{{ policy.about }}<span class="sub">{% endif %}When {{ policy.when }}: {{ policy.then }}{% if !policy.about.is_empty() %}</span>{% endif %}{% for warning in policy.warnings %}<span class="sub"><span class="tag wait">Take care</span> {{ warning }}</span>{% endfor %}{% if !policy.enabled %}<span class="sub">It comes switched off, so it does nothing until you edit it.</span>{% endif %}</td>
+{% if can_settle %}<td class="actions">{% if policy.enabled && !policy.dry_run %}<form method="post" action="{{ policy.path }}/try"><input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><button class="small">Try it first<span class="hidden"> {{ policy.id }}</span></button></form>{% endif %}
+{% call p::ask(format!("{}/add", policy.path), ctx.csrf, "Add", "small", format!("Add {}? It acts on mail straight away.", policy.id), "Add it", policy.id) %}{% endcall %}
+{% call p::ask(format!("{}/leave-out", policy.path), ctx.csrf, "Leave out", "small", format!("Leave out {}? It is not offered again. To use it later, copy it from the policy pack into a new policy.", policy.id), "Leave it out", policy.id) %}{% endcall %}</td>{% endif %}</tr>
+{% endfor %}</tbody></table></div></section>
+<h2 class="next">Your policies</h2>{% endif %}
 {% if rows.is_empty() %}<div class="scroll empty"><p>No policies here yet.</p></div>{% else %}
 <div class="scroll cards"><table><thead><tr><th scope="col">Policy</th><th scope="col">Applies to</th><th scope="col" class="number">Priority</th><th scope="col">Then</th><th scope="col">State</th></tr></thead><tbody>
 {% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.id }}</a>{% if !row.warnings.is_empty() %} <span class="tag wait">Needs attention</span>{% endif %}{% for warning in row.warnings %}<span class="sub">{{ warning }}</span>{% endfor %}</td><td class="wrap" data-label="Applies to">{{ row.scope }}</td><td class="number" data-label="Priority">{{ row.priority }}</td><td class="wrap" data-label="Then">{{ row.actions }}</td>
