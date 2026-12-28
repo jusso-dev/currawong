@@ -560,6 +560,13 @@ jobs:
       - run: helm lint deploy/helm/currawong
       - run: helm template ci deploy/helm/currawong > /dev/null
       - run: helm template ci deploy/helm/currawong --set admin.service=true | grep -q "currawong-admin"
+      - name: IPv6 is asked for only when set
+        run: |
+          if helm template ci deploy/helm/currawong | grep -q ipFamil; then exit 1; fi
+          helm template ci deploy/helm/currawong --set service.ipFamilyPolicy=PreferDualStack \
+            --set 'service.ipFamilies={IPv4,IPv6}' > dual.yaml
+          grep -q "ipFamilyPolicy: PreferDualStack" dual.yaml
+          grep -qF 'ipFamilies: ["IPv4","IPv6"]' dual.yaml
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')

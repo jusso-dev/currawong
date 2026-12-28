@@ -55,6 +55,12 @@ service:
   # and rate limits depend on.
   type: LoadBalancer
   externalTrafficPolicy: Local
+  # To take mail over IPv6 as well, on a cluster that has it: PreferDualStack
+  # or RequireDualStack. The listeners in `config` have to say "[::]:25", and
+  # so on, in place of "0.0.0.0:25". See "IPv6" in docs/packaging.md.
+  ipFamilyPolicy: ""
+  # The order matters where only one address is given out, such as [IPv4, IPv6].
+  ipFamilies: []
   annotations: {}
 
 # The admin UI and API on port 443 of a ClusterIP service, for an ingress or

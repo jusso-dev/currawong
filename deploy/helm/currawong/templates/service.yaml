@@ -14,6 +14,12 @@ spec:
   {{- if ne .Values.service.type "ClusterIP" }}
   externalTrafficPolicy: {{ .Values.service.externalTrafficPolicy }}
   {{- end }}
+  {{- with .Values.service.ipFamilyPolicy }}
+  ipFamilyPolicy: {{ . }}
+  {{- end }}
+  {{- with .Values.service.ipFamilies }}
+  ipFamilies: {{ toJson . }}
+  {{- end }}
   selector:
     app.kubernetes.io/name: currawong
     app.kubernetes.io/instance: {{ .Release.Name }}

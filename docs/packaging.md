@@ -59,6 +59,8 @@ The listeners take IPv4 connections only, because a listener on an IPv6 address 
 4. Add your own IPv6 ranges wherever the configuration lists your IPv4 ranges, such as the networks allowed to relay.
 5. Only then publish an AAAA record for the MX host name. Once it is there, many senders try IPv6 first.
 
+In Kubernetes the cluster and its load balancer need IPv6 too. Set `service.ipFamilyPolicy` to `PreferDualStack` in the chart's values, together with the listeners in `config`.
+
 To give IPv4 and IPv6 different settings, or to use one IPv6 address of the host, keep the IPv4 listener and add a second one on the same port with a name of its own:
 
 ```toml
