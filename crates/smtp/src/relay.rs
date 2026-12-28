@@ -603,7 +603,7 @@ fn locked(ip: IpAddr, login: Option<(&str, String)>) -> Event {
 }
 
 /// IPv4 addresses are counted alone; IPv6 by /64, since one host owns a /64.
-fn ip_key(ip: IpAddr) -> String {
+pub fn ip_key(ip: IpAddr) -> String {
     match ip.to_canonical() {
         IpAddr::V4(v4) => format!("ip:{v4}"),
         IpAddr::V6(v6) => {

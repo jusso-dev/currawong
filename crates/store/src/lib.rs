@@ -9,6 +9,7 @@ pub mod branding;
 pub mod import;
 pub mod messages;
 pub mod recipients;
+pub mod refusals;
 pub mod seal;
 pub mod tenants;
 pub mod trial;
@@ -19,6 +20,7 @@ pub use branding::{Branding, BrandingStore};
 pub use import::{import_recipients, ImportReport};
 pub use messages::{MessageLog, MessageQuery, MessageRow, NewMessage};
 pub use recipients::{Lookup, Recipient, RecipientDirectory, RecipientLocation};
+pub use refusals::{NewRefusal, RefusalLog, RefusalQuery, RefusalRow};
 pub use seal::{Sealer, SecretStore};
 pub use tenants::{Domain, NewTenant, Tenant, TenantError, TenantKind, TenantStore};
 pub use trial::{trial_report, TrialReport};
@@ -205,6 +207,7 @@ pub struct State {
     pub db: StateDb,
     pub sealer: Sealer,
     pub messages: MessageLog,
+    pub refusals: RefusalLog,
     pub recipients: RecipientDirectory,
     pub audit: AuditLog,
     pub secrets: SecretStore,
@@ -228,6 +231,7 @@ impl State {
     fn with(db: StateDb, sealer: Sealer) -> Result<Self> {
         Ok(Self {
             messages: MessageLog::new(db.clone())?,
+            refusals: RefusalLog::new(db.clone())?,
             recipients: RecipientDirectory::new(db.clone())?,
             audit: AuditLog::new(db.clone(), sealer.derive("audit-chain"))?,
             secrets: SecretStore::new(db.clone(), sealer.clone())?,

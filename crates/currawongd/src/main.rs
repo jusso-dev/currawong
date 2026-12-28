@@ -310,6 +310,14 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     if let Some(intel) = &intel {
         checks = checks.with_check(intel.clone());
     }
+    let (refused, turned_away) = tokio::sync::mpsc::channel(currawongd::refusals::QUEUE);
+    checks = checks.with_refusals(refused);
+    tokio::spawn(currawongd::refusals::record(
+        Arc::clone(&cfg),
+        state.clone(),
+        turned_away,
+        shutdown.clone(),
+    ));
     let checks = Arc::new(currawongd::exchange::with_callout(
         checks,
         &cfg,

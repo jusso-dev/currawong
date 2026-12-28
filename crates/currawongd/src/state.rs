@@ -10,7 +10,9 @@ use currawong_smtp::{
 };
 use currawong_spool::Envelope;
 use currawong_store::{
-    recipients::normalise, Lookup, MessageLog, NewMessage, RecipientDirectory, State,
+    recipients::normalise,
+    refusals::{MAX_ROWS, MAX_TENANT_ROWS},
+    Lookup, MessageLog, NewMessage, RecipientDirectory, State,
 };
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -226,8 +228,12 @@ pub async fn purge_messages(state: State, retention_days: u64, shutdown: Cancell
         let before = time::OffsetDateTime::now_utc()
             .unix_timestamp()
             .saturating_sub(keep);
-        let log = state.messages.clone();
-        match tokio::task::spawn_blocking(move || log.purge(before)).await {
+        let (log, refusals) = (state.messages.clone(), state.refusals.clone());
+        let purge = move || {
+            let refused = refusals.purge(before, MAX_TENANT_ROWS, MAX_ROWS)?;
+            log.purge(before).map(|rows| rows + refused)
+        };
+        match tokio::task::spawn_blocking(purge).await {
             Ok(Ok(0)) => {}
             Ok(Ok(rows)) => tracing::info!(rows, "old message log rows removed"),
             Ok(Err(err)) => tracing::error!(%err, "message log purge failed"),

@@ -1,0 +1,27 @@
+{% extends "ui/base.html" %}
+{% block main %}
+<div class="head"><div><div class="crumb"><a href="/messages">Messages</a></div><h1>Refused mail</h1><p>Mail that was turned away before Currawong took it, so it is not among the messages. The sender's server got the answer shown here and usually passes it on to the sender.</p></div></div>
+<form class="filters" method="get" action="/refused" role="search" hx-get="/refused" hx-target="#results" hx-select="#results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change, input delay:400ms from:find input[type=text]">
+<div><label for="f-sender">Sender or domain</label><input id="f-sender" type="text" name="sender" value="{{ search.sender }}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="sender-hint"></div>
+<div><label for="f-recipient">Recipient or domain</label><input id="f-recipient" type="text" name="recipient" value="{{ search.recipient }}" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+<div><label for="f-ip">Server address</label><input id="f-ip" type="text" name="ip" value="{{ search.ip }}" placeholder="192.0.2.1" autocomplete="off" spellcheck="false"></div>
+{% include "ui/dates.html" %}
+{% include "ui/tenant_filter.html" %}
+<div><button class="main">Search</button></div>
+</form>
+<p class="hint" id="sender-hint">The sender's address here can differ from the From address in the email, above all for newsletters. If you find nothing, search for the domain.</p>
+<div id="results">
+{% if rows.is_empty() %}<div class="scroll empty"><p>No refused mail matches. Some mail is turned away before its server says who it is for, so search by sender or server address, without a recipient.{% if !everything %} Only a platform administrator can see such mail: give them the sender's address and the time.{% endif %}</p></div>{% else %}
+<div class="scroll cards"><table><thead><tr><th scope="col">Last tried</th><th scope="col">From and to</th><th scope="col">Server</th><th scope="col">Answer</th></tr></thead><tbody>
+{% for row in rows %}<tr>
+<td class="when"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time>{% if let Some((times, since)) = row.times.as_ref() %}<span class="sub">{{ times }} since <time datetime="{{ since.iso }}">{{ since.text }}</time></span>{% endif %}</td>
+<td class="people wrap">{{ row.sender }}<span class="sub">{% if row.recipient.is_empty() %}Recipient not given{% else %}to {{ row.recipient }}{% endif %}</span></td>
+<td class="wrap" data-label="Server">{{ row.ip }}{% if !row.helo.is_empty() %}<span class="sub">{{ row.helo }}</span>{% endif %}</td>
+<td class="wrap"><span class="tag {% if row.later %}wait{% else %}bad{% endif %}">{% if row.later %}Told to try later{% else %}Refused{% endif %}</span><span class="sub">{{ row.reply }}</span></td>
+</tr>
+{% endfor %}</tbody></table></div>
+<p class="hint">A server that was told to try later normally does, within minutes or hours. Its mail is then under <a href="/messages">Messages</a>.{% if !everything %} Mail that was turned away before its server said who it was for is shown to platform administrators only.{% endif %}</p>
+{% if let Some(next) = next %}<p class="more"><a class="button" href="{{ next }}">Older</a></p>{% endif %}
+{% endif %}
+</div>
+{% endblock %}

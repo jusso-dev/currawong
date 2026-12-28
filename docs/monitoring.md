@@ -19,6 +19,7 @@ Metrics never carry an address, a subject or message content. The Exchange and f
 | `currawong_messages_accepted_total` | Messages accepted after DATA |
 | `currawong_messages_rejected_total` | Refusals during the SMTP session |
 | `currawong_messages_verdict_total{verdict}` | Evaluations by verdict: `deliver`, `quarantine`, `reject`, `discard` or `defer`. A deferred message is evaluated again, and counted again |
+| `currawong_refusals_not_kept_total` | Refusals that are in the log file only, because there were more than the admin UI keeps |
 | `currawong_auth_results_total{method,result}` | SPF, DKIM, DMARC and ARC results. DKIM counts each signature, or one `none` when there is no signature |
 | `currawong_smtp_logins_total{result}` | SMTP AUTH attempts: `accepted`, `rejected`, `locked` (refused unchecked, after ten failures in 15 minutes from that address or on that username) or `error` (the logins could not be read) |
 | `currawong_clamd_signatures_timestamp_seconds` | When clamd's virus signatures were built, in Unix seconds, to within a day. Missing until clamd has answered |
@@ -44,7 +45,13 @@ Metrics never carry an address, a subject or message content. The Exchange and f
 
 ## Refused mail
 
-Mail that is refused during the SMTP session is not in the message log, because the gateway never took it. The log has a line for each refused MAIL, RCPT and DATA command, with the message `mail refused` and the fields `ip`, `helo`, `mail_from`, `first_rcpt` (the first recipient so far), `command` and `reply`. Look there when somebody asks why a sender's mail did not arrive or came late: greylisting shows as a 451. A connection turned away before the greeting, by a blocklist or a rate limit, has the message `connection refused`. At most 20 refusals are logged for one connection.
+Mail that is refused during the SMTP session is not in the message log, because the gateway never took it. When somebody asks why a sender's mail did not arrive or came late, look under **Messages**, then **Refused mail**, in the admin UI, or at `/api/v1/refusals`. It has the sender, the recipient, the server and the answer it got, and can be searched by domain. Greylisting shows as a 451. The same refusal on the same day is one row with a count. Rows are kept as long as the message log (`state.message_retention_days`), up to 20,000 for one tenant and 200,000 in all.
+
+A tenant's administrators see what was for their domains. What belongs to no tenant, such as a server that a blocklist or a rate limit turned away before it said who the mail was for, is for platform administrators only.
+
+In a flood not every refusal is kept: at most 20 for one connection, and in an hour 200 different ones from one server, 2,000 for one tenant, 20,000 for all of them and 5,000 for mail of no tenant. The log has a warning when that happens, and `currawong_refusals_not_kept_total` counts what was left out.
+
+The log file has a line for each refused MAIL, RCPT and DATA command too, with the message `mail refused` and the fields `ip`, `helo`, `mail_from`, `first_rcpt` (the first recipient so far), `command` and `reply`, and `connection refused` for a connection turned away before the greeting. It is limited only to 20 for one connection.
 
 ## The queue
 

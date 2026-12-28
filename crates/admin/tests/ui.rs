@@ -7,7 +7,7 @@ use common::{admin, admin_with, Admin, Browser};
 use currawong_core::config::{DomainRoute, M365Config};
 use currawong_integrations::credentials::m365_secret;
 use currawong_quarantine::{ListQuery, Principal, Role};
-use currawong_store::{MessageQuery, Scope, TenantKind};
+use currawong_store::{MessageQuery, NewRefusal, Scope, TenantKind};
 
 fn exchange(domain: &str, host: &str) -> DomainRoute {
     serde_json::from_value(serde_json::json!({
@@ -553,4 +553,95 @@ async fn ui_a_locked_recipient_is_let_in_again() {
         .unwrap()
         .iter()
         .any(|row| row.entry.action == "portal.unlock" && row.entry.target == to));
+}
+
+#[tokio::test]
+async fn ui_refused_mail_is_found_by_whoever_it_was_for() {
+    let admin = admin().await;
+    for tenant in ["acme", "globex"] {
+        admin.tenant(tenant, TenantKind::Customer, None);
+    }
+    let jo = admin.browser(admin.user("jo@acme.example", Role::TenantAdmin, Some("acme")));
+    let root = admin.browser(admin.user("root@example.com.au", Role::PlatformAdmin, None));
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let refusal = |tenant: Option<&str>, from: &str, to: &str, reply: &str, times| NewRefusal {
+        tenant_id: tenant.map(str::to_string),
+        ip: "192.0.2.7".into(),
+        helo: "mail.outside.example".into(),
+        mail_from: from.into(),
+        recipient: to.into(),
+        reply: reply.into(),
+        times,
+        first_at: now,
+        last_at: now,
+    };
+    let (acme, globex) = (Some("acme"), Some("globex"));
+    admin
+        .state
+        .store
+        .refusals
+        .record(&[
+            refusal(
+                acme,
+                "a@supplier.example",
+                "sam@acme.example",
+                "550 5.1.1 <b>no</b>",
+                1,
+            ),
+            refusal(
+                acme,
+                "<>",
+                "sam@acme.example",
+                "451 4.7.1 try again later",
+                4,
+            ),
+            refusal(
+                globex,
+                "z@supplier.example",
+                "pat@globex.example",
+                "550 5.1.1 no",
+                1,
+            ),
+            refusal(None, "", "", "554 5.7.1 listed", 1),
+        ])
+        .unwrap();
+    let page = admin.get(&jo, "/refused").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    for shown in [
+        "a@supplier.example",
+        "&#60;b&#62;no",
+        "4 times since",
+        "Told to try later",
+        "bounce or notice",
+        "platform administrators only",
+    ] {
+        assert!(page.body.contains(shown), "no {shown}: {}", page.body);
+    }
+    assert!(!page.body.contains("globex") && !page.body.contains("5.7.1 listed"));
+    let one = admin
+        .get(&jo, "/refused?sender=supplier.example&recipient=")
+        .await;
+    assert!(one.body.contains("a@supplier.example") && !one.body.contains("4 times"));
+    let none = admin
+        .get(&jo, "/refused?recipient=nobody%40acme.example")
+        .await;
+    assert!(none.body.contains("without a recipient"), "{}", none.body);
+    assert!(none.body.contains("Only a platform administrator"));
+    let peek = admin.get(&jo, "/refused?tenant=globex").await;
+    assert!(!peek.body.contains("z@supplier.example"), "{}", peek.body);
+    let all = admin.get(&root, "/refused").await;
+    assert!(all.body.contains("5.7.1 listed") && all.body.contains("Sender not given"));
+
+    let first = admin.get(&root, "/api/v1/refusals?limit=3").await.json();
+    assert_eq!(first["items"].as_array().unwrap().len(), 3);
+    let next = first["next"].as_str().unwrap();
+    let rest = admin
+        .get(&root, &format!("/api/v1/refusals?limit=3&cursor={next}"))
+        .await
+        .json();
+    assert_eq!(rest["items"].as_array().unwrap().len(), 1);
+    assert!(rest["next"].is_null());
+    // The message list says where else to look.
+    let empty = admin.get(&jo, "/messages?sender=nobody%40x.example").await;
+    assert!(empty.body.contains("/refused"));
 }

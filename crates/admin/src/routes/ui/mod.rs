@@ -37,6 +37,7 @@ pub fn table() -> Vec<Route> {
         get "/quarantine/{id}" QuarantineRead mail::held;
         post "/quarantine/{id}/release" QuarantineAct mail::release;
         post "/quarantine/{id}/delete" QuarantineAct mail::delete_held;
+        get "/refused" MessagesRead mail::refused;
         get "/removals" MessagesRead watch::removals;
         post "/removals" MessagesRemove watch::remove;
         get "/reports" ReportsRead mail::reports;

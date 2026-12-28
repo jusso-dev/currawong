@@ -15,7 +15,10 @@ pub use reputation::Reputation;
 
 use crate::dns::DnsLookup;
 use async_trait::async_trait;
-use currawong_core::config::{ChecksConfig, Config};
+use currawong_core::{
+    config::{ChecksConfig, Config},
+    telemetry::REFUSALS_NOT_KEPT_TOTAL,
+};
 use ipnet::IpNet;
 use std::{
     net::{IpAddr, Ipv6Addr},
@@ -98,6 +101,20 @@ pub trait RecipientVerifier: Send + Sync {
     async fn verify(&self, address: &str) -> RecipientVerdict;
 }
 
+/// Mail that was turned away, for whoever keeps a record of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub ip: IpAddr,
+    pub helo: String,
+    /// `<>` for the null sender. Empty when it was not given.
+    pub mail_from: String,
+    /// Those the answer was about. Empty when none was given.
+    pub recipients: Vec<String>,
+    pub reply: String,
+    /// The tenant whose own server or user it was.
+    pub tenant_id: Option<String>,
+}
+
 pub struct CheckStack {
     pub dnsbl: Option<DnsblCheck>,
     pub rate: Option<RateLimitCheck>,
@@ -108,6 +125,7 @@ pub struct CheckStack {
     /// More checks, such as threat intelligence, run after the built-in ones.
     extra: Vec<Arc<dyn ConnectionCheck>>,
     allow: Vec<IpNet>,
+    refused: Option<tokio::sync::mpsc::Sender<Refusal>>,
 }
 
 impl CheckStack {
@@ -158,12 +176,27 @@ impl CheckStack {
             recipients: Vec::new(),
             extra: Vec::new(),
             allow,
+            refused: None,
         })
     }
 
     pub fn with_recipient_verifier(mut self, verifier: Arc<dyn RecipientVerifier>) -> Self {
         self.recipients.push(verifier);
         self
+    }
+
+    /// Tell `refused` about mail that is turned away. Never waits for it.
+    pub fn with_refusals(mut self, refused: tokio::sync::mpsc::Sender<Refusal>) -> Self {
+        self.refused = Some(refused);
+        self
+    }
+
+    pub(crate) fn refused(&self, refusal: impl FnOnce() -> Refusal) {
+        if let Some(refused) = &self.refused {
+            if refused.try_send(refusal()).is_err() {
+                metrics::counter!(REFUSALS_NOT_KEPT_TOTAL).increment(1);
+            }
+        }
     }
 
     pub fn with_check(mut self, check: Arc<dyn ConnectionCheck>) -> Self {
@@ -180,6 +213,7 @@ impl CheckStack {
             recipients: Vec::new(),
             extra: Vec::new(),
             allow: Vec::new(),
+            refused: None,
         }
     }
 

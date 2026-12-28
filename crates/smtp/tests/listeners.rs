@@ -38,31 +38,46 @@ fn open(hosts: &[&str]) -> (Vec<TcpListener>, u16) {
     panic!("{hosts:?}: {last}");
 }
 
-/// The address `listener` sees when `from` connects.
-async fn seen(listener: &TcpListener, from: IpAddr, port: u16) -> IpAddr {
-    let client = TcpStream::connect(SocketAddr::new(from, port))
-        .await
-        .unwrap();
+/// The address `listener` sees when `from` connects. `None` when the
+/// connection went to somebody else.
+async fn seen(listener: &TcpListener, from: IpAddr, port: u16) -> Option<IpAddr> {
+    let client = TcpStream::connect(SocketAddr::new(from, port)).await.ok()?;
     let accept = tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept());
-    let (_, peer) = accept.await.expect("a connection").unwrap();
-    assert_eq!(peer.port(), client.local_addr().unwrap().port());
-    peer.ip()
+    let (_, peer) = accept.await.ok()?.unwrap();
+    (peer.port() == client.local_addr().unwrap().port()).then_some(peer.ip())
+}
+
+/// Who `v4` and `v6` of the listeners on `hosts` see. macOS lets another
+/// program listen on 127.0.0.1 and a port that is taken on every address, and
+/// gives it the connection, so this tries a few ports.
+async fn both_seen(hosts: &[&str], v4: usize, v6: usize) -> (Option<IpAddr>, Option<IpAddr>) {
+    let mut found = (None, None);
+    for _ in 0..4 {
+        let (sockets, port) = open(hosts);
+        found = (
+            seen(&sockets[v4], V4, port).await,
+            seen(&sockets[v6], V6, port).await,
+        );
+        if found.0.is_some() && found.1.is_some() {
+            break;
+        }
+    }
+    found
 }
 
 #[tokio::test]
 async fn one_listener_on_the_ipv6_wildcard_takes_ipv4_too() {
-    let (sockets, port) = open(&["[::]"]);
-    assert_eq!(seen(&sockets[0], V6, port).await, V6);
-    assert_eq!(seen(&sockets[0], V4, port).await.to_canonical(), V4);
+    let (v4, v6) = both_seen(&["[::]"], 0, 0).await;
+    assert_eq!(v4.map(|ip| ip.to_canonical()), Some(V4));
+    assert_eq!(v6, Some(V6));
 }
 
 #[tokio::test]
 async fn both_wildcards_share_a_port_in_either_order() {
     for hosts in [["0.0.0.0", "[::]"], ["[::]", "0.0.0.0"]] {
-        let (sockets, port) = open(&hosts);
         let v4 = usize::from(hosts[1] == "0.0.0.0");
-        assert_eq!(seen(&sockets[v4], V4, port).await, V4, "{hosts:?}");
-        assert_eq!(seen(&sockets[1 - v4], V6, port).await, V6, "{hosts:?}");
+        let found = both_seen(&hosts, v4, 1 - v4).await;
+        assert_eq!(found, (Some(V4), Some(V6)), "{hosts:?}");
     }
 }
 

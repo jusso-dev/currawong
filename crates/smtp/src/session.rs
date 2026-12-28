@@ -1,7 +1,7 @@
 //! SMTP session state machine.
 use crate::{
     auth_sasl::{self, SaslOutcome, SaslState},
-    checks::{CheckResult, CheckStack, ConnCtx, MailCtx, RcptCtx},
+    checks::{CheckResult, CheckStack, ConnCtx, MailCtx, RcptCtx, Refusal},
     command::{self, Command},
     data::{unstuff, LineDecision},
     hops::HopCounter,
@@ -225,6 +225,14 @@ impl Session<'_> {
                 .await;
             if let Some(line) = check_reply(&early) {
                 tracing::info!(ip = %self.ip, reply = %line.trim_end(), "connection refused");
+                self.ctx.checks.refused(|| Refusal {
+                    ip: self.ip,
+                    helo: String::new(),
+                    mail_from: String::new(),
+                    recipients: Vec::new(),
+                    reply: line.trim_end().into(),
+                    tenant_id: None,
+                });
                 let _ = conn.reply(&line).await;
                 metrics::counter!(MESSAGES_REJECTED_TOTAL).increment(1);
                 return Ok(Flow::Close);
@@ -292,12 +300,19 @@ impl Session<'_> {
                 }
                 continue;
             }
-            let sender = self.tx.mail_from.clone();
-            let first = self.tx.rcpts.first().cloned().unwrap_or_default();
+            let sender = match self.phase {
+                Phase::Mail | Phase::Rcpt if self.tx.mail_from.is_empty() => "<>".into(),
+                _ => self.tx.mail_from.clone(),
+            };
+            // The transaction is over once DATA was answered.
+            let rcpts = match line.get(..4) {
+                Some(verb) if verb.eq_ignore_ascii_case(b"DATA") => self.tx.rcpts.clone(),
+                _ => self.tx.rcpts.first().cloned().into_iter().collect(),
+            };
             conn.refusal = None;
             let flow = self.command(conn, &line).await;
             if let Some(reply) = conn.refusal.take() {
-                self.log_refusal(&line, &sender, &first, &reply);
+                self.log_refusal(&line, &sender, rcpts, &reply);
             }
             match flow? {
                 Flow::Continue => {}
@@ -308,7 +323,7 @@ impl Session<'_> {
 
     /// Why somebody's mail did not arrive is asked for days later, and mail
     /// that is refused here is in no other record.
-    fn log_refusal(&mut self, line: &[u8], sender: &str, first: &str, reply: &str) {
+    fn log_refusal(&mut self, line: &[u8], sender: &str, rcpts: Vec<String>, reply: &str) {
         let verb = line.get(..4).unwrap_or_default();
         let mail = [&b"MAIL"[..], b"RCPT", b"DATA"];
         // Any other line can hold a password.
@@ -322,12 +337,32 @@ impl Session<'_> {
         // Two paths' worth: the rest of a longer line is of no use to anybody.
         let command = String::from_utf8_lossy(&line[..line.len().min(512)]);
         tracing::info!(
-            ip = %self.ip, helo = %self.helo, mail_from = sender, first_rcpt = first,
+            ip = %self.ip, helo = %self.helo, mail_from = sender,
+            first_rcpt = rcpts.first().map_or("", String::as_str),
             command = %command.trim_end(), reply, "mail refused"
         );
         if self.logged_refusals == MAX_LOGGED_REFUSALS {
             tracing::info!(ip = %self.ip, "more refusals on this connection are not logged");
         }
+        self.ctx.checks.refused(|| {
+            let (mail_from, recipients) = match self.parse(line) {
+                Some(Command::Mail { address, .. }) if address.is_empty() => {
+                    ("<>".into(), Vec::new())
+                }
+                Some(Command::Mail { address, .. }) => (address, Vec::new()),
+                Some(Command::Rcpt { address, .. }) => (sender.to_string(), vec![address]),
+                Some(Command::Data) => (sender.to_string(), rcpts),
+                _ => (sender.to_string(), Vec::new()),
+            };
+            Refusal {
+                ip: self.ip,
+                helo: self.helo.clone(),
+                mail_from,
+                recipients,
+                reply: reply.to_string(),
+                tenant_id: self.auth.as_ref().map(|auth| auth.tenant_id.clone()),
+            }
+        });
     }
 
     async fn record_command_error(&mut self, conn: &mut Conn) -> io::Result<Flow> {
@@ -341,17 +376,21 @@ impl Session<'_> {
         Ok(Flow::Continue)
     }
 
-    async fn command(&mut self, conn: &mut Conn, line: &[u8]) -> io::Result<Flow> {
-        // A tenant's own printers and scripts are worth some patience, and
-        // strangers are not.
-        let parsed = command::parse_command(line).or_else(|err| {
-            let fixed = self
+    /// A tenant's own printers and scripts are worth some patience, and
+    /// strangers are not.
+    fn parse(&self, line: &[u8]) -> Option<Command> {
+        let fixed = || {
+            let line = self
                 .trusted
                 .as_ref()
-                .and_then(|_| command::with_brackets(line));
-            fixed.map_or(Err(err), |line| command::parse_command(line.as_bytes()))
-        });
-        let Ok(command) = parsed else {
+                .and_then(|_| command::with_brackets(line))?;
+            command::parse_command(line.as_bytes()).ok()
+        };
+        command::parse_command(line).ok().or_else(fixed)
+    }
+
+    async fn command(&mut self, conn: &mut Conn, line: &[u8]) -> io::Result<Flow> {
+        let Some(command) = self.parse(line) else {
             conn.reply("500 5.5.2 syntax error or command not recognised")
                 .await?;
             return self.record_command_error(conn).await;

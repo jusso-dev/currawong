@@ -17,6 +17,7 @@ mod pipeline;
 pub mod portal;
 pub mod queue;
 mod recall;
+pub mod refusals;
 pub mod remediation;
 pub mod residency;
 pub mod restore;

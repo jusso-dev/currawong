@@ -98,7 +98,7 @@ impl Modify for OperationIds {
     paths(
         account::me, account::list_tokens, account::create_token, account::revoke_token,
         messages::list, messages::get, messages::remove, messages::portal, messages::withdraw, messages::unlock,
-        removals::list, removals::create,
+        refusals::list, removals::list, removals::create,
         quarantine::list, quarantine::get, quarantine::release, quarantine::delete,
         policies::list, policies::get, policies::put, policies::delete, policies::export,
         policies::import,

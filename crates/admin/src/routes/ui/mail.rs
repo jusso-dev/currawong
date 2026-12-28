@@ -6,7 +6,7 @@ use super::{
 use crate::{
     auth::Actor,
     rbac::Permission,
-    routes::{domains, health, messages, quarantine},
+    routes::{domains, health, messages, quarantine, refusals},
     state::AppState,
 };
 use askama::Template;
@@ -17,7 +17,7 @@ use axum::{
 };
 use currawong_core::Direction;
 use currawong_quarantine::{Item, LinkAction, QuarantineStore, Role};
-use currawong_store::{AuditQuery, MessageRow, Tenant};
+use currawong_store::{AuditQuery, MessageRow, RefusalRow, Scope, Tenant};
 use serde::Deserialize;
 
 #[derive(Default, Deserialize)]
@@ -377,6 +377,107 @@ pub async fn messages(
         .next("/messages", ""),
         search,
         tenants,
+    }))
+}
+
+#[derive(Template)]
+#[template(path = "ui/refused.html")]
+struct RefusedPage {
+    ctx: Ctx,
+    search: RefusedSearch,
+    tenants: Vec<Tenant>,
+    rows: Vec<RefusedLine>,
+    next: Option<String>,
+    /// Sees what belongs to no tenant too.
+    everything: bool,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct RefusedSearch {
+    tenant: String,
+    sender: String,
+    recipient: String,
+    ip: String,
+    since: String,
+    until: String,
+    since_at: String,
+    until_at: String,
+    cursor: String,
+}
+
+struct RefusedLine {
+    at: When,
+    /// `4 times`, and since when. `None` for once.
+    times: Option<(String, When)>,
+    sender: String,
+    recipient: String,
+    ip: String,
+    helo: String,
+    reply: String,
+    /// It was asked to come back.
+    later: bool,
+}
+
+fn refused_line(row: RefusalRow) -> RefusedLine {
+    RefusedLine {
+        at: when(row.last_at),
+        times: (row.times > 1)
+            .then(|| (format!("{} times", grouped(row.times)), when(row.first_at))),
+        later: row.reply.starts_with('4'),
+        sender: match row.mail_from.as_str() {
+            "" => "Sender not given".into(),
+            "<>" => "A mail system (bounce or notice)".into(),
+            _ => row.mail_from,
+        },
+        recipient: row.recipient,
+        ip: row.ip,
+        helo: row.helo,
+        reply: row.reply,
+    }
+}
+
+pub async fn refused(
+    State(state): State<AppState>,
+    actor: Actor,
+    Query(search): Query<RefusedSearch>,
+) -> Page {
+    let scope = actor.narrow(some(&search.tenant).as_deref()).on(&actor)?;
+    let everything = scope == Scope::All;
+    let filter = refusals::Filter {
+        tenant: None,
+        sender: some(&search.sender),
+        recipient: some(&search.recipient),
+        ip: some(&search.ip),
+        since: day(&search.since, &search.since_at, false).on(&actor)?,
+        until: day(&search.until, &search.until_at, true).on(&actor)?,
+        cursor: some(&search.cursor),
+        limit: Some(50),
+    };
+    let found = refusals::find(&state, scope, filter).await.on(&actor)?;
+    let next = found.next.map(|cursor| {
+        link(
+            "/refused",
+            &[
+                ("tenant", &search.tenant),
+                ("sender", &search.sender),
+                ("recipient", &search.recipient),
+                ("ip", &search.ip),
+                ("since", &search.since),
+                ("until", &search.until),
+                ("since_at", &search.since_at),
+                ("until_at", &search.until_at),
+                ("cursor", &cursor),
+            ],
+        )
+    });
+    Ok(page(&RefusedPage {
+        ctx: Ctx::new(&actor, "Refused mail", "/messages"),
+        rows: found.items.into_iter().map(refused_line).collect(),
+        tenants: tenant_choices(&state, &actor).await.on(&actor)?,
+        next,
+        search,
+        everything,
     }))
 }
 

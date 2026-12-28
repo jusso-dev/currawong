@@ -24,6 +24,7 @@ pub mod messages;
 pub mod policies;
 pub mod portal;
 pub mod quarantine;
+pub mod refusals;
 pub mod removals;
 pub mod reports;
 pub mod settings;
@@ -85,6 +86,7 @@ pub fn api() -> Vec<Route> {
         get "/api/v1/messages/{id}/portal" MessagesRead messages::portal;
         post "/api/v1/messages/{id}/withdraw" MessagesRemove messages::withdraw;
         post "/api/v1/messages/{id}/unlock" MessagesRemove messages::unlock;
+        get "/api/v1/refusals" MessagesRead refusals::list;
         get "/api/v1/removals" MessagesRead removals::list;
         post "/api/v1/removals" MessagesRemove removals::create;
 
