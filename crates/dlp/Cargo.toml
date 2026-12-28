@@ -10,6 +10,7 @@ default = ["smime"]
 smime = ["dep:aws-lc-rs", "dep:cms", "dep:x509-cert"]
 
 [dependencies]
+tracing = { workspace = true }
 currawong-core = { path = "../core" }
 aes-gcm = { workspace = true }
 aws-lc-rs = { workspace = true, optional = true }

@@ -35,6 +35,8 @@ pub enum PortalError {
     NotFound,
     #[error("the message has expired")]
     Expired,
+    #[error("the sender's organisation has withdrawn the message")]
+    Withdrawn,
     #[error("the message is locked after too many wrong codes")]
     Locked,
     #[error("wrong code, {remaining} attempts left")]
@@ -82,6 +84,26 @@ struct Record {
     code_issued_at: u64,
     #[serde(default)]
     failures: u32,
+    /// The message in the log that this is a copy of. Absent on copies held
+    /// by an earlier version.
+    #[serde(default)]
+    message_id: Option<String>,
+    /// First opened by the recipient.
+    #[serde(default)]
+    opened_at: Option<u64>,
+    #[serde(default)]
+    withdrawn_at: Option<u64>,
+}
+
+/// One recipient's copy of a message, without what is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub recipient: String,
+    pub created_at: u64,
+    pub expires_at: u64,
+    pub opened_at: Option<u64>,
+    pub withdrawn_at: Option<u64>,
+    pub locked: bool,
 }
 
 pub struct PortalStore {
@@ -110,9 +132,11 @@ impl PortalStore {
         })
     }
 
-    /// Hold `raw` for `recipient`. Returns the link token.
+    /// Hold `raw`, which the log knows as `message_id`, for `recipient`.
+    /// Returns the link token.
     pub fn store(
         &self,
+        message_id: &str,
         recipient: &str,
         raw: &[u8],
         route: &Route,
@@ -144,6 +168,9 @@ impl PortalStore {
             code_expires_at: 0,
             code_issued_at: 0,
             failures: 0,
+            message_id: Some(message_id.to_string()),
+            opened_at: None,
+            withdrawn_at: None,
         };
         // The record first: `purge_expired` walks records, so a sealed body
         // never outlives a failed write unseen.
@@ -158,10 +185,88 @@ impl PortalStore {
     /// The recipient the message is held for.
     pub fn recipient(&self, token: &str, now: u64) -> Result<String, PortalError> {
         let record = self.load(token)?;
-        if now > record.expires_at {
-            return Err(PortalError::Expired);
-        }
+        there(&record, now)?;
         Ok(record.recipient)
+    }
+
+    /// Every copy of a message that has not been purged, by recipient. Reads
+    /// all records, so ask only for a message that has copies.
+    pub fn held(&self, message_id: &str) -> Result<Vec<Held>, PortalError> {
+        let mut found: Vec<Held> = self
+            .copies(message_id)?
+            .into_iter()
+            .map(|(_, record)| Held {
+                locked: record.failures >= MAX_FAILURES,
+                recipient: record.recipient,
+                created_at: record.created_at,
+                expires_at: record.expires_at,
+                opened_at: record.opened_at,
+                withdrawn_at: record.withdrawn_at,
+            })
+            .collect();
+        found.sort_by(|a, b| a.recipient.cmp(&b.recipient));
+        Ok(found)
+    }
+
+    /// Delete the copies of a message held for `recipients`. The records stay
+    /// until they expire, so that the link can say what happened. Returns
+    /// whose copies went.
+    pub fn withdraw(
+        &self,
+        message_id: &str,
+        recipients: &[String],
+        now: u64,
+    ) -> Result<Vec<String>, PortalError> {
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut gone, mut failed) = (Vec::new(), None);
+        for (token, mut record) in self.copies(message_id)? {
+            let asked = recipients
+                .iter()
+                .any(|rcpt| rcpt.eq_ignore_ascii_case(&record.recipient));
+            if !asked || there(&record, now).is_err() {
+                continue;
+            }
+            record.withdrawn_at = Some(now);
+            record.code_hash = None;
+            // From here on it cannot be opened, whatever becomes of the file.
+            // One that fails must not keep the others open.
+            if let Err(err) = self.save(&token, &record) {
+                failed = Some(err);
+                continue;
+            }
+            if let Err(err) = fs::remove_file(self.path(&token, "bin")) {
+                tracing::warn!(%err, "withdrawn message not deleted yet, the purge tries again");
+            }
+            gone.push(record.recipient);
+        }
+        match failed {
+            Some(err) => Err(err),
+            None => Ok(gone),
+        }
+    }
+
+    fn copies(&self, message_id: &str) -> Result<Vec<(String, Record)>, PortalError> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(&self.dir).map_err(store_err)?.flatten() {
+            let path = entry.path();
+            let token = path.file_stem().and_then(|stem| stem.to_str());
+            let (Some(token), true) = (token, path.extension().is_some_and(|x| x == "json")) else {
+                continue;
+            };
+            let record = match self.load(token) {
+                Ok(record) => record,
+                // Purged since the directory was read.
+                Err(PortalError::NotFound) => continue,
+                Err(err) => {
+                    tracing::warn!(%err, "portal record not read");
+                    continue;
+                }
+            };
+            if record.message_id.as_deref() == Some(message_id) {
+                found.push((token.to_string(), record));
+            }
+        }
+        Ok(found)
     }
 
     /// The file that says who `token` is for. Every change replaces it.
@@ -235,6 +340,7 @@ impl PortalStore {
         // Typing errors from earlier visits must not add up to a lock.
         record.code_hash = None;
         record.failures = 0;
+        record.opened_at.get_or_insert(now);
         self.save(token, &record)?;
         let blob = fs::read(self.path(token, "bin")).map_err(store_err)?;
         if blob.len() < 12 {
@@ -271,7 +377,14 @@ impl PortalStore {
             else {
                 continue;
             };
-            if self.load(token).is_ok_and(|r| now > r.expires_at) {
+            let Ok(record) = self.load(token) else {
+                continue;
+            };
+            if record.withdrawn_at.is_some() {
+                // Left by a crash or an error while it was withdrawn.
+                let _ = fs::remove_file(self.path(token, "bin"));
+            }
+            if now > record.expires_at {
                 let _ = fs::remove_file(self.path(token, "bin"));
                 let _ = fs::remove_file(&path);
                 removed += 1;
@@ -281,9 +394,7 @@ impl PortalStore {
     }
 
     fn usable(&self, record: &Record, now: u64) -> Result<(), PortalError> {
-        if now > record.expires_at {
-            return Err(PortalError::Expired);
-        }
+        there(record, now)?;
         if record.failures >= MAX_FAILURES {
             return Err(PortalError::Locked);
         }
@@ -326,6 +437,17 @@ impl PortalStore {
         let bytes = serde_json::to_vec(record).map_err(store_err)?;
         write_atomic(&self.path(token, "json"), &bytes)
     }
+}
+
+/// Still held, whether or not it is locked.
+fn there(record: &Record, now: u64) -> Result<(), PortalError> {
+    if record.withdrawn_at.is_some() {
+        return Err(PortalError::Withdrawn);
+    }
+    if now > record.expires_at {
+        return Err(PortalError::Expired);
+    }
+    Ok(())
 }
 
 /// Header fields for mail the portal sends. `date` is RFC 5322.
@@ -469,6 +591,7 @@ mod tests {
         let (dir, store) = store();
         let token = store
             .store(
+                "m1",
                 "partner@partner.example.com.au",
                 MESSAGE,
                 &Route::default(),
@@ -523,6 +646,7 @@ mod tests {
         let (_dir, store) = store();
         let token = store
             .store(
+                "m1",
                 "partner@partner.example.com.au",
                 MESSAGE,
                 &Route::default(),
@@ -555,7 +679,7 @@ mod tests {
     fn encrypt_portal_code_expires_after_ten_minutes_and_is_rate_limited() {
         let (_dir, store) = store();
         let token = store
-            .store("a@example.com.au", MESSAGE, &Route::default(), NOW)
+            .store("m1", "a@example.com.au", MESSAGE, &Route::default(), NOW)
             .unwrap();
         let Issued { code, .. } = store.issue_code(&token, NOW).unwrap();
         assert_eq!(
@@ -579,7 +703,7 @@ mod tests {
     fn encrypt_portal_messages_expire_and_purge() {
         let (dir, store) = store();
         let token = store
-            .store("a@example.com.au", MESSAGE, &Route::default(), NOW)
+            .store("m1", "a@example.com.au", MESSAGE, &Route::default(), NOW)
             .unwrap();
         let late = NOW + 31 * 86_400;
         assert_eq!(store.issue_code(&token, late), Err(PortalError::Expired));
@@ -595,7 +719,7 @@ mod tests {
         let (held, key) = (dir.path().join("held"), dir.path().join("key"));
         let store = PortalStore::open(&held, &key, 30).unwrap();
         let token = store
-            .store("a@example.com.au", MESSAGE, &Route::default(), NOW)
+            .store("m1", "a@example.com.au", MESSAGE, &Route::default(), NOW)
             .unwrap();
         drop(store);
         // Reopened with the same key, the message still opens.
@@ -615,7 +739,7 @@ mod tests {
             tls: TlsRequirement::Dane,
         };
         let token = store
-            .store("a@example.com.au", MESSAGE, &route, NOW)
+            .store("m1", "a@example.com.au", MESSAGE, &route, NOW)
             .unwrap();
         let issued = store.issue_code(&token, NOW).unwrap();
         assert_eq!(issued.route, route);
@@ -645,7 +769,7 @@ mod tests {
         let (dir, store) = store();
         let held = dir.path().join("held");
         let token = store
-            .store("a@example.com.au", MESSAGE, &Route::default(), NOW)
+            .store("m1", "a@example.com.au", MESSAGE, &Route::default(), NOW)
             .unwrap();
         let orphan = held.join(format!("{}.bin", "a".repeat(64)));
         fs::write(&orphan, b"sealed").unwrap();
@@ -657,5 +781,58 @@ mod tests {
             .unwrap()
             .flatten()
             .all(|e| e.path().extension().is_none_or(|x| x != "tmp")));
+    }
+
+    #[test]
+    fn a_withdrawn_message_cannot_be_opened_and_the_others_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = dir.path().join("held");
+        let store = PortalStore::open(&held, &dir.path().join("key"), 30).unwrap();
+        let hold = |message: &str, to: &str| {
+            store
+                .store(message, to, MESSAGE, &Route::default(), NOW)
+                .unwrap()
+        };
+        let (wrong, right) = (hold("m1", "Wrong@example.net"), hold("m1", "b@example.net"));
+        let other = hold("m2", "wrong@example.net");
+        let code = store.issue_code(&right, NOW).unwrap().code;
+        store.open_message(&right, &code, NOW + 5).unwrap();
+        // Neither a record that cannot be read nor a file that is not there
+        // is in the way.
+        fs::write(held.join(format!("{}.json", "0".repeat(64))), b"{").unwrap();
+        fs::remove_file(held.join(format!("{wrong}.bin"))).unwrap();
+        // A code is on its way when the message is taken back.
+        let code = store.issue_code(&wrong, NOW).unwrap().code;
+        let gone = store.withdraw("m1", &["wrong@example.net".into()], NOW + 9);
+        assert_eq!(gone.unwrap(), ["Wrong@example.net"]);
+
+        let refused = store.open_message(&wrong, &code, NOW + 10);
+        assert_eq!(refused, Err(PortalError::Withdrawn));
+        assert_eq!(store.recipient(&wrong, NOW), Err(PortalError::Withdrawn));
+        assert_eq!(store.issue_code(&wrong, NOW), Err(PortalError::Withdrawn));
+        store.unlock(&wrong).unwrap();
+        assert_eq!(store.recipient(&wrong, NOW), Err(PortalError::Withdrawn));
+        assert!(!held.join(format!("{wrong}.bin")).exists());
+        assert!(store.recipient(&other, NOW).is_ok());
+
+        let seen: Vec<_> = store
+            .held("m1")
+            .unwrap()
+            .into_iter()
+            .map(|copy| (copy.recipient, copy.opened_at, copy.withdrawn_at))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("Wrong@example.net".into(), None, Some(NOW + 9)),
+                ("b@example.net".into(), Some(NOW + 5), None),
+            ]
+        );
+        // Again, or for somebody else: nothing to do.
+        let again = store.withdraw("m1", &["wrong@example.net".into()], NOW + 11);
+        assert_eq!(again.unwrap(), Vec::<String>::new());
+        // The link says what happened until the message would have expired.
+        assert_eq!(store.purge_expired(NOW + 60), Ok(0));
+        assert_eq!(store.purge_expired(NOW + 31 * 86_400), Ok(3));
     }
 }

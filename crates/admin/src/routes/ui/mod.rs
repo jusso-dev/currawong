@@ -31,6 +31,7 @@ pub fn table() -> Vec<Route> {
         get "/messages" MessagesRead mail::messages;
         get "/messages/{id}" MessagesRead mail::message;
         post "/messages/{id}/remove" MessagesRemove mail::remove_message;
+        post "/messages/{id}/withdraw" MessagesRemove mail::withdraw_message;
         get "/quarantine" QuarantineRead mail::quarantine;
         get "/quarantine/{id}" QuarantineRead mail::held;
         post "/quarantine/{id}/release" QuarantineAct mail::release;
@@ -177,6 +178,7 @@ impl Ctx {
                 "removed" => "Removed.",
                 "added" => "Added.",
                 "removal" => "Removal queued. Each mailbox's result appears here when it is done.",
+                "withdrawn" => "Withdrawn. The link no longer opens the message. See below whether it was opened before.",
                 "verified" => "Ownership confirmed. Next, say where mail is delivered.",
                 "routed" => "Mail server saved. Activate the domain to start accepting mail.",
                 "active" => "The domain is active and accepts mail.",
@@ -364,6 +366,7 @@ pub fn action_text(action: &str) -> String {
         "mailbox.secret" => "entered the mailbox secret for".into(),
         "user.password" => "changed the password of".into(),
         "user.reset" => "reset the sign-in of".into(),
+        "portal.withdraw" => "withdrew the secure message".into(),
         "portal.unlock" => "unlocked the secure message for".into(),
         "smtp_login.create" => "added the SMTP login".into(),
         "smtp_login.reset" => "changed the SMTP password of".into(),

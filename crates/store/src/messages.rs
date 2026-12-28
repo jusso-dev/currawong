@@ -203,6 +203,17 @@ impl MessageLog {
         })
     }
 
+    /// Whether message `id` was delivered in another form.
+    pub fn has_copies(&self, id: &str) -> Result<bool> {
+        self.db.look(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM message_copies WHERE id = ?1)",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     /// Every row of a message, however many recipients it has. `id` may be
     /// that of a copy.
     pub fn of_message(&self, id: &str) -> Result<Vec<MessageRow>> {

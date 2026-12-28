@@ -9,6 +9,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use currawong_core::config::{Config, DomainRoute};
+use currawong_dlp::encrypt::PortalStore;
 use currawong_integrations::{directory_sync::DirectorySync, remediation::Remediator};
 use currawong_quarantine::QuarantineStore;
 use currawong_smtp::{
@@ -61,6 +62,8 @@ pub struct Inner {
     pub exchange: HealthBoard,
     /// `None` when no feed is configured.
     pub feeds: Option<Arc<dyn FeedImport>>,
+    /// Messages held for their recipients. `None` when the portal is off.
+    pub portal: Option<Arc<PortalStore>>,
     /// Run before a domain is activated. `None` skips it.
     pub route_check: Option<Arc<dyn RouteCheck>>,
     pub providers: Vec<Provider>,
@@ -93,6 +96,7 @@ pub struct Parts {
     pub relay: Arc<Relay>,
     pub exchange: HealthBoard,
     pub feeds: Option<Arc<dyn FeedImport>>,
+    pub portal: Option<Arc<PortalStore>>,
     pub route_check: Option<Arc<dyn RouteCheck>>,
 }
 
@@ -133,6 +137,7 @@ impl AppState {
             relay: parts.relay,
             exchange: parts.exchange,
             feeds: parts.feeds,
+            portal: parts.portal,
             route_check: parts.route_check,
             providers,
             throttle: Throttle::default(),

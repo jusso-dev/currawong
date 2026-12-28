@@ -404,3 +404,100 @@ async fn ui_the_gateways_own_health_is_for_those_who_run_it() {
     let api = admin.get(&jo, "/api/v1/health").await.json();
     assert_eq!(api["gateway"], serde_json::Value::Null);
 }
+
+#[tokio::test]
+async fn ui_a_message_is_taken_back_from_the_portal() {
+    let admin = admin_with(|cfg| cfg.encrypt.portal.enabled = true).await;
+    for tenant in ["acme", "globex"] {
+        admin.tenant(tenant, TenantKind::Customer, None);
+    }
+    let jo = admin.browser(admin.user("jo@acme.example", Role::TenantAdmin, Some("acme")));
+    let auditor = admin.browser(admin.user("ann@acme.example", Role::Auditor, Some("acme")));
+    let other = admin.browser(admin.user("pat@globex.example", Role::TenantAdmin, Some("globex")));
+    let portal = admin.state.portal.clone().unwrap();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp() as u64;
+    let hold = |to: &str| {
+        admin.message("m1", Some("acme"), to, "Payroll");
+        portal
+            .store("m1", to, b"secret", &Default::default(), now)
+            .unwrap()
+    };
+    // As the gateway does before it hands the link over.
+    admin.state.store.messages.copied("m1", "notice").unwrap();
+    let (wrong, right) = (hold("wrong@example.net"), hold("right@example.net"));
+    let code = portal.issue_code(&right, now).unwrap().code;
+    portal.open_message(&right, &code, now).unwrap();
+    // Not logged for this message, so not shown to anyone.
+    portal
+        .store("m1", "x@example.net", b"x", &Default::default(), now)
+        .unwrap();
+
+    let page = admin.get(&auditor, "/messages/m1").await;
+    assert!(page.body.contains("Not opened yet"), "{}", page.body);
+    assert!(page.body.contains("Opened"));
+    assert!(!page.body.contains("x@example.net"));
+    assert!(!page.body.contains("/messages/m1/withdraw"));
+    assert!(!page.body.contains("Never opened"));
+    let path = "/api/v1/messages/m1/withdraw";
+    let asked = r#"{"reason":"Wrong person","recipient":"Wrong@example.net"}"#;
+    let refused = admin.call(Some(&auditor), Method::POST, path, asked).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    for path in ["/messages/m1", "/api/v1/messages/m1/portal"] {
+        let hidden = admin.get(&other, path).await;
+        assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let refused = admin.call(Some(&other), Method::POST, path, asked).await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+    let silent = admin
+        .post(&jo, "/messages/m1/withdraw", "recipient=*&reason=+")
+        .await;
+    assert!(
+        silent.body.contains("ive a reason of up to"),
+        "{}",
+        silent.body
+    );
+    let nobody = admin
+        .post(&jo, "/messages/m1/withdraw", "recipient=&reason=Oops")
+        .await;
+    assert!(nobody.body.contains("hoose whose copy"), "{}", nobody.body);
+    assert!(portal.recipient(&wrong, now).is_ok());
+    assert!(portal.recipient(&right, now).is_ok());
+
+    let done = admin.call(Some(&jo), Method::POST, path, asked).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert_eq!(done.json()["recipients"][0], "wrong@example.net");
+    assert!(portal.recipient(&wrong, now).is_err());
+    assert!(portal.recipient(&right, now).is_ok());
+    let copies = admin.get(&jo, "/api/v1/messages/m1/portal").await.json();
+    let states: Vec<_> = copies.as_array().unwrap().iter().collect();
+    assert_eq!(states[0]["state"], "opened");
+    assert_eq!(states[1]["state"], "withdrawn");
+    // Whether it was read is what a privacy officer asks first.
+    let page = admin.get(&jo, "/messages/m1").await;
+    assert!(page.body.contains("Never opened"), "{}", page.body);
+    assert!(page.body.contains("/messages/m1/withdraw"));
+    let again = admin.call(Some(&jo), Method::POST, path, asked).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+
+    let rest = admin
+        .post(&jo, "/messages/m1/withdraw", "recipient=*&reason=All+of+it")
+        .await;
+    assert_eq!(rest.location(), "/messages/m1?done=withdrawn");
+    assert!(portal.recipient(&right, now).is_err());
+    let log = admin
+        .state
+        .store
+        .audit
+        .list(&Scope::All, &Default::default());
+    let withdrawn: Vec<_> = log
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.entry.action == "portal.withdraw")
+        .collect();
+    assert_eq!(withdrawn.len(), 2);
+    assert!(withdrawn[1]
+        .entry
+        .details
+        .to_string()
+        .contains("Wrong person"));
+}

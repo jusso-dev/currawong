@@ -86,6 +86,17 @@ pub async fn preview(
         .map_err(refused)
 }
 
+/// A reason that somebody gave.
+pub fn given(reason: &str) -> Result<&str, ApiError> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.chars().count() > 500 {
+        return Err(ApiError::Invalid(
+            "give a reason of up to 500 characters".into(),
+        ));
+    }
+    Ok(reason)
+}
+
 /// Remove what `query` matches within `scope`.
 pub async fn remove(
     state: &AppState,
@@ -94,12 +105,7 @@ pub async fn remove(
     query: MessageQuery,
     reason: &str,
 ) -> Result<Queued, ApiError> {
-    let reason = reason.trim();
-    if reason.is_empty() || reason.chars().count() > 500 {
-        return Err(ApiError::Invalid(
-            "give a reason of up to 500 characters".into(),
-        ));
-    }
+    let reason = given(reason)?;
     state
         .remediator
         .search_and_remove(scope, query, &actor.email, reason)

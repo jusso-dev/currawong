@@ -82,6 +82,8 @@ pub fn api() -> Vec<Route> {
         get "/api/v1/messages" MessagesRead messages::list;
         get "/api/v1/messages/{id}" MessagesRead messages::get;
         post "/api/v1/messages/{id}/remove" MessagesRemove messages::remove;
+        get "/api/v1/messages/{id}/portal" MessagesRead messages::portal;
+        post "/api/v1/messages/{id}/withdraw" MessagesRemove messages::withdraw;
         get "/api/v1/removals" MessagesRead removals::list;
         post "/api/v1/removals" MessagesRemove removals::create;
 

@@ -19,6 +19,7 @@ use currawong_core::{
     config::{Config, DomainRoute, MailboxPlatform, OidcConfig},
     Direction, MessageId,
 };
+use currawong_dlp::encrypt::PortalStore;
 use currawong_integrations::{
     directory_sync::DirectorySync,
     mailbox::Router as Mailboxes,
@@ -171,6 +172,10 @@ pub async fn admin_with(change: impl FnOnce(&mut Config)) -> Admin {
     let quarantine = quarantine.with_audit(Arc::new(currawong_admin::audit::QuarantineAudit(
         store.audit.clone(),
     )));
+    let portal = cfg.encrypt.portal.enabled.then(|| {
+        let key = dir.path().join("portal.key");
+        Arc::new(PortalStore::open(&dir.path().join("portal"), &key, 30).unwrap())
+    });
     let state = AppState::new(Parts {
         remediator: Remediator::new(store.clone(), Arc::clone(&mailboxes), options).unwrap(),
         directory: DirectorySync::new(store.clone(), mailboxes, None).unwrap(),
@@ -181,6 +186,7 @@ pub async fn admin_with(change: impl FnOnce(&mut Config)) -> Admin {
         ),
         exchange: board.clone(),
         feeds: None,
+        portal,
         cfg: Arc::new(cfg),
         store,
         quarantine,

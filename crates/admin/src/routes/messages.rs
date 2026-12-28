@@ -156,3 +156,160 @@ pub async fn claw_back(
     }
     Ok(queued)
 }
+
+/// One recipient's copy in the secure portal. Times are Unix seconds.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PortalCopy {
+    pub recipient: String,
+    /// `waiting`, `opened`, `locked` (too many wrong codes), `withdrawn` or
+    /// `expired`.
+    pub state: String,
+    pub held_at: i64,
+    pub expires_at: i64,
+    /// When the recipient first opened it.
+    pub opened_at: Option<i64>,
+    pub withdrawn_at: Option<i64>,
+}
+
+impl PortalCopy {
+    /// The recipient can open it, or could once it is unlocked.
+    pub fn there(&self) -> bool {
+        !matches!(self.state.as_str(), "withdrawn" | "expired")
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct Withdrawal {
+    /// Why, for the audit log.
+    pub reason: String,
+    /// Only this recipient. All of them by default.
+    #[serde(default)]
+    pub recipient: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Withdrawn {
+    /// Whose copies can no longer be opened.
+    pub recipients: Vec<String>,
+}
+
+fn seconds(at: u64) -> i64 {
+    i64::try_from(at).unwrap_or(i64::MAX)
+}
+
+/// What the portal holds of a message, for the recipients in `rows`.
+pub async fn in_portal(state: &AppState, rows: &[MessageRow]) -> Result<Vec<PortalCopy>, ApiError> {
+    let (Some(portal), Some(first)) = (state.portal.clone(), rows.first()) else {
+        return Ok(Vec::new());
+    };
+    let id = first.id.clone();
+    let mut held = state
+        .run(move |s| match s.store.messages.has_copies(&id)? {
+            true => portal.held(&id).map_err(ApiError::internal),
+            false => Ok(Vec::new()),
+        })
+        .await?;
+    held.retain(|copy| {
+        rows.iter()
+            .any(|row| row.recipient.eq_ignore_ascii_case(&copy.recipient))
+    });
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let copies = held.into_iter().map(|copy| PortalCopy {
+        state: match () {
+            () if copy.withdrawn_at.is_some() => "withdrawn",
+            () if now > seconds(copy.expires_at) => "expired",
+            () if copy.locked => "locked",
+            () if copy.opened_at.is_some() => "opened",
+            () => "waiting",
+        }
+        .into(),
+        recipient: copy.recipient,
+        held_at: seconds(copy.created_at),
+        expires_at: seconds(copy.expires_at),
+        opened_at: copy.opened_at.map(seconds),
+        withdrawn_at: copy.withdrawn_at.map(seconds),
+    });
+    Ok(copies.collect())
+}
+
+/// Take a message back from the portal.
+pub async fn take_back(
+    state: &AppState,
+    actor: &Actor,
+    scope: Scope,
+    id: String,
+    asked: Withdrawal,
+) -> Result<Withdrawn, ApiError> {
+    let reason = super::removals::given(&asked.reason)?;
+    let rows = rows(state, scope, id.clone()).await?;
+    let only = asked.recipient.as_deref().map(str::trim);
+    let recipients: Vec<String> = in_portal(state, &rows)
+        .await?
+        .into_iter()
+        .filter(|copy| copy.there())
+        .map(|copy| copy.recipient)
+        .filter(|rcpt| only.is_none_or(|one| rcpt.eq_ignore_ascii_case(one)))
+        .collect();
+    let portal = match &state.portal {
+        Some(portal) if !recipients.is_empty() => std::sync::Arc::clone(portal),
+        _ => {
+            return Err(ApiError::Conflict(
+                "the portal has no copy to withdraw".into(),
+            ))
+        }
+    };
+    let details = serde_json::json!({ "recipients": recipients, "reason": reason });
+    let tenant = rows.first().and_then(|row| row.tenant_id.clone());
+    let target = id.clone();
+    let change = state.run(move |_| {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        portal
+            .withdraw(&id, &recipients, now.max(0) as u64)
+            .map_err(ApiError::internal)
+    });
+    state
+        .audited(
+            actor,
+            tenant.as_deref(),
+            "portal.withdraw",
+            &target,
+            details,
+            change,
+        )
+        .await
+        .map(|recipients| Withdrawn { recipients })
+}
+
+/// Copies in the secure portal
+///
+/// One for each recipient, and whether they have opened it. Empty when the
+/// message was not sent through the portal, or was held there by a version
+/// that did not record it.
+#[utoipa::path(get, path = "/api/v1/messages/{id}/portal", tag = "messages",
+    params(("id" = String, Path, description = "Message id")),
+    responses((status = 200, description = "The copies", body = Vec<PortalCopy>), Errors))]
+pub async fn portal(
+    State(state): State<AppState>,
+    TenantScope(scope): TenantScope,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<PortalCopy>>, ApiError> {
+    let rows = rows(&state, scope, id).await?;
+    in_portal(&state, &rows).await.map(Json)
+}
+
+/// Withdraw a message from the secure portal
+///
+/// The copy is deleted and its link stops working. What a recipient has
+/// already opened stays with them.
+#[utoipa::path(post, path = "/api/v1/messages/{id}/withdraw", tag = "messages",
+    params(("id" = String, Path, description = "Message id")), request_body = Withdrawal,
+    responses((status = 200, description = "Whose copies went", body = Withdrawn), Errors))]
+pub async fn withdraw(
+    State(state): State<AppState>,
+    actor: Actor,
+    TenantScope(scope): TenantScope,
+    Path(id): Path<String>,
+    Json(asked): Json<Withdrawal>,
+) -> Result<Json<Withdrawn>, ApiError> {
+    take_back(&state, &actor, scope, id, asked).await.map(Json)
+}

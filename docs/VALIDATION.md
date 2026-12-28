@@ -316,7 +316,7 @@ What the tests show:
 Known limits:
 
 - The sandbox and the admin API report changed verdicts. A link that click-time checks block does not: the block is on the click, and the message stays.
-- S/MIME and portal copies are delivered under derived ids, so removal does not find them from the original's id.
+- What a recipient opened in the portal is not removed from their computer or mailbox. Withdrawing deletes the copy in the portal and stops its link. An S/MIME copy keeps the message's `Message-ID` and is removed like any other.
 - Mail from Microsoft 365 out through the gateway is not safe to turn on: the gateway cannot tell one Microsoft 365 customer from another. The script leaves that connector disabled (`docs/integrations/m365.md`).
 - No restore: putting a message back is done by hand.
 

@@ -399,6 +399,44 @@ struct MessagePage {
     first: MessageLine,
     rows: Vec<Copy>,
     can_remove: bool,
+    portal: Vec<PortalLine>,
+    can_withdraw: bool,
+    /// More than one copy can still be withdrawn.
+    several: bool,
+}
+
+/// One recipient's copy in the secure portal.
+struct PortalLine {
+    recipient: String,
+    label: &'static str,
+    tag: &'static str,
+    /// What `at` is the time of.
+    note: &'static str,
+    at: When,
+    /// Says whether it was ever opened, unless the label does.
+    says_opened: bool,
+    opened: Option<When>,
+    there: bool,
+}
+
+fn portal_line(copy: messages::PortalCopy) -> PortalLine {
+    let (label, tag, note, at) = match copy.state.as_str() {
+        "withdrawn" => ("Withdrawn", "", "", copy.withdrawn_at),
+        "expired" => ("Expired", "", "", None),
+        "locked" => ("Locked", "wait", "After five wrong codes. Kept until", None),
+        "opened" => ("Opened", "", "", copy.opened_at),
+        _ => ("Not opened yet", "wait", "Can be opened until", None),
+    };
+    PortalLine {
+        there: copy.there(),
+        at: when(at.unwrap_or(copy.expires_at)),
+        says_opened: !matches!(copy.state.as_str(), "opened" | "waiting"),
+        opened: copy.opened_at.map(when),
+        recipient: copy.recipient,
+        label,
+        tag,
+        note,
+    }
 }
 
 /// Follow each copy to where it is now.
@@ -463,6 +501,12 @@ pub async fn message(
             crate::error::ApiError::NotFound,
         ));
     };
+    let portal: Vec<PortalLine> = messages::in_portal(&state, &rows)
+        .await
+        .on(&actor)?
+        .into_iter()
+        .map(portal_line)
+        .collect();
     Ok(page(&MessagePage {
         ctx: Ctx::new(&actor, "Message", "/messages").done(done.done.as_deref()),
         id,
@@ -472,6 +516,9 @@ pub async fn message(
         first: message_line(head),
         rows: follow(&state, &actor, rows).await.on(&actor)?,
         can_remove,
+        several: portal.iter().filter(|copy| copy.there).count() > 1,
+        can_withdraw: actor.can(Permission::MessagesRemove) && portal.iter().any(|copy| copy.there),
+        portal,
     }))
 }
 
@@ -495,6 +542,41 @@ pub async fn remove_message(
         .await
         .on(&actor)?;
     Ok(back_to(&format!("/messages/{}", segment(&id)), "removal"))
+}
+
+#[derive(Deserialize)]
+pub struct WithdrawForm {
+    #[serde(default)]
+    reason: String,
+    /// `*` for every recipient.
+    #[serde(default)]
+    recipient: String,
+}
+
+pub async fn withdraw_message(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<WithdrawForm>,
+) -> Page {
+    let recipient = match form.recipient.trim() {
+        "" => {
+            return Err(crate::error::ApiError::Invalid(
+                "choose whose copy to withdraw".into(),
+            ))
+            .on(&actor)
+        }
+        "*" => None,
+        one => Some(one.to_string()),
+    };
+    let asked = messages::Withdrawal {
+        reason: form.reason,
+        recipient,
+    };
+    messages::take_back(&state, &actor, actor.scope.clone(), id.clone(), asked)
+        .await
+        .on(&actor)?;
+    Ok(back_to(&format!("/messages/{}", segment(&id)), "withdrawn"))
 }
 
 // -------------------------------------------------------------- quarantine

@@ -120,14 +120,15 @@ pub async fn deliver_encrypted(
         if spool.load(&id).await.is_ok() {
             continue;
         }
-        let (store, owned, to, route) = (
+        let (store, message, owned, to, route) = (
             Arc::clone(&portal),
+            env.id.to_string(),
             sent.to_vec(),
             rcpt.clone(),
             route.clone(),
         );
         let token = tokio::task::spawn_blocking(move || {
-            store.store(&to, &owned, &route, now.unix_timestamp() as u64)
+            store.store(&message, &to, &owned, &route, now.unix_timestamp() as u64)
         })
         .await
         .map_err(|err| err.to_string())?

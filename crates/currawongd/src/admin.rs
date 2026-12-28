@@ -8,6 +8,7 @@ use currawong_admin::{
     state::{AppState, FeedImport, Parts, TxtLookup},
 };
 use currawong_core::config::Config;
+use currawong_dlp::encrypt::PortalStore;
 use currawong_integrations::{directory_sync::DirectorySync, remediation::Remediator};
 use currawong_quarantine::{QuarantineStore, Role};
 use currawong_smtp::{
@@ -56,6 +57,8 @@ pub struct AdminParts {
     /// Empty when the scheduled Exchange checks are off.
     pub exchange: HealthBoard,
     pub feeds: Option<Arc<ThreatIntel>>,
+    /// The store the portal itself uses: changes to a record take its lock.
+    pub portal: Option<Arc<PortalStore>>,
 }
 
 /// Bind `admin.listen` and serve until shutdown. Does nothing when
@@ -83,6 +86,7 @@ pub async fn start(parts: AdminParts, shutdown: CancellationToken) -> Result<(),
         relay: parts.relay,
         exchange: parts.exchange,
         feeds: parts.feeds.map(|feeds| feeds as Arc<dyn FeedImport>),
+        portal: parts.portal,
         route_check: Some(Arc::new(probers)),
     })?;
     if !app

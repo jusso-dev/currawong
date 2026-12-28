@@ -467,6 +467,7 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             relay: Arc::clone(&relay),
             exchange: board,
             feeds: intel.clone(),
+            portal: pipeline.portal.clone(),
         },
         shutdown.clone(),
     )

@@ -282,7 +282,7 @@ async fn blocking<T: Send + 'static>(
 fn failure(look: &Branding, err: PortalError) -> Response {
     let status = match &err {
         PortalError::NotFound => StatusCode::NOT_FOUND,
-        PortalError::Expired => StatusCode::GONE,
+        PortalError::Expired | PortalError::Withdrawn => StatusCode::GONE,
         PortalError::Locked => {
             return page(
                 StatusCode::LOCKED,
@@ -422,7 +422,7 @@ mod tests {
             PortalStore::open(&dir.path().join("held"), &dir.path().join("key"), 30).unwrap();
         let held = |rcpt: &str| {
             store
-                .store(rcpt, MESSAGE, &Route::default(), now())
+                .store("m1", rcpt, MESSAGE, &Route::default(), now())
                 .unwrap()
         };
         let token = held("partner@partner.example.com.au");

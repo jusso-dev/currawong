@@ -80,7 +80,7 @@ mod tests {
             ..Route::default()
         };
         let token = daemon
-            .store("a@example.com.au", b"mail", &route, now)
+            .store("m1", "a@example.com.au", b"mail", &route, now)
             .unwrap();
         daemon.issue_code(&token, now).unwrap();
         while daemon.open_message(&token, "wrong", now) != Err(PortalError::Locked) {}
