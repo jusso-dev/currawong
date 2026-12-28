@@ -1095,6 +1095,39 @@ fn pspf_government_pack_contains_the_default_pack_unchanged() {
 }
 
 #[test]
+fn pspf_protected_goes_over_verified_tls_only_once_that_is_enabled() {
+    use currawong_core::Classification::*;
+    let mut pack = government_pack();
+    let decide = |pack: &PolicySet, level, rcpt: &str| {
+        let outbound = Context {
+            direction: Direction::Outbound,
+            ..ctx(rcpt)
+        };
+        let decision = evaluate(&Signals::from_report(&marked(level)), &outbound, pack);
+        (decision.verdict, decision.actions)
+    };
+    let agency = "officer@finance.gov.au";
+    let as_before = (Verdict::Deliver, Vec::new());
+    assert_eq!(decide(&pack, Protected, agency), as_before);
+
+    let policy = pack
+        .policies
+        .iter_mut()
+        .find(|policy| policy.id == "pspf-protected-tls");
+    policy.unwrap().enabled = true;
+    assert_eq!(
+        decide(&pack, Protected, agency),
+        (Verdict::Deliver, vec![Action::RequireTls])
+    );
+    assert_eq!(decide(&pack, OfficialSensitive, agency), as_before);
+    // It lets nothing out that another policy stops.
+    let (outside, _) = decide(&pack, Protected, "someone@gmail.com");
+    assert!(matches!(outside, Verdict::Reject { .. }), "{outside:?}");
+    let (secret, _) = decide(&pack, Secret, agency);
+    assert!(matches!(secret, Verdict::Reject { .. }), "{secret:?}");
+}
+
+#[test]
 fn pspf_government_pack_blocks_protected_outside_government() {
     use currawong_core::Classification::*;
     let pack = government_pack();

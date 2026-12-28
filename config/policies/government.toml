@@ -15,8 +15,7 @@
 #
 # PROTECTED may only go to government domains. Add more allowed domains as
 # extra `not` conditions, for example `{ not = { recipient = "*@partner.example" } }`.
-# To enforce verified TLS (or DANE) for PROTECTED mail, add a policy with the
-# `require_tls` (or `require_dane`) action.
+# To send PROTECTED mail only over verified TLS, enable pspf-protected-tls.
 
 [[policy]]
 id = "pspf-secret"
@@ -33,6 +32,17 @@ conditions = [
     { not = { recipient = "*@*.gov.au" } },
 ]
 actions = [{ reject = { code = 550 } }]
+
+# Send PROTECTED mail only over TLS with a certificate that can be verified,
+# never in the clear. Mail to a server without one waits, is retried and is
+# returned to its sender in the end, so check the agencies you write to before
+# you enable this. `require_dane` is stricter still.
+[[policy]]
+id = "pspf-protected-tls"
+priority = 6
+enabled = false
+conditions = [{ direction = "outbound" }, { marking_at_least = "PROTECTED" }]
+actions = ["require_tls"]
 
 [[policy]]
 id = "pspf-invalid"

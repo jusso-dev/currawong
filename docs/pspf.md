@@ -63,12 +63,16 @@ not reflected yet (see `docs/VALIDATION.md`).
 | --- | --- |
 | `pspf-secret` | Outbound SECRET and TOP-SECRET are rejected. |
 | `pspf-protected-external` | Outbound PROTECTED to anything but `*.gov.au` is rejected. Add partner domains as extra `not` conditions. |
+| `pspf-protected-tls` | Disabled by default. Outbound PROTECTED is sent only over TLS with a verified certificate. |
 | `pspf-invalid`, `pspf-mismatch` | Outbound mail with a broken or inconsistent marking is quarantined in `pspf`. |
 | `pspf-required` | Outbound mail with no marking is quarantined in `pspf`. |
 | `pspf-default-marking` | Disabled by default. The alternative to `pspf-required`: adds `SEC=OFFICIAL` to unmarked outbound mail. |
 
-To require verified TLS (or DANE) for PROTECTED mail, add `require_tls` (or
-`require_dane`) to the matching policy's actions.
+Without `pspf-protected-tls`, PROTECTED mail can go out in the clear: delivery
+uses TLS when the receiving server offers it ([outbound-tls.md](outbound-tls.md)).
+With it, mail to a server that has no verifiable certificate is retried and in
+the end returned to its sender, so check the agencies you write to first. Use
+`require_dane` in its place where they publish DANE records.
 
 ## Strictness
 

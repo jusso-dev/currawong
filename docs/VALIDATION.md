@@ -224,7 +224,7 @@ Official ClamAV signatures are the baseline only. See `docs/adr/0005-malware-eng
 
 - The parser follows the EPMS header syntax as published for 2018.6 and 2024.1 (taken from Microsoft's Australian Government Purview guidance, which quotes the standard). The EPMS 2026 text on protectivesecurity.gov.au was not retrieved, so any 2026 changes are not reflected, and the test examples are built from that syntax rather than copied from the standard. The CAVEAT form, the three ACCESS markers and the EXPIRES/DOWNTO pairing should be checked against the 2026 text.
 - The parser is hand written rather than built on `nom`, to avoid a new dependency; it is covered by the `pspf` unit tests and the DLP fuzz entry (`fuzz_scan` now also drives `pspf::parse_subject` and `pspf::inspect`).
-- PROTECTED "only over TLS" is not enforced by the government pack yet: it needs the `require_tls` action (#35).
+- PROTECTED "only over TLS" is a policy of the government pack that is off by default (`pspf-protected-tls`). A test enables it and checks the requirement on the decision; delivery under that requirement is tested under #35.
 - The verdict event sent to a SIEM carries the classification, not the caveats, access markers or whether the marking was valid. The policy id (`pspf-*`) is in `reason` when a marking decided the verdict.
 
 ## BEC detection (#31)
