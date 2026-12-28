@@ -6,23 +6,11 @@ mod gateway;
 use gateway::{gateway, send};
 use std::{
     os::unix::fs::PermissionsExt,
-    path::Path,
-    process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
 };
-
-/// Put a directory of the backup back over the original.
-fn put_back(from: &Path, to: &Path) {
-    let done = Command::new("cp")
-        .arg("-Rp")
-        .arg(from.join("."))
-        .arg(to)
-        .status();
-    assert!(done.unwrap().success());
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_gateway_starts_again_from_its_backup() {
@@ -98,8 +86,30 @@ async fn a_lost_gateway_starts_again_from_its_backup() {
     for lost in ["currawong.toml", "cert.pem", "key.pem"] {
         std::fs::remove_file(root.join(lost)).unwrap();
     }
-    put_back(&config, &root);
-    put_back(&data, &root);
+    // A new installation: it starts once, and is ended without tidying up.
+    for part in ["currawong.toml", "cert.pem", "key.pem"] {
+        std::fs::copy(config.join(part), root.join(part)).unwrap();
+    }
+    std::fs::create_dir(root.join("state")).unwrap();
+    gateway.start_again().await;
+    let empty = gateway.command(&["admin", "verify-audit"]).unwrap();
+    assert!(empty.contains(" 0 entries"), "{empty}");
+    let running = gateway.command(&["restore", to]).unwrap_err();
+    assert!(running.contains("stop it first"), "{running}");
+    gateway.stop();
+    std::fs::remove_file(root.join("currawong.toml")).unwrap();
+    let restored = gateway.command(&["restore", to]).unwrap();
+    assert!(restored.contains(" files restored, "), "{restored}");
+    assert!(restored.ends_with(&logged), "{restored}");
+    // Now it is somebody's gateway, and stays that way.
+    let in_use = gateway.command(&["restore", to]).unwrap_err();
+    assert!(in_use.contains("--replace"), "{in_use}");
+    // A damaged database is a reason to restore, and not in the way.
+    std::fs::write(root.join("state/state.sqlite"), [7; 9000]).unwrap();
+    let damaged = gateway.command(&["restore", to]).unwrap_err();
+    assert!(damaged.contains("state.sqlite"), "{damaged}");
+    let again = gateway.command(&["restore", to, "--replace"]).unwrap();
+    assert!(again.ends_with(&logged), "{again}");
     gateway.start_again().await;
     // The keys open what they sealed, and the log is whole.
     assert_eq!(gateway.command(&records).unwrap(), published);

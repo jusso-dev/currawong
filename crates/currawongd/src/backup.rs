@@ -7,6 +7,7 @@ use rusqlite::{
     backup::{Backup, StepResult},
     Connection, OpenFlags,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -24,6 +25,37 @@ const NOT_KEPT: [&str; 2] = ["worker_binary", "overflow_dir"];
 /// Settings that name what the gateway collects. The rest is configuration.
 const DATA: [&str; 3] = ["dir", "report_dir", "click_log"];
 
+/// The two halves of a backup, and the file that says where it belongs.
+pub(crate) const CONFIG: &str = "config";
+pub(crate) const DATA_DIR: &str = "data";
+pub(crate) const MANIFEST: &str = "backup.json";
+/// What SQLite keeps beside a database.
+pub(crate) const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+/// What a restore has to know before it can read the configuration.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Manifest {
+    /// Of the gateway that made it.
+    version: String,
+    /// RFC 3339.
+    made_at: String,
+    pub config_file: PathBuf,
+    pub state_database: PathBuf,
+}
+
+impl Manifest {
+    pub fn read(dir: &Path) -> Result<Self, String> {
+        let path = dir.join(MANIFEST);
+        let bytes = fs::read(&path).map_err(|err| {
+            format!(
+                "{}: {err}. Is this a backup made by currawongd?",
+                path.display()
+            )
+        })?;
+        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
+    }
+}
+
 /// Copy everything to `target`, which must not exist yet. It is there under
 /// that name only once it is complete.
 pub fn run(cfg: &Config, config_file: &Path, target: &Path) -> Result<String, String> {
@@ -33,8 +65,19 @@ pub fn run(cfg: &Config, config_file: &Path, target: &Path) -> Result<String, St
     if target.symlink_metadata().is_ok() {
         return Err(format!("{} is there already", target.display()));
     }
+    let config_file = absolute(config_file)?;
     let mut named = named(cfg)?;
-    named.insert(absolute(config_file)?, false);
+    named.insert(config_file.clone(), false);
+    let now = time::OffsetDateTime::now_utc();
+    let manifest = Manifest {
+        version: env!("CARGO_PKG_VERSION").into(),
+        made_at: now
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|err| err.to_string())?,
+        config_file,
+        state_database: absolute(&cfg.state.database)?,
+    };
+    let manifest = serde_json::to_vec_pretty(&manifest).map_err(|err| err.to_string())?;
     let name = target
         .file_name()
         .ok_or_else(|| format!("{} is not a name for a directory", target.display()))?;
@@ -57,6 +100,7 @@ pub fn run(cfg: &Config, config_file: &Path, target: &Path) -> Result<String, St
     private_dir(&part)?;
     let copied = Copy::new(&part, &named).all(&named);
     let done = copied.and_then(|copied| {
+        fs::write(part.join(MANIFEST), manifest).map_err(|err| format!("{MANIFEST}: {err}"))?;
         // One flush for all of it, before it gets its name.
         #[cfg(unix)]
         // SAFETY: no arguments, cannot fail.
@@ -119,7 +163,7 @@ fn collect(key: &str, value: &Value, found: &mut BTreeMap<PathBuf, bool>) {
 }
 
 /// By what is in it, or, when that is still in the log beside it, by the log.
-fn is_database(path: &Path) -> bool {
+pub(crate) fn is_database(path: &Path) -> bool {
     let mut log = path.as_os_str().to_os_string();
     log.push("-wal");
     let mut start = [0u8; 16];
@@ -141,8 +185,8 @@ struct Copy {
 impl Copy {
     fn new(part: &Path, named: &BTreeMap<PathBuf, bool>) -> Self {
         Self {
-            config: part.join("config"),
-            data: part.join("data"),
+            config: part.join(CONFIG),
+            data: part.join(DATA_DIR),
             named: named.keys().cloned().collect(),
             files: 0,
             bytes: 0,
@@ -179,8 +223,8 @@ impl Copy {
         entries.sort_by_cached_key(|path| (!is_database(path), path.clone()));
         for path in entries {
             let name = path.to_string_lossy();
-            let passing = ["-wal", "-shm", "-journal", ".tmp"];
-            if self.named.contains(&path) || passing.iter().any(|end| name.ends_with(end)) {
+            let passing = SIDE_FILES.iter().chain(&[".tmp"]);
+            if self.named.contains(&path) || passing.into_iter().any(|end| name.ends_with(end)) {
                 continue;
             }
             let copied = match fs::symlink_metadata(&path) {

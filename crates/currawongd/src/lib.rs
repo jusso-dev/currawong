@@ -19,6 +19,7 @@ pub mod queue;
 mod recall;
 pub mod remediation;
 pub mod residency;
+pub mod restore;
 mod sandbox;
 mod scheduler;
 pub mod smtp_login;

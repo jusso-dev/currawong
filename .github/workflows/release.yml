@@ -453,19 +453,14 @@ jobs:
           sleep 1
           gateway backup /srv/backup || fail "no backup"
           wait "$load" || fail "mail went missing during the backup"
-          # A new machine, then docs/packaging.md.
+          # A new machine, then docs/packaging.md. The new gateway has run before
+          # it is stopped, and left its own databases.
           docker exec -e DEBIAN_FRONTEND=noninteractive deb12 sh -ec '
             apt-get purge -y currawong
             rm -rf /etc/currawong /var/lib/currawong /var/spool/currawong
             apt-get install -y /debs/currawong_*.deb
-            from=/srv/backup
             systemctl stop currawongd
-            find /var/lib/currawong /var/spool/currawong -mindepth 1 -delete
-            cp -a $from/config/etc/currawong/. /etc/currawong/
-            cp -a $from/config/var/lib/currawong/. $from/data/var/lib/currawong/. /var/lib/currawong/
-            cp -a $from/data/var/spool/currawong/. /var/spool/currawong/
-            chown -R currawong:currawong /var/lib/currawong /var/spool/currawong
-            chgrp -R currawong /etc/currawong
+            currawongd restore /srv/backup
             systemctl start currawongd'
           for _ in $(seq 1 60); do
             docker exec deb12 curl -fsS http://127.0.0.1:9090/healthz >/dev/null 2>&1 && { healthy=yes; break; }
@@ -475,7 +470,12 @@ jobs:
           [ "$(gateway smtp-login list)" = "$logins" ] || fail "the logins are not what they were"
           [ "$(held)" = "$before" ] || fail "held mail is not what it was"
           [ "$(gateway admin verify-audit)" = "$audit" ] || fail "the audit log is not what it was"
-          docker exec deb12 stat -c '%U:%G %a %n' /etc/currawong/key.pem /var/lib/currawong/state.key
+          owner() { docker exec deb12 stat -c '%U:%G %a' "$1"; }
+          [ "$(owner /etc/currawong/key.pem)" = "root:currawong 640" ] || fail "key.pem is '$(owner /etc/currawong/key.pem)'"
+          for file in state.key state.sqlite relay.sqlite; do
+            [ "$(owner /var/lib/currawong/$file)" = "currawong:currawong 600" ] || fail "$file is '$(owner /var/lib/currawong/$file)'"
+          done
+          if docker exec deb12 currawongd restore /srv/backup --replace; then fail "restored under a running gateway"; fi
           python3 scripts/load-test.py --smtp "$ip:25" --listen 0.0.0.0:2526 --count 100 --at-once 10 \
             || fail "the restored gateway loses mail"
       - name: Unit hardening report (informational)

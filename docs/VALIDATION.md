@@ -28,7 +28,7 @@ The scan and pipeline tests spawn the real `currawong-parser-worker` binary. `ca
 
 The fake clamd tests cover a reply of `INSTREAM size limit exceeded` sent before the client has finished and followed by a close (fail closed, not defer), a clamd that accepts and never reads (times out, defers), a reply split across reads, and archive members written by the worker being sent as separate streams.
 
-- Backup: `cargo test -p currawongd --test backup` copies a running gateway while mail comes in, deletes its configuration, state and spool, puts the copy back and starts it again: sealed DKIM keys open, the audit log verifies and mail flows. Another test makes a backup fail and finds nothing left behind. The `deb-install` job follows the restore steps in `docs/packaging.md` as root on a purged and newly installed package. A backup of a large quarantine was not timed.
+- Backup and restore: `cargo test -p currawongd --test backup` copies a running gateway while mail comes in, deletes its configuration, state and spool, starts a new gateway in their place, and restores over what that one left: sealed DKIM keys open, the audit log has the entries it had, and mail flows. Restoring is refused while a gateway runs or is in use. Another test makes a backup fail and finds nothing left behind. The `deb-install` job does the same as root on a purged and newly installed package, and checks who owns the files. A large quarantine was not timed.
 
 ## Not run, and why
 

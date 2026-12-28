@@ -168,18 +168,14 @@ The gateway makes these keys itself. They are in `config`. Keep that apart from 
 | `portal.key` | Messages held in the portal cannot be opened, and the gateway does not start while there are any |
 | `quarantine-link.key` | A new one is made. Links in digests that were already sent stop working |
 
-To restore on a new machine, install the same version or a newer one, stop the gateway, **empty its directories** and copy each one back. A new installation has already made databases there. What is left of them would be read as the latest changes to the old ones, and the gateway would start without its users, tenants and logs, and without an error.
+To restore on a new machine, install the same version or a newer one and run:
 
 ```bash
-from=/srv/backup/currawong-2026-12-28
 sudo systemctl stop currawongd
-sudo find /var/lib/currawong /var/spool/currawong -mindepth 1 -delete
-sudo cp -a $from/config/etc/currawong/. /etc/currawong/
-sudo cp -a $from/config/var/lib/currawong/. $from/data/var/lib/currawong/. /var/lib/currawong/
-sudo cp -a $from/data/var/spool/currawong/. /var/spool/currawong/
-sudo chown -R currawong:currawong /var/lib/currawong /var/spool/currawong
-sudo chgrp -R currawong /etc/currawong
+sudo currawongd restore /srv/backup/currawong-2026-12-28
 sudo systemctl start currawongd
 ```
 
-Leave out a directory that is not there, and add any other that your configuration names. Then run `sudo currawongd admin verify-audit`. It needs the right key and an unchanged log to succeed, and says how many entries it checked: 0 means that the old databases are not in use.
+This puts each file back at the path it had and gives it to the user that the gateway runs as here. It ends with a check of the audit log, whose number of entries should be what you expect. It does not run while the gateway does. Where a gateway is already in use, it changes nothing unless you add `--replace`: make a backup of that one first.
+
+**Do not copy the databases back by hand.** A new installation leaves logs beside its own databases (`*.sqlite-wal`). An old database next to such a log comes up empty, and nothing reports an error.

@@ -76,6 +76,15 @@ enum Command {
         /// Where to put it. Must not exist yet.
         dir: PathBuf,
     },
+    /// Put a backup back where it came from. Stop the gateway first. Needs no
+    /// configuration: it is in the backup.
+    Restore {
+        /// The directory that `backup` made.
+        dir: PathBuf,
+        /// Replace a gateway that is in use on this machine.
+        #[arg(long)]
+        replace: bool,
+    },
 }
 
 /// glibc keeps large buffers that were freed for the next ones, and after some
@@ -97,6 +106,9 @@ async fn main() {
         // An auditor has a report and a key, and no gateway.
         Some(Command::Residency(command)) => {
             return finish(currawongd::residency::run(command), Ok(()))
+        }
+        Some(Command::Restore { dir, replace }) => {
+            return finish(currawongd::restore::run(&dir, replace), Ok(()))
         }
         other => other,
     };
@@ -163,6 +175,7 @@ async fn main() {
             Command::Portal(command) => currawongd::portal::run(&cfg, command),
             Command::Queue(command) => currawongd::queue::run(&cfg, command).await,
             Command::Residency(command) => currawongd::residency::run(command),
+            Command::Restore { dir, replace } => currawongd::restore::run(&dir, replace),
             Command::Backup { dir } => currawongd::backup::run(&cfg, &args.config, &dir),
             Command::Exchange(command) => match HickoryDns::system() {
                 Ok(dns) => currawongd::exchange::run(&cfg, command, Arc::new(dns)).await,
