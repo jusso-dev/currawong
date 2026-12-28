@@ -89,7 +89,7 @@ const BOUNCE_SLACK_SECS: u64 = 2 * 3600;
 /// One thing about the gateway itself.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct GatewayCheck {
-    /// `queue`, `disk`, `clamd`, `certificate`, `smime` or `files`.
+    /// `queue`, `disk`, `clamd`, `certificate`, `smime`, `dkim` or `files`.
     pub name: &'static str,
     /// `good`, `idle` (nothing to judge), `soon` (somebody has to see to it) or
     /// `failed` (mail is affected now).
@@ -112,6 +112,32 @@ fn some_of(names: &[&str]) -> String {
     match names.len().saturating_sub(SHOWN) {
         0 => shown,
         more => format!("{shown} and {more} more"),
+    }
+}
+
+fn dkim_check(dkim: &currawong_core::vitals::Dkim) -> GatewayCheck {
+    let missing: Vec<&str> = dkim.missing.iter().map(String::as_str).collect();
+    let (level, state, advice) = match missing.is_empty() {
+        false => {
+            let advice = format!("DNS does not have every DKIM key that mail is signed with, so other servers see a broken signature and may treat that mail as forged. Missing or different: {}. Check the DNS records on the domain's page to see what to publish.", some_of(&missing));
+            ("failed", "Not in DNS", Some(advice))
+        }
+        // Looked up again within the hour, so nobody has to do anything.
+        true if dkim.unknown > 0 => ("idle", "DNS did not answer", None),
+        true if dkim.good == 0 => ("idle", "None yet", None),
+        true => ("good", "Good", None),
+    };
+    GatewayCheck {
+        name: "dkim",
+        level,
+        state,
+        seen: counted(
+            dkim.good + dkim.unknown + missing.len() as u64,
+            "signing key",
+            "signing keys",
+        ),
+        at: None,
+        advice,
     }
 }
 
@@ -191,6 +217,9 @@ fn checks(seen: &Vitals, now: i64, setup: &Setup) -> Vec<GatewayCheck> {
     }
     if let Some(smime) = &seen.smime {
         all.push(smime_check(smime, now, setup));
+    }
+    if let Some(dkim) = &seen.dkim {
+        all.push(dkim_check(dkim));
     }
     let set_aside = seen.queue.map_or(0, |queue| queue.bad_files);
     if set_aside > 0 {
@@ -489,7 +518,7 @@ pub async fn import(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use currawong_core::vitals::{Certificate, Clamd, Queue, Smime};
+    use currawong_core::vitals::{Certificate, Clamd, Dkim, Queue, Smime};
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -514,6 +543,7 @@ mod tests {
             }),
             spool_free: None,
             smime: None,
+            dkim: None,
         };
         change(&mut seen);
         let setup = Setup {
@@ -623,5 +653,23 @@ mod tests {
         );
         assert_eq!(some_of(&["a", "b"]), "a, b");
         assert_eq!(some_of(&["a", "b", "c", "d", "e"]), "a, b, c and 2 more");
+    }
+
+    #[test]
+    fn a_signing_key_that_left_dns_is_noticed() {
+        let dkim = |good, unknown, missing: &[&str]| {
+            let missing = missing.iter().map(|name| name.to_string()).collect();
+            let found = Dkim {
+                good,
+                missing,
+                unknown,
+            };
+            look(|seen| seen.dkim = Some(found), true)[3]
+        };
+        assert_eq!(dkim(2, 0, &[]), ("good", "Good"));
+        assert_eq!(dkim(0, 0, &[]), ("idle", "None yet"));
+        assert_eq!(dkim(0, 2, &[]), ("idle", "DNS did not answer"));
+        let gone = ["cw202612._domainkey.a.example"];
+        assert_eq!(dkim(2, 1, &gone), ("failed", "Not in DNS"));
     }
 }

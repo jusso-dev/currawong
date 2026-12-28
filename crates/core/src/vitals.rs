@@ -15,6 +15,19 @@ pub struct Vitals {
     /// The recipients' certificates. `None` when there is no directory for
     /// them, or it has not been read yet.
     pub smime: Option<Smime>,
+    /// The gateway's DKIM keys. `None` when it signs nothing, or has not looked
+    /// yet.
+    pub dkim: Option<Dkim>,
+}
+
+/// Whether DNS has the keys that mail is signed with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dkim {
+    pub good: u64,
+    /// Names of the records that are not there, or have another key.
+    pub missing: Vec<String>,
+    /// Keys whose record could not be looked up.
+    pub unknown: u64,
 }
 
 /// S/MIME certificates that mail is encrypted with.
@@ -75,6 +88,7 @@ static NOW: Mutex<Vitals> = Mutex::new(Vitals {
     queue: None,
     spool_free: None,
     smime: None,
+    dkim: None,
 });
 
 pub fn read() -> Vitals {

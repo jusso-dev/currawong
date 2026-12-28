@@ -341,7 +341,8 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
     let mut readiness = checks_for(&cfg);
     readiness.push(Arc::new(report_health));
     let emit = Arc::new(currawong_integrations::export::emit);
-    let exchange = currawongd::exchange::ExchangeMonitor::from_config(&cfg, &state, dns, emit);
+    let exchange =
+        currawongd::exchange::ExchangeMonitor::from_config(&cfg, &state, dns.clone(), emit);
     readiness.extend(exchange.iter().map(|monitor| monitor.readiness()));
     readiness.push(Arc::new(currawongd::NotDraining(shutdown.clone())));
     currawong_core::telemetry::serve(
@@ -391,6 +392,14 @@ async fn run(cfg: currawong_core::Config) -> Result<(), String> {
             // Never needed here so far, so no reason to turn mail away.
             Err(err) => tracing::warn!(%err, "no DKIM key store; outbound mail is not signed"),
         }
+    }
+    if let Some(keys) = pipeline.keys.clone() {
+        tokio::spawn(currawongd::admin::watch_signing_keys(
+            keys,
+            Arc::clone(&dns),
+            AuthChecker::new(&cfg.auth.authserv_id)?,
+            shutdown.clone(),
+        ));
     }
     let brands = Brands::new(state.branding.clone());
     // Work that shutdown lets finish, for up to `BACKGROUND_DRAIN`.

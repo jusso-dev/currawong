@@ -317,6 +317,26 @@ impl KeyStore {
         Ok(keys)
     }
 
+    /// Every key that signs, whoever's it is.
+    pub fn active(&self) -> Result<Vec<StoredKey>, String> {
+        let owners: Vec<(String, String)> = self.with_conn(|conn| {
+            conn.prepare(
+                "SELECT DISTINCT tenant_id, domain FROM dkim_keys WHERE active = 1 ORDER BY 2, 1",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect()
+            })
+            .map_err(|err| err.to_string())
+        })?;
+        let mut all = Vec::new();
+        for (tenant, domain) in owners {
+            let keys = self.list(&tenant, &domain)?;
+            all.extend(keys.into_iter().filter(|key| key.state() == "active"));
+        }
+        Ok(all)
+    }
+
     /// Pending, active and recently retired keys: everything that should be
     /// in DNS now.
     pub fn publishable_keys(

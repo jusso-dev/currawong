@@ -78,7 +78,7 @@ Worth an alert:
 - `currawong_tls_certificate_expiry_timestamp_seconds - time() < 14 * 86400`: the certificate expires within 14 days. ACME renews a 90-day certificate with 30 days left, so this also catches a renewal that keeps failing.
 - `currawong_smtp_active_connections` close to `limits.max_connections`. New connections get a 421 at the limit.
 
-Without Prometheus, a platform administrator sees the queue, the disk space, ClamAV, the certificate, the S/MIME certificates of recipients and files set aside on the admin UI's **Health** page, and what needs somebody on **Overview**.
+Without Prometheus, a platform administrator sees the queue, the disk space, ClamAV, the certificate, the S/MIME certificates of recipients, whether DNS has the DKIM keys it signs with (looked up every hour) and files set aside on the admin UI's **Health** page, and what needs somebody on **Overview**.
 
 ## Shutdown
 

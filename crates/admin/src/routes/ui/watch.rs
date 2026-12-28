@@ -79,6 +79,7 @@ fn gateway_line(check: health::GatewayCheck) -> GatewayLine {
             "clamd" => "Virus scanning",
             "certificate" => "Certificate",
             "smime" => "S/MIME certificates",
+            "dkim" => "DKIM keys",
             _ => "Files set aside",
         },
         kind: match check.level {

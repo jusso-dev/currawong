@@ -664,6 +664,9 @@ fn new_keys_get_names_of_their_own_and_wait_one_at_a_time() {
     assert_eq!(second.selector, "cw202612b");
     assert_eq!(make("globex").unwrap().selector, "cw202612c");
     store.activate(&second.id, 3).unwrap();
+    let active = store.active().unwrap();
+    let names: Vec<String> = active.iter().map(|key| key.dns_name()).collect();
+    assert_eq!(names, ["cw202612b._domainkey.a.example"]);
     assert_eq!(store.signing_keys("acme", "a.example", 4).unwrap().len(), 1);
     store.retire_all("acme", Some("A.example."), 5).unwrap();
     assert!(store

@@ -8,7 +8,10 @@ use currawong_admin::{
     state::{AppState, FeedImport, Parts, SendingCheck, SigningKey, TxtLookup},
 };
 use currawong_auth::{generate, now_secs, AuthChecker, KeyStore, StoredKey, RETIRED_PUBLISH_SECS};
-use currawong_core::config::Config;
+use currawong_core::{
+    config::Config,
+    vitals::{self, Dkim},
+};
 use currawong_dlp::encrypt::PortalStore;
 use currawong_integrations::{directory_sync::DirectorySync, remediation::Remediator};
 use currawong_quarantine::{QuarantineStore, Role};
@@ -76,13 +79,78 @@ impl Sending {
             .await
             .map_err(|err| err.to_string())?
     }
+}
 
-    async fn published(&self, key: &StoredKey) -> Result<bool, String> {
-        match self.dns.lookup_txt(&key.dns_name()).await {
-            Err(err) => Err(err.to_string()),
-            Ok(found) if found.is_empty() => Ok(false),
-            Ok(_) => self.auth.dkim_record_published(key).await,
+/// Whether DNS has `key`. A record that is not there is an answer, and an error
+/// is not.
+async fn published(
+    dns: &dyn DnsLookup,
+    auth: &AuthChecker,
+    key: &StoredKey,
+) -> Result<bool, String> {
+    match dns.lookup_txt(&key.dns_name()).await {
+        Err(err) => Err(err.to_string()),
+        Ok(found) if found.is_empty() => Ok(false),
+        Ok(_) => auth.dkim_record_published(key).await,
+    }
+}
+
+/// Whether DNS has each of the `active` keys. A failed lookup says nothing
+/// about the record, so one that was missing the `last` time still is.
+async fn look_up_keys(
+    active: &[StoredKey],
+    dns: &dyn DnsLookup,
+    auth: &AuthChecker,
+    last: &Dkim,
+) -> Dkim {
+    let mut found = Dkim::default();
+    for key in active {
+        let name = key.dns_name();
+        match published(dns, auth, key).await {
+            Ok(true) => found.good += 1,
+            Ok(false) => {
+                tracing::error!(%name, "DNS does not have a DKIM key that mail is signed with");
+                found.missing.push(name);
+            }
+            Err(err) => {
+                tracing::warn!(%name, %err, "DKIM record not looked up");
+                match last.missing.contains(&name) {
+                    true => found.missing.push(name),
+                    false => found.unknown += 1,
+                }
+            }
         }
+    }
+    found
+}
+
+/// Every hour: see whether DNS still has the keys that mail is signed with,
+/// for the admin UI.
+pub async fn watch_signing_keys(
+    keys: Arc<KeyStore>,
+    dns: Arc<HickoryDns>,
+    auth: AuthChecker,
+    shutdown: CancellationToken,
+) {
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    let mut last = Dkim::default();
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = tick.tick() => {}
+        }
+        let store = Arc::clone(&keys);
+        let active = match tokio::task::spawn_blocking(move || store.active()).await {
+            Ok(Ok(active)) => active,
+            Ok(Err(err)) => {
+                tracing::error!(%err, "DKIM keys not read");
+                continue;
+            }
+            Err(_) => continue,
+        };
+        last = look_up_keys(&active, dns.as_ref(), &auth, &last).await;
+        let found = last.clone();
+        vitals::update(|seen| seen.dkim = Some(found));
     }
 }
 
@@ -118,8 +186,8 @@ impl SendingCheck for Sending {
         let mut all = Vec::new();
         for key in found {
             let published = match key.state() {
-                "active" => self.published(&key).await,
-                "pending" if look => self.published(&key).await,
+                "active" => published(&self.dns, &self.auth, &key).await,
+                "pending" if look => published(&self.dns, &self.auth, &key).await,
                 _ => Ok(false),
             };
             all.push(signing_key(&key, published));
@@ -164,7 +232,7 @@ impl SendingCheck for Sending {
             .await?
             .filter(|key| key.state() == "pending")
             .ok_or("no such key waits")?;
-        if !self.published(&key).await? {
+        if !published(&self.dns, &self.auth, &key).await? {
             return Ok(false);
         }
         self.with_keys(move |keys| keys.activate(&key.id, now_secs()))
@@ -425,5 +493,24 @@ mod tests {
         assert_ne!(run(&cfg, reset).unwrap(), out);
         let checked = run(&cfg, AdminCommand::VerifyAudit).unwrap();
         assert!(checked.contains("2 entries"), "{checked}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_not_a_missing_dkim_record() {
+        let make = |domain| generate("acme", domain, "s1", "ed25519").unwrap();
+        let keys = [make("a.example"), make("b.example")];
+        let auth = AuthChecker::new("gw.example").unwrap();
+        let mut dns = currawong_smtp::dns::MapDns::new();
+        dns.nxdomain.insert(keys[0].dns_name());
+        dns.bogus.insert(keys[1].dns_name());
+        let first = look_up_keys(&keys, &dns, &auth, &Dkim::default()).await;
+        assert_eq!(first.missing, [keys[0].dns_name()]);
+        assert_eq!((first.good, first.unknown), (0, 1));
+
+        // Still missing when nothing answers.
+        dns.nxdomain.clear();
+        dns.bogus.insert(keys[0].dns_name());
+        let second = look_up_keys(&keys, &dns, &auth, &first).await;
+        assert_eq!(second, first);
     }
 }
