@@ -875,6 +875,88 @@ async fn ui_new_default_policies_are_offered_to_the_platform() {
 }
 
 #[tokio::test]
+async fn ui_a_policy_that_is_not_the_default_shows_what_differs() {
+    let (admin, jo) = acme().await;
+    let root = admin.browser(admin.user("root@example.com.au", Role::PlatformAdmin, None));
+    let pack = currawong_policy::default_pack();
+    let mut policy = pack.policies[0].clone();
+    let default = policy.clone();
+    let database = admin.state.cfg.policy.database.as_ref().unwrap();
+    let mut store = currawong_policy::PolicyStore::open(database).unwrap();
+    assert!(store.seed(pack).unwrap());
+    let mark = "Different from the default";
+    let edit = format!("/policies/edit?id={}", policy.id);
+    let api = format!("/api/v1/policies/{}/default", policy.id);
+    for path in ["/policies", &edit] {
+        assert!(!admin.get(&root, path).await.body.contains(mark), "{path}");
+    }
+    assert_eq!(admin.get(&root, &api).await.json()["same"], true);
+
+    // Switched off: the list says that already.
+    policy.enabled = false;
+    store.upsert(None, &policy).unwrap();
+    assert!(!admin.get(&root, "/policies").await.body.contains(mark));
+    policy.priority = 4321;
+    store.upsert(None, &policy).unwrap();
+    assert!(admin.get(&root, "/policies").await.body.contains(mark));
+    let page = admin.get(&root, &edit).await.body;
+    let take = "Replace the text below with the default";
+    for shown in [mark, "State", "Off", "4321", take] {
+        assert!(page.contains(shown), "no {shown}: {page}");
+    }
+    assert!(!page.contains("Applies to"), "{page}");
+    let found = admin.get(&root, &api).await.json();
+    assert_eq!(found["same"], false);
+    assert_eq!(found["policy"]["priority"], default.priority);
+
+    // In the editor only, until somebody saves it.
+    let page = admin.get(&root, &format!("{edit}&default=1")).await.body;
+    let text = format!("priority = {}", default.priority);
+    assert!(page.contains("not saved yet") && page.contains(&text));
+    // Taking the default does not switch it on.
+    assert!(page.contains("enabled = false"), "{page}");
+    assert_eq!(store.get(None, &policy.id).unwrap().unwrap(), policy);
+
+    policy.priority = default.priority;
+    store.upsert(None, &policy).unwrap();
+    let page = admin.get(&root, &edit).await.body;
+    assert!(page.contains(mark) && !page.contains(take), "{page}");
+
+    // A tenant's policy of the same name has no default.
+    let own = format!(
+        r#"{{"id":"{}","scope":"tenant","actions":["deliver"]}}"#,
+        policy.id
+    );
+    let path = format!("/api/v1/policies/{}", policy.id);
+    let made = admin.call(Some(&jo), Method::PUT, &path, &own).await;
+    assert_eq!(made.status, StatusCode::NO_CONTENT, "{}", made.body);
+    assert!(!admin.get(&jo, &edit).await.body.contains(mark));
+    assert_eq!(admin.get(&jo, &api).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn ui_a_pack_that_cannot_be_read_is_not_taken_for_the_same_policies() {
+    let admin = common::admin_with(|cfg| {
+        cfg.policy.pack = Some("/nowhere/pack.toml".into());
+        let database = cfg.policy.database.as_ref().unwrap();
+        let mut store = currawong_policy::PolicyStore::open(database).unwrap();
+        store.seed(currawong_policy::default_pack()).unwrap();
+    })
+    .await;
+    let root = admin.browser(admin.user("root@example.com.au", Role::PlatformAdmin, None));
+    let id = &currawong_policy::default_pack().policies[0].id;
+    for path in ["/policies".into(), format!("/policies/edit?id={id}")] {
+        let page = admin.get(&root, &path).await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert!(page.body.contains("policy pack cannot be read"), "{path}");
+        assert!(!page.body.contains("/nowhere"));
+    }
+    let api = format!("/api/v1/policies/{id}/default");
+    let reply = admin.get(&root, &api).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn ui_a_dry_run_shows_the_mail_it_would_have_acted_on() {
     let (admin, jo) = acme().await;
     let policy = |dry: bool, queue: &str| {

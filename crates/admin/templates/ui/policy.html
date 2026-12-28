@@ -10,10 +10,17 @@
 {% if !trial.rows.is_empty() %}<div class="scroll cards"><table><thead><tr><th scope="col">Received</th><th scope="col">From and to</th><th scope="col">Subject</th><th scope="col">Verdict without it</th></tr></thead><tbody>
 {% for row in trial.rows %}<tr><td class="when"><time datetime="{{ row.at.iso }}">{{ row.at.text }}</time></td><td class="people wrap">{{ row.sender }}<span class="sub">to {{ row.recipient }}</span></td><td class="subject wrap"><a href="{{ row.href }}">{{ row.subject }}</a></td><td><span class="tag {{ row.verdict }}">{{ row.verdict_label }}</span></td></tr>
 {% endfor %}</tbody></table></div>{% endif %}</section>{% endif %}
+{% if !changes.is_empty() %}<section class="stack"><div><h2>Different from the default</h2><p class="hint">This policy is not the same as the one of that name in the policy pack. Somebody may have changed it here, or an update may have changed the pack. An update never changes your policies.</p></div>
+<div class="scroll cards"><table><thead><tr><th scope="col">What</th><th scope="col">Here</th><th scope="col">Default</th></tr></thead><tbody>
+{% for change in changes %}<tr><td class="wrap">{{ change.what }}</td><td class="wrap" data-label="Here">{{ change.here }}</td><td class="wrap" data-label="Default">{{ change.default }}</td></tr>
+{% endfor %}</tbody></table></div>
+{% if can_write && can_take && !from_default %}<div><a class="button" href="{{ default_href }}#from-default" aria-describedby="take-hint">Replace the text below with the default</a><p class="hint" id="take-hint">Nothing is saved until you save it. Anything you typed below and did not save is lost.</p></div>{% endif %}</section>{% endif %}
+{% if let Some(problem) = uncompared.as_ref() %}<div class="note wait"><p>{{ problem }}</p></div>{% endif %}
+{% if from_default %}<div class="note wait" id="from-default"><p><strong>This is the default, and it is not saved yet.</strong> Save it to use it in place of your own version, or <a href="/policies/edit?id={{ id }}">go back to yours</a>. Whether the policy is on, off or in a dry run stays as you have it.</p></div>{% endif %}
 <form class="panel fields" method="post" action="/policies/edit">
 <input type="hidden" name="_csrf" value="{{ ctx.csrf }}"><input type="hidden" name="was" value="{{ id }}"><input type="hidden" name="tenant" value="{{ tenant }}">
 <div><label for="toml">Policy</label>
-<textarea id="toml" class="code" name="toml" rows="22" spellcheck="false" autocapitalize="off"{% if !can_write %} readonly{% endif %} aria-describedby="{% if !warnings.is_empty() %}policy-warnings {% endif %}toml-hint">{{ toml }}</textarea>
+<textarea id="toml" class="code" name="toml" rows="22" spellcheck="false" autocapitalize="off"{% if !can_write %} readonly{% endif %} aria-describedby="{% if from_default %}from-default {% endif %}{% if !warnings.is_empty() %}policy-warnings {% endif %}toml-hint">{{ toml }}</textarea>
 <p class="hint" id="toml-hint">The format of a <code>[[policy]]</code> entry in a policy pack. With <code>dry_run = true</code>, it changes nothing, and this page shows which mail it would have acted on.</p></div>
 {% if can_write %}<div class="buttons"><button class="main">Save policy</button></div>{% endif %}
 </form>

@@ -8,6 +8,7 @@
 {% for option in tenants %}<option value="{{ option.id }}"{% if option.id == tenant %} selected{% endif %}>{{ option.name }}</option>
 {% endfor %}</select></div><div><button>Show</button></div></form>{% endif %}
 {% if !editable %}<div class="note"><p>These come from the policy pack file. Set <code>policy.database</code> in the configuration to edit policies here.</p></div>{% endif %}
+{% if let Some(problem) = uncompared.as_ref() %}<div class="note wait"><p>{{ problem }}</p></div>{% endif %}
 {% if !unseen.is_empty() %}<section class="stack"><div><h2>Default policies you do not have</h2><p class="hint">These are in the policy pack and not in your policies, most often because a newer version brought them. Some may be ones you deleted or renamed before this list existed: leave those out. A policy you try first does nothing, and its page shows which mail it would have acted on.</p></div>
 <div class="scroll cards"><table><thead><tr><th scope="col">Policy</th><th scope="col">What it does</th>{% if can_settle %}<th scope="col"><span class="hidden">Actions</span></th>{% endif %}</tr></thead><tbody>
 {% for policy in unseen %}<tr><td class="wrap">{{ policy.id }}{% if !policy.enabled %} <span class="tag">Off</span>{% else if policy.dry_run %} <span class="tag wait">Dry run</span>{% endif %}<span class="sub">Applies to {{ policy.scope }}, priority {{ policy.priority }}</span></td>
@@ -19,7 +20,7 @@
 <h2 class="next">Your policies</h2>{% endif %}
 {% if rows.is_empty() %}<div class="scroll empty"><p>No policies here yet.</p></div>{% else %}
 <div class="scroll cards"><table><thead><tr><th scope="col">Policy</th><th scope="col">Applies to</th><th scope="col" class="number">Priority</th><th scope="col">Then</th><th scope="col">State</th></tr></thead><tbody>
-{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.id }}</a>{% if !row.warnings.is_empty() %} <span class="tag wait">Needs attention</span>{% endif %}{% for warning in row.warnings %}<span class="sub">{{ warning }}</span>{% endfor %}</td><td class="wrap" data-label="Applies to">{{ row.scope }}</td><td class="number" data-label="Priority">{{ row.priority }}</td><td class="wrap" data-label="Then">{{ row.actions }}</td>
+{% for row in rows %}<tr><td class="wrap"><a href="{{ row.href }}">{{ row.id }}</a>{% if !row.warnings.is_empty() %} <span class="tag wait">Needs attention</span>{% endif %}{% for warning in row.warnings %}<span class="sub">{{ warning }}</span>{% endfor %}{% if row.differs %}<span class="sub">Different from the default</span>{% endif %}</td><td class="wrap" data-label="Applies to">{{ row.scope }}</td><td class="number" data-label="Priority">{{ row.priority }}</td><td class="wrap" data-label="Then">{{ row.actions }}</td>
 <td>{% if !row.enabled %}<span class="tag">Off</span>{% else if row.dry_run %}<span class="tag wait">Dry run</span>{% if let Some(matches) = row.matches.as_ref() %}<span class="sub"><a href="{{ row.href }}">{{ matches }} {% if matches.as_str() == "1" %}match{% else %}matches{% endif %}<span class="hidden"> of {{ row.id }}</span></a></span>{% endif %}{% else %}<span class="tag good">On</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 {% endblock %}

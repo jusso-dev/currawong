@@ -58,6 +58,8 @@ struct PolicyLine {
     actions: String,
     /// Conditions that can never be true.
     warnings: Vec<String>,
+    /// From the default of that name.
+    differs: bool,
 }
 
 /// An action or scope as its TOML value reads.
@@ -103,26 +105,117 @@ fn lifts(policy: &Policy) -> Option<String> {
     (!rules.is_empty()).then(|| format!("It lifts a built-in protection: {rules}"))
 }
 
+/// One thing that a policy and its default do not have in common.
+struct Change {
+    what: &'static str,
+    here: String,
+    default: String,
+}
+
+fn then(policy: &Policy) -> String {
+    let actions: Vec<String> = policy.actions.iter().map(words).collect();
+    actions.join("; ")
+}
+
+fn when_text(policy: &Policy) -> String {
+    let all: Vec<String> = policy.conditions.iter().map(|c| c.text()).collect();
+    match all.is_empty() {
+        true => "always".into(),
+        false => all.join(", and "),
+    }
+}
+
+fn applies_to(policy: &Policy) -> String {
+    match &policy.scope {
+        currawong_policy::Scope::Global => "all mail".into(),
+        scope => words(scope),
+    }
+}
+
+fn changes(here: &Policy, default: &Policy) -> Vec<Change> {
+    let on = |policy: &Policy| match (policy.enabled, policy.dry_run) {
+        (false, _) => "Off".to_string(),
+        (true, true) => "Dry run".into(),
+        (true, false) => "On".into(),
+    };
+    let mandatory = |policy: &Policy| match policy.mandatory {
+        true => "Yes".to_string(),
+        false => "No".into(),
+    };
+    let floor = |policy: &Policy| match policy.override_floor.is_empty() {
+        true => "None".to_string(),
+        false => policy.override_floor.join(", "),
+    };
+    let mut all = Vec::new();
+    let mut note = |differs: bool, what, text: &dyn Fn(&Policy) -> String| {
+        if differs {
+            all.push(Change {
+                what,
+                here: text(here),
+                default: text(default),
+            });
+        }
+    };
+    note(
+        (here.enabled, here.dry_run) != (default.enabled, default.dry_run),
+        "State",
+        &on,
+    );
+    note(here.scope != default.scope, "Applies to", &applies_to);
+    note(here.priority != default.priority, "Priority", &|p| {
+        p.priority.to_string()
+    });
+    note(here.conditions != default.conditions, "When", &when_text);
+    note(here.actions != default.actions, "Then", &then);
+    note(
+        here.mandatory != default.mandatory,
+        "Acts after another policy decided",
+        &mandatory,
+    );
+    note(
+        here.override_floor != default.override_floor,
+        "Built-in protections it lifts",
+        &floor,
+    );
+    all
+}
+
+/// Something else than whether it is on, off or tried, which people set to suit
+/// themselves.
+fn differs(here: &Policy, default: Option<Policy>) -> bool {
+    default.is_some_and(|default| in_state_of(here, default) != *here)
+}
+
+/// `default`, on, off or tried as `here` is: taking a default is no reason for a
+/// policy to begin or stop acting.
+fn in_state_of(here: &Policy, default: Policy) -> Policy {
+    Policy {
+        enabled: here.enabled,
+        dry_run: here.dry_run,
+        ..default
+    }
+}
+
+/// The defaults, or what to say when they cannot be read.
+async fn compared(
+    state: &AppState,
+    policies: &[Policy],
+) -> Result<(Vec<Option<Policy>>, Option<String>), ApiError> {
+    match policies::defaults(state, policies).await {
+        Ok(found) => Ok((found, None)),
+        Err(err @ ApiError::Conflict(_)) => Ok((vec![None; policies.len()], Some(err.message()))),
+        Err(err) => Err(err),
+    }
+}
+
 fn new_policy((policy, mut warnings): (Policy, Vec<String>)) -> NewPolicy {
-    let when: Vec<String> = policy.conditions.iter().map(|c| c.text()).collect();
     warnings.extend(lifts(&policy));
     NewPolicy {
         path: format!("/policies/new/{}", segment(&policy.id)),
         about: currawong_policy::about(&policy).unwrap_or_default(),
-        when: match when.is_empty() {
-            true => "always".into(),
-            false => when.join(", and "),
-        },
-        then: policy
-            .actions
-            .iter()
-            .map(words)
-            .collect::<Vec<_>>()
-            .join("; "),
-        scope: match &policy.scope {
-            currawong_policy::Scope::Global => "all mail".into(),
-            scope => words(scope),
-        },
+        when: when_text(&policy),
+        then: then(&policy),
+        scope: applies_to(&policy),
         priority: policy.priority,
         enabled: policy.enabled,
         dry_run: policy.dry_run,
@@ -148,6 +241,8 @@ struct PoliciesPage {
     can_write: bool,
     new_href: String,
     certificates_href: String,
+    /// Why nothing is compared with the defaults.
+    uncompared: Option<String>,
 }
 
 pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Query<At>) -> Page {
@@ -156,6 +251,7 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
     found.sort_by(|a, b| (a.priority, &a.id).cmp(&(b.priority, &b.id)));
     let warnings = policies::warnings(&state, found.clone()).await.on(&actor)?;
     let tried = policies::trial_counts(&state, &found).await.on(&actor)?;
+    let (defaults, uncompared) = compared(&state, &found).await.on(&actor)?;
     let shown = owner.tenant.clone().or(actor.tenant_id.clone());
     let editable = policies::editable(&state);
     let unseen = match &shown {
@@ -174,7 +270,8 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
             .iter()
             .zip(warnings)
             .zip(tried)
-            .map(|((policy, warnings), tried)| PolicyLine {
+            .zip(defaults)
+            .map(|(((policy, warnings), tried), default)| PolicyLine {
                 matches: tried.map(grouped),
                 id: policy.id.clone(),
                 href: link(
@@ -185,12 +282,8 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
                 priority: policy.priority,
                 enabled: policy.enabled,
                 dry_run: policy.dry_run,
-                actions: policy
-                    .actions
-                    .iter()
-                    .map(words)
-                    .collect::<Vec<_>>()
-                    .join("; "),
+                actions: then(policy),
+                differs: differs(policy, default),
                 warnings,
             })
             .collect(),
@@ -201,6 +294,7 @@ pub async fn policies(State(state): State<AppState>, actor: Actor, Query(at): Qu
         new_href: link("/policies/edit", &[("tenant", &at.tenant)]),
         certificates_href: link("/certificates", &[("tenant", &at.tenant)]),
         tenant: at.tenant,
+        uncompared,
     }))
 }
 
@@ -226,6 +320,8 @@ pub async fn settle_policy(
 pub struct EditQuery {
     pub id: String,
     pub tenant: String,
+    /// Put the default of that name into the editor.
+    pub default: Option<String>,
 }
 
 /// What a policy in a dry run would have acted on.
@@ -247,9 +343,17 @@ struct PolicyPage {
     new: bool,
     can_write: bool,
     error: Option<String>,
-    /// Conditions of the saved policy that can never be true.
+    /// Conditions of the policy in the editor that can never be true.
     warnings: Vec<String>,
     trial: Option<Trial>,
+    /// What is not as in the default of that name.
+    changes: Vec<Change>,
+    uncompared: Option<String>,
+    /// The default has more to offer than another state.
+    can_take: bool,
+    /// The editor has the default, not the policy.
+    from_default: bool,
+    default_href: String,
 }
 
 const NEW_POLICY: &str = r#"id = "hold-one-sender"
@@ -310,6 +414,8 @@ pub async fn edit_policy(
     };
     let new = query.id.is_empty();
     let (mut warnings, mut trial) = (Vec::new(), None);
+    let (mut differences, mut uncompared) = (Vec::new(), None);
+    let (mut can_take, mut from_default) = (false, false);
     let toml = if new {
         match owner.tenant.is_none() && actor.tenant_id.is_none() {
             true => NEW_POLICY.replace("scope = \"tenant\"", "scope = \"global\""),
@@ -319,17 +425,14 @@ pub async fn edit_policy(
         let mut policy = policies::one(&state, &actor, &owner, &query.id)
             .await
             .on(&actor)?;
-        let checked = policies::warnings(&state, vec![policy.clone()]).await;
-        warnings = checked.on(&actor)?.concat();
         let found = policies::trial_of(&state, &actor, &policy, 20)
             .await
             .on(&actor)?;
         if found.running {
-            let then: Vec<String> = policy.actions.iter().map(words).collect();
             trial = Some(Trial {
                 matches: grouped(found.matches),
                 since: found.since.map(when),
-                then: then.join("; "),
+                then: then(&policy),
                 lifts: lifts(&policy),
                 rows: found
                     .examples
@@ -338,6 +441,22 @@ pub async fn edit_policy(
                     .collect(),
             });
         }
+        let (default, problem) = compared(&state, std::slice::from_ref(&policy))
+            .await
+            .on(&actor)?;
+        uncompared = problem;
+        if let Some(default) = default.into_iter().flatten().next() {
+            differences = changes(&policy, &default);
+            can_take = differs(&policy, Some(default.clone()));
+            from_default = query.default.is_some() && can_take;
+            if from_default {
+                policy = in_state_of(&policy, default);
+                // Of the one that is saved.
+                trial = None;
+            }
+        }
+        let checked = policies::warnings(&state, vec![policy.clone()]).await;
+        warnings = checked.on(&actor)?.concat();
         // Implied by whose policy it is.
         policy.tenant_id = None;
         let text = toml::to_string_pretty(&policy).map_err(ApiError::internal);
@@ -349,6 +468,11 @@ pub async fn edit_policy(
             if new { "New policy" } else { "Policy" },
             "/policies",
         ),
+        default_href: link("/policies/edit", &[("id", &query.id), ("default", "1")]),
+        changes: differences,
+        uncompared,
+        can_take,
+        from_default,
         id: query.id,
         tenant: query.tenant,
         toml,
@@ -417,6 +541,11 @@ pub async fn save_policy(
                 error: Some(err.message()),
                 warnings: Vec::new(),
                 trial: None,
+                changes: Vec::new(),
+                uncompared: None,
+                can_take: false,
+                from_default: false,
+                default_href: String::new(),
             },
         )),
         Err(err) => Err(err).on(&actor),

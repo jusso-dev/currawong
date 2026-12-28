@@ -87,7 +87,7 @@ Deleting a tenant removes its recipients, policies and mailbox secrets at once. 
 
 A policy database (`policy.database`) is filled from the policy pack once, and an update does not change it: your policies are yours. Policies that the pack has and your database never had are listed on the **Policies** page for platform administrators, and the overview says so. **Try it first** adds one as a dry run, which does nothing. **Add** makes it act at once. **Leave out** takes it off the list for good. The API has them at `/api/v1/policy-pack/new`.
 
-The list goes by name. A database made before this was recorded also lists default policies that you deleted or renamed: leave those out once. Changes to a default policy you already have are not listed. With a pack file of your own (`policy.pack`), the list comes from that file.
+The list goes by name. A database made before this was recorded also lists default policies that you deleted or renamed: leave those out once. A default policy that you have and that is not the same as in the pack is marked on the **Policies** page. Either somebody changed it, or an update changed the pack. A policy that only differs in being on, off or in a dry run is not marked there. The page of a policy shows everything that is different, and can put the default in the editor for you to save, which leaves the policy on, off or in a dry run as it was. The API has the default at `/api/v1/policies/{id}/default`. With a pack file of your own (`policy.pack`), the list and the defaults come from that file.
 
 ## Which policy decided
 

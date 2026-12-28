@@ -115,6 +115,40 @@ pub async fn unseen(state: &AppState, actor: &Actor) -> Result<Vec<Policy>, ApiE
         .await
 }
 
+/// For each of `policies`, in the same order, the default policy of that name.
+/// Only the platform's own have one, and only a database can differ from it. An
+/// error when the pack cannot be read, which stops nothing else.
+pub async fn defaults(
+    state: &AppState,
+    policies: &[Policy],
+) -> Result<Vec<Option<Policy>>, ApiError> {
+    let ours = |policy: &Policy| policy.tenant_id.is_none();
+    if !editable(state) || !policies.iter().any(ours) {
+        return Ok(vec![None; policies.len()]);
+    }
+    let ids: Vec<Option<String>> = policies
+        .iter()
+        .map(|policy| ours(policy).then(|| policy.id.clone()))
+        .collect();
+    state
+        .run(move |s| {
+            let pack = load_pack(&s.cfg.policy).map_err(|err| {
+                tracing::warn!(%err, "policy pack not read, so policies are not compared with it");
+                ApiError::Conflict(
+                    "the policy pack cannot be read, so policies are not compared with it: the \
+                     gateway's log says why"
+                        .into(),
+                )
+            })?;
+            let find = |id: Option<String>| {
+                let mut all = pack.policies.iter().filter(|p| p.tenant_id.is_none());
+                all.find(|policy| Some(&policy.id) == id.as_ref()).cloned()
+            };
+            Ok(ids.into_iter().map(find).collect())
+        })
+        .await
+}
+
 /// Add a policy of [`unseen`], try it, or do not offer it again.
 pub async fn settle(
     state: &AppState,
@@ -446,6 +480,37 @@ pub async fn get_trial(
 ) -> Result<Json<TrialResult>, ApiError> {
     let policy = one(&state, &actor, &asked, &id).await?;
     trial_of(&state, &actor, &policy, 100).await.map(Json)
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DefaultPolicy {
+    /// The policy here does the same.
+    pub same: bool,
+    pub policy: PolicyBody,
+}
+
+/// The default of a policy
+///
+/// The platform's policy of this name as the policy pack has it now, to compare
+/// with your own. Not found when the pack has none, for a tenant's policy, and
+/// without a policy database.
+#[utoipa::path(get, path = "/api/v1/policies/{id}/default", tag = "policies",
+    params(("id" = String, Path, description = "Policy id"), Owner),
+    responses((status = 200, description = "The default", body = DefaultPolicy), Errors))]
+pub async fn get_default(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Query(asked): Query<Owner>,
+) -> Result<Json<DefaultPolicy>, ApiError> {
+    let policy = one(&state, &actor, &asked, &id).await?;
+    let found = defaults(&state, std::slice::from_ref(&policy)).await?;
+    let default = found.into_iter().flatten().next();
+    let default = default.ok_or(ApiError::NotFound)?;
+    Ok(Json(DefaultPolicy {
+        same: default == policy,
+        policy: PolicyBody(default),
+    }))
 }
 
 /// Export policies and groups as a TOML pack
