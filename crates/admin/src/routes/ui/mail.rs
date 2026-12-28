@@ -430,10 +430,27 @@ struct RefusedLine {
     reply: String,
     /// It was asked to come back.
     later: bool,
+    /// The messages of this sender to this recipient since: whether it came
+    /// after all. Empty when either is not known.
+    since: String,
 }
 
 fn refused_line(row: RefusalRow) -> RefusedLine {
+    let known = |address: &str| address.contains('@');
+    let since = match known(&row.mail_from) && known(&row.recipient) {
+        true => link(
+            "/messages",
+            &[
+                ("tenant", row.tenant_id.as_deref().unwrap_or_default()),
+                ("sender", &row.mail_from),
+                ("recipient", &row.recipient),
+                ("since_at", &row.first_at.to_string()),
+            ],
+        ),
+        false => String::new(),
+    };
     RefusedLine {
+        since,
         at: when(row.last_at),
         times: (row.times > 1)
             .then(|| (format!("{} times", grouped(row.times)), when(row.first_at))),

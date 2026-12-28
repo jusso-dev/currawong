@@ -618,6 +618,30 @@ async fn ui_refused_mail_is_found_by_whoever_it_was_for() {
         assert!(page.body.contains(shown), "no {shown}: {}", page.body);
     }
     assert!(!page.body.contains("globex") && !page.body.contains("5.7.1 listed"));
+    // One of the two has a sender to look for.
+    assert_eq!(page.body.matches("Did it arrive later?").count(), 1);
+    let (_, rest) = page.body.split_once("<a href=\"/messages?").unwrap();
+    let query = rest.split('"').next().unwrap().replace("&#38;", "&");
+    let looked = admin.get(&jo, &format!("/messages?{query}")).await;
+    assert!(looked.body.contains("No messages match"), "{}", looked.body);
+    let log = &admin.state.store.messages;
+    log.record(&currawong_store::NewMessage {
+        id: &currawong_core::MessageId("later".into()),
+        tenant_id: acme,
+        direction: currawong_core::Direction::Inbound,
+        mail_from: "a@supplier.example",
+        recipients: &["sam@acme.example".to_string()],
+        subject: "Second try",
+        internet_message_id: "<2@supplier.example>",
+        verdict: "deliver",
+        reason: "",
+        monitor: false,
+        score: None,
+        received_at: now + 60,
+    })
+    .unwrap();
+    let looked = admin.get(&jo, &format!("/messages?{query}")).await;
+    assert!(looked.body.contains("Second try"), "{}", looked.body);
     let one = admin
         .get(&jo, "/refused?sender=supplier.example&recipient=")
         .await;
