@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 16 * * *"
   workflow_dispatch:
+env:
+  # Pinned: nightly-2026-12-29 (rustc 543beefeb 2026-12-28) rejects asn1-rs 0.7.2
+  # (E0308 in asn1_types/oid.rs), which x509-parser 0.18 needs and which has no
+  # fixed release yet (#73). Move this forward once a newer nightly builds again.
+  FUZZ_TOOLCHAIN: nightly-2026-12-27
 jobs:
   fuzz:
     runs-on: ubuntu-latest
@@ -29,11 +34,13 @@ jobs:
           - feed_list
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
       - run: cargo install cargo-fuzz --locked
       - run: ./scripts/seed-fuzz.sh
       - working-directory: fuzz
-        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=600 -rss_limit_mb=2048 -malloc_limit_mb=512
+        run: cargo +${{ env.FUZZ_TOOLCHAIN }} fuzz run ${{ matrix.target }} -- -max_total_time=600 -rss_limit_mb=2048 -malloc_limit_mb=512
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
